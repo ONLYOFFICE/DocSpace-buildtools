@@ -26,7 +26,7 @@ call :publish_dotnet || exit /b 1
 
 rem The NuGet packages that several services use go once into dotnetstore; the second publish leaves them out (nothing compiles again)
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0dotnet-store.ps1" -Action Build -PublishRoot "%DotnetPublishDir%" -RunnerDir "%RunnerDir%" -StoreDir "%PathToAppFolder%\dotnetstore" || exit /b 1
-set "ManifestArgs=--manifest "%PathToAppFolder%\dotnetstore\x64\net10.0\artifact.xml""
+set "ManifestArgs=--manifest "%PathToAppFolder%\dotnetstore\x64\net11.0\artifact.xml""
 call :publish_dotnet || exit /b 1
 
 rem backend services (dotnet) in directory 'products'

@@ -3,8 +3,8 @@
 ARG PRODUCT=onlyoffice
 ARG SRC_PATH="/app/onlyoffice/src"
 ARG BUILD_PATH="/var/www"
-ARG DOTNET_SDK="mcr.microsoft.com/dotnet/sdk:10.0"
-ARG DOTNET_RUN="mcr.microsoft.com/dotnet/aspnet:10.0-noble"
+ARG DOTNET_SDK="mcr.microsoft.com/dotnet/sdk:11.0"
+ARG DOTNET_RUN="mcr.microsoft.com/dotnet/aspnet:11.0"
 ARG BUSYBOX_VERSION="1.37"
 ARG PYTHON_VERSION="3.12-slim"
 ARG NODE_PATCH_VERSION="24.22.3"

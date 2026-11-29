@@ -1,7 +1,7 @@
 ARG SRC_PATH="/app/onlyoffice/src"
 ARG BUILD_PATH="/var/www"
-ARG DOTNET_SDK="mcr.microsoft.com/dotnet/sdk:10.0"
-ARG DOTNET_RUN="mcr.microsoft.com/dotnet/aspnet:10.0"
+ARG DOTNET_SDK="mcr.microsoft.com/dotnet/sdk:11.0"
+ARG DOTNET_RUN="mcr.microsoft.com/dotnet/aspnet:11.0"
 
 FROM alpine:3.22 AS base
 ARG SRC_PATH

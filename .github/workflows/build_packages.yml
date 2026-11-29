@@ -45,7 +45,7 @@ env:
   BRANCH_SERVER: ${{ github.event.inputs.branch-server || github.ref_name || 'develop' }}
   NODE_VERSION: "24"
   JAVA_VERSION: "25"
-  DOTNET_VERSION: "10.0"
+  DOTNET_VERSION: "11.0"
   OPENSEARCH_VERSION: "3.5.0"
 
 permissions:

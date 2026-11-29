@@ -73,7 +73,7 @@ if [ "${#DOCUMENT_SERVER_PACKAGES[@]}" -gt 0 ]; then
 fi
 
 DEPENDENCIES=(
-    aspnetcore-runtime-10.0 opensearch opensearch-dashboards fluent-bit openresty
+    aspnetcore-runtime-11.0 opensearch opensearch-dashboards fluent-bit openresty
 )
 
 if [ "$UNINSTALL_DEPENDENCIES" = true ]; then

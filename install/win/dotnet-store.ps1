@@ -1,6 +1,6 @@
 # Keeps the NuGet packages that several .NET services use once, in a .NET runtime package store, instead of in every service folder.
 # Build: reads the package lists of a first, ordinary publish (its deps.json files) and builds the store; publishing again with
-# --manifest <store>\x64\net10.0\artifact.xml then leaves those packages out.
+# --manifest <store>\x64\net11.0\artifact.xml then leaves those packages out.
 # SetProbingPaths: points every published service at the store; the installer replaces {APPDIR} with the install folder.
 [CmdletBinding()]
 param (
@@ -11,11 +11,11 @@ param (
     [string]$FilesDir,
     [string]$AipPath,
     [int]$MinServices = 2,
-    [string]$ProbingPath = '{APPDIR}dotnetstore/x64/net10.0'
+    [string]$ProbingPath = '{APPDIR}dotnetstore/x64/net11.0'
 )
 
 $ErrorActionPreference = 'Stop'
-$Framework = 'net10.0'
+$Framework = 'net11.0'
 $Runtime = 'win-x64'
 # dotnet store fails on these with MSB3094 (several native files per name); they stay in the service folders.
 $NotStorable = @('librdkafka.redist')
