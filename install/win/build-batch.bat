@@ -2,7 +2,9 @@ REM echo ######## Set variables ########
 set "publisher="Ascensio System SIA""
 set "nuget="%cd%\buildtools\install\win\nuget.exe""
 set "opensearch_version=3.5.0"
-set "openresty_version=1.29.2.1"
+rem build-download-prereq.ps1 builds OpenResty and writes the version it set in the projects
+if not exist buildtools\install\win\openresty.version (echo openresty.version is missing: run build-download-prereq.ps1 first & exit /b 1)
+set /p openresty_version=<buildtools\install\win\openresty.version
 
 REM echo ######## Extracting and preparing files to build ########
 %sevenzip% x buildtools\install\win\opensearch-%opensearch_version%.zip -o"buildtools\install\win" -y
@@ -15,6 +17,8 @@ xcopy "buildtools\install\win\opensearch-%opensearch_version%\plugins\opensearch
 rmdir buildtools\install\win\opensearch-%opensearch_version%\plugins /s /q
 xcopy "buildtools\install\win\opensearch-%opensearch_version%" "buildtools\install\win\OpenSearch" /s /y /b /i
 rmdir buildtools\install\win\opensearch-%opensearch_version% /s /q
+rem The OpenResty folder is not in git: clear it so files of a previous version do not end up in the package
+if exist buildtools\install\win\OpenResty rmdir buildtools\install\win\OpenResty /s /q
 %sevenzip% x buildtools\install\win\openresty-%openresty_version%.zip -o"buildtools\install\win" -y
 xcopy "buildtools\install\win\openresty-%openresty_version%-win64" "buildtools\install\win\OpenResty" /s /y /b /i
 rmdir buildtools\install\win\openresty-%openresty_version%-win64 /s /q
@@ -82,8 +86,8 @@ REM echo ######## SSL configs ########
 %sed% -i "s/proxy_x_forwarded_proto/scheme/g" buildtools\install\win\Files\nginx\conf\onlyoffice-proxy.conf buildtools\install\win\Files\nginx\conf\onlyoffice-proxy.conf.tmpl buildtools\install\win\Files\nginx\conf\onlyoffice-proxy-ssl.conf.tmpl
 %sed% -i "s/ssl_dhparam \/etc\/ssl\/certs\/dhparam.pem;/#ssl_dhparam \/etc\/ssl\/certs\/dhparam.pem;/" buildtools\install\win\Files\nginx\conf\onlyoffice-proxy-ssl.conf.tmpl
 %sed% -i "/quic\|alt-svc/Id" buildtools\install\win\Files\nginx\conf\onlyoffice-proxy-ssl.conf.tmpl
-rem HTTP/2 stays off until a win64 OpenResty build with the CVE-2026-123007 fix exists
-%sed% -i -e "s/# Enable HTTP\/2/# HTTP\/2 is off until a fixed win64 OpenResty build exists/" -e "s/http2 on;/http2 off;/" buildtools\install\win\Files\nginx\conf\onlyoffice-proxy-ssl.conf.tmpl
+rem OpenResty before 1.31.9.1 keeps HTTP/2 off (CVE-2026-123007); set-openresty-version.ps1 leaves the flag only for those versions
+if exist buildtools\install\win\openresty-http2-off %sed% -i -e "s/# Enable HTTP\/2/# HTTP\/2 is off in this OpenResty version (CVE-2026-123007)/" -e "s/http2 on;/http2 off;/" buildtools\install\win\Files\nginx\conf\onlyoffice-proxy-ssl.conf.tmpl
 %sed% -i "s_\(.*root\).*;_\1 \"{APPDIR}letsencrypt\";_g" -i buildtools\install\win\Files\nginx\conf\includes\letsencrypt.conf
 %sed% -i "s#/var/log/nginx/#logs/#g" buildtools\install\win\Files\nginx\conf\onlyoffice-proxy.conf buildtools\install\win\Files\nginx\conf\onlyoffice-proxy.conf.tmpl buildtools\install\win\Files\nginx\conf\onlyoffice-proxy-ssl.conf.tmpl
 %sed% -i "s#/etc/nginx/html#conf/html#g" buildtools\install\win\Files\nginx\conf\onlyoffice.conf
