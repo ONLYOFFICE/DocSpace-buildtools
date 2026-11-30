@@ -15,7 +15,7 @@ if containers or images:
 
     print("Remove all backend containers")
 
-    os.environ["Baseimage_Dotnet_Run"] = "onlyoffice/4testing-apps-dotnet-runtime:dev"
+    os.environ["Baseimage_Dotnet_Run"] = "onlyoffice/4testing-apps-dotnet-runtime:dev-11.0"
     os.environ["Baseimage_Nodejs_Run"] = "onlyoffice/4testing-apps-nodejs-runtime:dev"
     os.environ["Baseimage_Proxy_Run"] = "onlyoffice/4testing-apps-proxy-runtime:dev"
     os.environ["DOCUMENT_SERVER_IMAGE_NAME"] = "onlyoffice/documentserver-de:latest"
