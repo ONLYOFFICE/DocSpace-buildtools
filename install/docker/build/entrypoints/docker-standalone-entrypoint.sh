@@ -364,7 +364,11 @@ replace_csp_lua() {
 		local ok, data = pcall(require("cjson").decode, res.body)
 
 		if ok and data and data.response and data.response.header then
-			local header = is_private_link and data.response.privateLinkHeader or data.response.header
+			local private_header = data.response.privateLinkHeader
+			local header = data.response.header
+			if is_private_link and type(private_header) == "string" then
+				header = private_header
+			end
 
 			ngx.header.Content_Security_Policy = header
 			cache:set(cache_key, header, 3)
