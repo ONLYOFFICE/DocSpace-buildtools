@@ -264,6 +264,10 @@ setup_nginx_ssl() {
             log "Existing Let's Encrypt certificate found for $PRIMARY_SSL_DOMAIN"
         fi
 
+        # certbot (root) keeps live/ and archive/ at 0700, while openresty runs as onlyoffice; accounts/ stays root-only
+        chgrp -R onlyoffice /etc/letsencrypt/live /etc/letsencrypt/archive && chmod -R g+rX /etc/letsencrypt/live /etc/letsencrypt/archive \
+            || log "Warning: could not give openresty read access to /etc/letsencrypt"
+
         if write_ssl_nginx_conf "$cert_file" "$key_file"; then
             log "Using Let's Encrypt certificate for: $NGINX_SERVER_NAMES"
         else
@@ -326,7 +330,7 @@ replace_csp_lua() {
 	if ngx.req.get_method() ~= "GET"
 	   or not accept
 	   or not string.find(accept, "html")
-	   or ngx.re.match(ngx.var.request_uri, "ds-vpath|/api/")
+	   or ngx.re.match(ngx.var.request_uri, "ds-vpath|/api/|/static/html-frame/")
 	then
 		return
 	end
@@ -434,7 +438,22 @@ update_configs() {
         -e "this.core.notify.postman='services'" \
         -e "this.ai.mcp[0].endpoint=process.env.MCP_ENDPOINT" \
         -e "this.ai.documentAgent.url=process.env.DOCUMENT_AGENT_URL||''" \
-        -e "this.ai.documentAgent.token=process.env.DOCUMENT_AGENT_TOKEN||''"
+        -e "this.ai.documentAgent.token=process.env.DOCUMENT_AGENT_TOKEN||''" \
+        -e "this.ai.pluginAgent=this.ai.pluginAgent||{}" \
+        -e "this.ai.sandbox=this.ai.sandbox||{}" \
+        -e "this.ai.pluginAgent.sandboxUrl=process.env.PLUGIN_AGENT_SANDBOX_URL||''" \
+        -e "this.ai.pluginAgent.sandboxToken=process.env.PLUGIN_AGENT_SANDBOX_TOKEN||''" \
+        -e "this.ai.pluginAgent.serviceUrl=process.env.PLUGIN_AGENT_SERVICE_URL||''" \
+        -e "this.ai.sandbox.url=process.env.CHAT_SANDBOX_URL||''" \
+        -e "this.ai.sandbox.token=process.env.CHAT_SANDBOX_TOKEN||''" \
+        -e "if((process.env.PLUGIN_AGENT_TASK_TIMEOUT_SECONDS||'').trim()){const v=Number(process.env.PLUGIN_AGENT_TASK_TIMEOUT_SECONDS);if(Number.isFinite(v))this.ai.pluginAgent.taskTimeoutSeconds=v}" \
+        -e "if((process.env.PLUGIN_AGENT_MAX_TOOL_CALLS||'').trim()){const v=Number(process.env.PLUGIN_AGENT_MAX_TOOL_CALLS);if(Number.isFinite(v))this.ai.pluginAgent.maxToolCalls=v}" \
+        -e "if((process.env.PLUGIN_AGENT_MAX_CONCURRENT_TASKS||'').trim()){const v=Number(process.env.PLUGIN_AGENT_MAX_CONCURRENT_TASKS);if(Number.isFinite(v))this.ai.pluginAgent.maxConcurrentTasks=v}" \
+        -e "if((process.env.PLUGIN_AGENT_SANDBOX_TTL_SECONDS||'').trim()){const v=Number(process.env.PLUGIN_AGENT_SANDBOX_TTL_SECONDS);if(Number.isFinite(v))this.ai.pluginAgent.sandboxTtlSeconds=v}" \
+        -e "if(process.env.PLUGIN_AGENT_REGISTRY_URL)this.ai.pluginAgent.registryUrl=process.env.PLUGIN_AGENT_REGISTRY_URL" \
+        -e "if(process.env.PLUGIN_AGENT_CACHE_DIR)this.ai.pluginAgent.cacheDir=process.env.PLUGIN_AGENT_CACHE_DIR" \
+        -e "if((process.env.PLUGIN_AGENT_CACHE_MAX_MB||'').trim()){const v=Number(process.env.PLUGIN_AGENT_CACHE_MAX_MB);if(Number.isFinite(v))this.ai.pluginAgent.cacheMaxMb=v}" \
+        -e "if((process.env.CHAT_SANDBOX_IDLE_TTL_SECONDS||'').trim()){const v=Number(process.env.CHAT_SANDBOX_IDLE_TTL_SECONDS);if(Number.isFinite(v))this.ai.sandbox.idleTtlSeconds=v}"
 
     # Same forwarded-headers trust as docker-entrypoint.py: this container's own network and loopback, plus APP_KNOWN_NETWORKS/APP_KNOWN_PROXIES.
     export KNOWN_NETWORKS_JSON KNOWN_PROXIES_JSON
@@ -464,7 +483,7 @@ update_configs() {
     [ -n "${APP_CORE_SERVER_ROOT}" ] && ${JSON} "${PATH_TO_CONF}/appsettings.json" -e "this.core['server-root']=process.env.APP_CORE_SERVER_ROOT"
 
     # Docs Admin Panel link
-    DOCS_ADMIN_URL="${DOCUMENT_SERVER_URL_PUBLIC%/}/admin" ${JSON} "${PATH_TO_CONF}/externalresources.json" \
+    DOCS_ADMIN_URL="${DOCUMENT_SERVER_URL_PUBLIC%/}/admin/" ${JSON} "${PATH_TO_CONF}/externalresources.json" \
         -e "this.externalresources.adminpanel.default.domain=process.env.DOCS_ADMIN_URL"
 
     # API system (connection + core)

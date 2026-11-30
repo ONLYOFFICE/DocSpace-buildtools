@@ -719,6 +719,23 @@ domain_check () {
 	APP_URL_PORTAL=${APP_DOMAIN_PORTAL:+http://${APP_DOMAIN_PORTAL}:${EXTERNAL_PORT}}
 }
 
+# The refresh of .env resets APP_URL_PORTAL, so keep the URL of the running container unless --appshost is given.
+set_external_docs_callback_url () {
+	[[ -n ${DOCUMENT_SERVER_HOST} && "${DOCUMENT_SERVER_ATTACHED}" != "true" && -z ${APP_URL_PORTAL} ]] || return 0
+	local PREVIOUS_APP_URL_PORTAL
+	PREVIOUS_APP_URL_PORTAL="$(get_env_parameter "APP_URL_PORTAL" "${CONTAINER_NAME}")"
+	[[ "${PREVIOUS_APP_URL_PORTAL}" == *:8092 ]] || APP_URL_PORTAL="${PREVIOUS_APP_URL_PORTAL}"
+}
+
+# An external Docs calls back to this server, so an address it can reach is required; an empty one would give http://:PORT.
+set_apps_url_for_external_docs () {
+	[[ -z ${APP_URL_PORTAL} ]] || return 0
+	local PUBLIC_IP
+	PUBLIC_IP="$(curl -s -4 -m 10 ifconfig.me)"
+	[[ "${PUBLIC_IP}" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || { echo "Error: the address of this server for the Document Server callbacks cannot be detected. Pass --appshost." >&2; exit 1; }
+	APP_URL_PORTAL="http://${PUBLIC_IP}:${EXTERNAL_PORT}"
+}
+
 establish_conn() {
 	echo -n "Trying to establish $3 connection... "
 
@@ -772,8 +789,8 @@ get_tag_from_registry () {
 		if [[ -n ${USERNAME} && -n ${PASSWORD} ]]; then
 			# jq reads the credentials from its environment and curl from a pipe, so no process gets them as arguments
 			TOKEN=$(HUB_USERNAME="$USERNAME" HUB_PASSWORD="$PASSWORD" jq -n '{username: env.HUB_USERNAME, password: env.HUB_PASSWORD}' \
-				| curl -s -H "Content-Type: application/json" -X POST -d @- https://hub.docker.com/v2/users/login/ | jq -r '.token')
-			AUTH_HEADER="Authorization: JWT $TOKEN"
+				| curl -fsS --retry 3 -H "Content-Type: application/json" -X POST -d @- https://hub.docker.com/v2/users/login/ | jq -r '.token // empty')
+			[ -n "${TOKEN}" ] && AUTH_HEADER="Authorization: JWT $TOKEN" || echo "Warning: Docker Hub login failed for ${USERNAME}; continuing without credentials." >&2
 			sleep 1
 		fi
 		ARCH="$(uname -m | sed -E 's/^(x86_64|amd64)$/amd64/; s/^(aarch64|arm64)$/arm64/')"
@@ -781,7 +798,15 @@ get_tag_from_registry () {
 		JQ_FILTER='.results[] | select(.name | test("^(?!99\\.).*")) | select(.images[]?.architecture=="'"$ARCH"'") | .name // empty'
 	fi
 
-	mapfile -t TAGS_RESP < <(curl -s -H "${AUTH_HEADER}" -X GET "${REGISTRY_TAGS_URL}" | jq -r "${JQ_FILTER}" | grep -v -x "latest")
+	# Docker Hub pages its tag list through "next"; at most 10 pages (1000 tags) keep busy test repositories fast
+	local TAGS_URL="${REGISTRY_TAGS_URL}" TAGS_PAGE PAGE_COUNT=0
+	TAGS_RESP=()
+	while [ -n "${TAGS_URL}" ] && [ "${PAGE_COUNT}" -lt 10 ]; do
+		TAGS_PAGE=$(curl -fsS --retry 3 -H "${AUTH_HEADER}" -X GET "${TAGS_URL}") || break
+		mapfile -t -O "${#TAGS_RESP[@]}" TAGS_RESP < <(jq -r "${JQ_FILTER}" <<< "${TAGS_PAGE}" | grep -v -x "latest")
+		TAGS_URL=$(jq -r '.next // empty' <<< "${TAGS_PAGE}" 2>/dev/null)
+		PAGE_COUNT=$((PAGE_COUNT + 1))
+	done
 
 	if [ -n "${XTRACE_STATE}" ]; then set -x; fi
 }
@@ -1016,7 +1041,13 @@ opensearch_set_heap_size () {
 
 wait_mysql_healthy () {
 	echo -n "Waiting for MySQL container to become healthy..."
-	(timeout 30 bash -c "while ! docker inspect --format '{{json .State.Health.Status }}' ${PACKAGE_SYSNAME}-mysql-server | grep -q 'healthy'; do sleep 1; done") && echo "OK" || echo "FAILED"
+	if timeout 180 bash -c "while ! docker inspect --format '{{json .State.Health.Status }}' ${PACKAGE_SYSNAME}-mysql-server | grep -q '\"healthy\"'; do sleep 2; done"; then
+		echo "OK"
+	else
+		echo "FAILED"
+		echo "Warning: ${PACKAGE_SYSNAME}-mysql-server is not healthy after 180 seconds; its last log lines:" >&2
+		docker logs --tail 30 "${PACKAGE_SYSNAME}-mysql-server" >&2 2>&1 || true
+	fi
 }
 
 # (DS v4.0.0) Docs UID varies; keep WOPI keys readable.
@@ -1409,7 +1440,8 @@ install_standalone () {
 		# Must stay shared across deployment modes.
 		reconfigure APP_CORE_MACHINEKEY "${APP_CORE_MACHINEKEY}"
 		reconfigure IDENTITY_ENCRYPTION_SECRET "${IDENTITY_ENCRYPTION_SECRET}"
-		# APP_URL_PORTAL stays on the internal router for Docs callbacks.
+		# A bundled or attached Docs calls back through the internal router; an external one needs a reachable URL.
+		[[ -n ${DOCUMENT_SERVER_HOST} && "${DOCUMENT_SERVER_ATTACHED}" != "true" ]] && reconfigure APP_URL_PORTAL "${APP_URL_PORTAL}"
 		reconfigure EXTERNAL_PORT "${EXTERNAL_PORT}"
 		reconfigure EXTERNAL_PORT_HTTPS "${EXTERNAL_PORT_HTTPS}"
 		reconfigure DATABASE_MIGRATION "${DATABASE_MIGRATION}"
@@ -1564,7 +1596,11 @@ services_check_connection () {
 		reconfigure MYSQL_PORT "${MYSQL_PORT:-3306}"
 	fi
 	if [[ ! -z "$DOCUMENT_SERVER_HOST" ]]; then
-		APP_URL_PORTAL=${APP_URL_PORTAL:-"http://$(curl -s -4 ifconfig.me):${EXTERNAL_PORT}"}
+		if [ "${DOCUMENT_SERVER_ATTACHED}" = "true" ]; then
+			APP_URL_PORTAL=${APP_URL_PORTAL:-"http://$(curl -s -4 ifconfig.me):${EXTERNAL_PORT}"}
+		else
+			set_apps_url_for_external_docs
+		fi
 		[ "${DOCUMENT_SERVER_ATTACHED}" = "true" ] || establish_conn ${DOCUMENT_SERVER_HOST} ${DOCUMENT_SERVER_PORT} "${PACKAGE_SYSNAME^^} Docs"
 		reconfigure DOCUMENT_SERVER_URL_EXTERNAL "${DOCUMENT_SERVER_URL_EXTERNAL}"
 		reconfigure DOCUMENT_SERVER_URL_PUBLIC "${DOCUMENT_SERVER_URL_EXTERNAL}"
@@ -1643,6 +1679,7 @@ start_installation () {
 	domain_check
 
 	set_docs_url_external
+	set_external_docs_callback_url
 	set_jwt_secret
 	set_jwt_header
 
