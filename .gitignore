@@ -3,3 +3,7 @@
 .claude/
 #/config/nginx/includes/onlyoffice-upstream-map.conf
 tests/vagrant/prefetch/
+__pycache__/
+*.py[cod]
+install/win/openresty.version
+install/win/openresty-http2-off

@@ -95,7 +95,8 @@ $opensearch_version = '3.5.0'
 
 $opensearchdashboards_version = '3.5.0'
 
-$openresty_version = '1.27.1.1'
+# OpenResty is built from source on the build server (build-openresty.ps1); change the version here or set OPENRESTY_VERSION, and the next build makes the new package
+$openresty_version = if ($env:OPENRESTY_VERSION) { $env:OPENRESTY_VERSION.Trim() } else { '1.31.9.1' }
 
 $fluentbit_version = '3.2.4'
 
@@ -128,12 +129,6 @@ $prerequisites = @(
     link = "https://artifacts.opensearch.org/releases/bundle/opensearch/${opensearch_version}/opensearch-${opensearch_version}-windows-x64.zip";
   }
   
-  @{
-    download_allways = $false;
-    name = "openresty-${openresty_version}.zip";
-    link = "https://openresty.org/download/openresty-${openresty_version}-win64.zip";
-  }
-
   @{
     download_allways = $false;
     name = "ingest-attachment-${opensearch_version}.zip";
@@ -186,6 +181,9 @@ if (Test-Path $aip_path) {
 }
 
 DownloadComponents $prerequisites $path_prereq
+
+& (Join-Path $PSScriptRoot 'build-openresty.ps1') -Version $openresty_version -OutputDir $path_prereq
+& (Join-Path $PSScriptRoot 'set-openresty-version.ps1') -Version $openresty_version
 
 $DocsInstaller = Join-Path $path_prereq 'onlyoffice-documentserver.exe'
 $DocsVersion = (Get-Item -LiteralPath $DocsInstaller).VersionInfo.ProductVersion.Trim()
