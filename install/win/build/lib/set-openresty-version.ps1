@@ -1,13 +1,15 @@
 # Writes the OpenResty version into OpenResty.aip and the OpenResty prerequisite rows of Apps.aip and Apps.Prerequisites.aip.
 # Each version gets its own ProductCode: an MSI with the ProductCode of the installed one is not installed as an upgrade (Apps 4.0.2 update failed with 1603).
+# -CheckOnly changes nothing and fails when a project is not at the version (stage package checks what stage download wrote).
 param(
   [Parameter(Mandatory = $true)][string]$Version,
-  [string]$WinDir = ''
+  [string]$InstallerDir = '',
+  [switch]$CheckOnly
 )
 
 $ErrorActionPreference = 'Stop'
-# Windows PowerShell 5.1 leaves $PSScriptRoot empty in a parameter default
-if (-not $WinDir) { $WinDir = Split-Path -Parent $MyInvocation.MyCommand.Path }
+# Windows PowerShell 5.1 leaves $PSScriptRoot empty in a parameter default; the projects are in install\win\installer
+if (-not $InstallerDir) { $InstallerDir = Join-Path (Split-Path (Split-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) -Parent) -Parent) 'installer' }
 if ($Version -notmatch '^\d+\.\d+\.\d+\.\d+$') { throw "Invalid OpenResty version '$Version'" }
 
 # Name-based (SHA-1, RFC 4122 version 5) GUID of the version in the namespace of the OpenResty UpgradeCode, so a version always gets the same ProductCode
@@ -24,12 +26,14 @@ function Get-VersionProductCode([string]$Namespace, [string]$Name) {
 }
 
 function Update-Project([string]$Name, [scriptblock]$Change) {
-  $Path = Join-Path $WinDir $Name
+  $Path = Join-Path $InstallerDir $Name
   $Text = [IO.File]::ReadAllText($Path)
   $NewText = & $Change $Text
   # The project must stay valid XML for Advanced Installer
   (New-Object Xml.XmlDocument).LoadXml($NewText)
-  if ($NewText -ne $Text) { [IO.File]::WriteAllText($Path, $NewText, (New-Object Text.UTF8Encoding($false))) }
+  if ($NewText -eq $Text) { return }
+  if ($CheckOnly) { throw "$Name is not at OpenResty $Version (version or ProductCode); stage download writes it with build\lib\set-openresty-version.ps1" }
+  [IO.File]::WriteAllText($Path, $NewText, (New-Object Text.UTF8Encoding($false)))
 }
 
 # Replaces the four-part version in every OpenResty row of a project and checks the expected number of rows
@@ -52,15 +56,9 @@ Update-Project 'OpenResty.aip' {
     if ([regex]::Matches($Text, $Pattern).Count -ne 1) { throw "OpenResty.aip: no single match for $Pattern" }
     $Text = [regex]::Replace($Text, $Pattern, '${1}' + $Patterns[$Pattern])
   }
-  Write-Host "OpenResty.aip: version $Version, ProductCode {$ProductCode}"
+  $script:ProductCode = $ProductCode
   $Text
 }
 Update-Project 'Apps.aip' { param($Text) Set-PrereqVersion $Text 'Apps.aip' 2 }
 Update-Project 'Apps.Prerequisites.aip' { param($Text) Set-PrereqVersion $Text 'Apps.Prerequisites.aip' 3 }
-
-# build-batch.bat takes the version from here; versions before 1.31.9.1 keep HTTP/2 off (CVE-2026-123007)
-[IO.File]::WriteAllText((Join-Path $WinDir 'openresty.version'), $Version)
-$Http2OffFlag = Join-Path $WinDir 'openresty-http2-off'
-if ([version]$Version -lt [version]'1.31.9.1') { [IO.File]::WriteAllText($Http2OffFlag, '') }
-elseif (Test-Path -LiteralPath $Http2OffFlag) { Remove-Item -LiteralPath $Http2OffFlag -Force }
-Write-Host "OpenResty version in Apps.aip and Apps.Prerequisites.aip: $Version"
+Write-Host "OpenResty $Version (ProductCode {$script:ProductCode}) in OpenResty.aip, Apps.aip and Apps.Prerequisites.aip$(if ($CheckOnly) { ': checked' })"

@@ -19,7 +19,7 @@ $Framework = 'net10.0'
 $Runtime = 'win-x64'
 # dotnet store fails on these with MSB3094 (several native files per name); they stay in the service folders.
 $NotStorable = @('librdkafka.redist')
-# The services publish-script.bat moves into the package; the solution publish also has projects the package does not ship.
+# The services stage publish of build.ps1 moves into the package; the solution publish also has projects the package does not ship.
 $PackagedServices = @('ASC.Files', 'ASC.People', 'ASC.AI', 'ASC.AI.Worker', 'ASC.ApiSystem', 'ASC.Data.Backup', 'ASC.Files.Worker', 'ASC.Notify',
     'ASC.Studio.Notify', 'ASC.Data.Backup.Worker', 'ASC.TelegramService', 'ASC.ClearEvents', 'ASC.Web.Api', 'ASC.Web.Studio', 'ASC.Web.HealthChecks.UI')
 
@@ -105,7 +105,11 @@ if ($AipPath) {
         }
         $Parts -join '\'
     }
-    $Missing = @($Configs | ForEach-Object { $_.DirectoryName.Substring($FilesDir.Length + 1) } | Sort-Object -Unique | Where-Object { $Covered -notcontains $_ })
+    # Matched by suffix: Get-ChildItem -Recurse returns long names even when FilesDir is an 8.3 path
+    $Missing = @($Configs | ForEach-Object { $_.DirectoryName } | Sort-Object -Unique | Where-Object {
+        $Dir = $_
+        -not @($Covered | Where-Object { $Dir.EndsWith('\' + $_, [StringComparison]::OrdinalIgnoreCase) }).Count
+    })
     if ($Missing) { throw "Apps.aip has no runtimeconfig TxtUpdate row for: $($Missing -join ', ')" }
     Write-Host "Apps.aip replaces {APPDIR} in all $(@($Covered).Count) service folders"
 }
