@@ -242,7 +242,7 @@ Character Set=utf8; AutoEnlist=false; SSL Mode=none;AllowPublicKeyRetrieval=true
 
 # The application gets its own user that can only reach its own database; the administrative account is used here and nowhere else
 create_application_db_user() {
-	local APP_DB_USER APP_DB_PWD APP_DB_HOSTS HOST SQL=""
+	local APP_DB_USER APP_DB_PWD APP_DB_HOSTS HOST SQL="" LOCK_SQL=""
 	if ! [[ "${DB_NAME}" =~ ^[A-Za-z0-9_]+$ ]]; then
 		echo "Warning: the database name '${DB_NAME}' is not a plain identifier, the application keeps using the administrative database user." >&2
 		return 0
@@ -257,17 +257,42 @@ create_application_db_user() {
 	esac
 	for HOST in "${APP_DB_HOSTS[@]}"; do
 		SQL+="CREATE USER IF NOT EXISTS '${APP_DB_USER}'@'${HOST}' IDENTIFIED BY '${APP_DB_PWD}'; "
-		SQL+="ALTER USER '${APP_DB_USER}'@'${HOST}' IDENTIFIED BY '${APP_DB_PWD}'; "
+		SQL+="ALTER USER '${APP_DB_USER}'@'${HOST}' IDENTIFIED BY '${APP_DB_PWD}' ACCOUNT UNLOCK; "
 		SQL+="GRANT ALL PRIVILEGES ON \`${DB_NAME}\`.* TO '${APP_DB_USER}'@'${HOST}'; "
+		LOCK_SQL+="ALTER USER '${APP_DB_USER}'@'${HOST}' ACCOUNT LOCK; "
 	done
 	# The statements go through stdin, so the new password never appears in a command line
-	if $MYSQL <<< "${SQL}FLUSH PRIVILEGES;" >/dev/null 2>&1; then
+	if ! $MYSQL <<< "${SQL}FLUSH PRIVILEGES;" >/dev/null 2>&1; then
+		echo "Warning: could not create the ${APP_DB_USER} database user, the application keeps using the administrative database user." >&2
+	elif ! hand_over_db_objects "${APP_DB_USER}" "${APP_DB_HOSTS[0]}" >/dev/null 2>&1; then
+		# Its new password is kept nowhere, so the unused account stays locked; objects it already defines keep running
+		$MYSQL <<< "${LOCK_SQL}" >/dev/null 2>&1 || echo "Warning: could not lock the unused ${APP_DB_USER} database user." >&2
+		echo "Warning: could not hand the stored objects of ${DB_NAME} over to ${APP_DB_USER}, the application keeps using the administrative database user." >&2
+	else
 		DB_USER="${APP_DB_USER}"
 		DB_PWD="${APP_DB_PWD}"
 		build_connection_string
-	else
-		echo "Warning: could not create the ${APP_DB_USER} database user, the application keeps using the administrative database user." >&2
 	fi
+}
+
+# Migrations run as the application user cannot drop or alter objects defined by an account with SYSTEM_USER (root on updates from 4.0)
+hand_over_db_objects() {
+	local APP_USER="$1" APP_HOST="$2" NOT_APP_DEFINER FOREIGN_OBJECTS EVENTS EVENT_NAME ON_COMPLETION SQL=""
+	NOT_APP_DEFINER="SUBSTRING_INDEX(DEFINER, '@', 1) <> '${APP_USER}'"
+	# Routines, triggers and views can only be handed over by recreating them, so the administrative user stays when any exist
+	FOREIGN_OBJECTS=$($MYSQL -N -B -e "SELECT \
+		(SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = '${DB_NAME}' AND ${NOT_APP_DEFINER}) + \
+		(SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = '${DB_NAME}' AND ${NOT_APP_DEFINER}) + \
+		(SELECT COUNT(*) FROM information_schema.VIEWS WHERE TABLE_SCHEMA = '${DB_NAME}' AND ${NOT_APP_DEFINER})") || return 1
+	[ "${FOREIGN_OBJECTS}" = "0" ] || return 1
+	EVENTS=$($MYSQL -N -B -e "SELECT EVENT_NAME, ON_COMPLETION FROM information_schema.EVENTS WHERE EVENT_SCHEMA = '${DB_NAME}' AND ${NOT_APP_DEFINER}") || return 1
+	# ALTER EVENT needs a clause besides DEFINER: restating ON COMPLETION leaves the schedule and the status as they are
+	while IFS=$'\t' read -r EVENT_NAME ON_COMPLETION; do
+		[ -n "${EVENT_NAME}" ] || continue
+		[[ "${ON_COMPLETION}" =~ ^(NOT\ )?PRESERVE$ ]] || return 1
+		SQL+="ALTER DEFINER = '${APP_USER}'@'${APP_HOST}' EVENT \`${DB_NAME}\`.\`${EVENT_NAME//\`/\`\`}\` ON COMPLETION ${ON_COMPLETION}; "
+	done <<< "${EVENTS}"
+	[ -z "${SQL}" ] || $MYSQL <<< "${SQL}"
 }
 
 establish_mysql_conn(){
