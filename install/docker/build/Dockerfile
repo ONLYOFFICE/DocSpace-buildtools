@@ -279,6 +279,7 @@ FROM $DOTNET_RUN_BASE AS dotnetrun
 ARG BUILD_PATH
 ARG SRC_PATH
 ARG TARGETARCH
+ARG DEBIAN_FRONTEND=noninteractive
 ENV BUILD_PATH=${BUILD_PATH}
 ENV SRC_PATH=${SRC_PATH}
 ENV TARGETARCH=${TARGETARCH}
@@ -291,7 +292,7 @@ ENV APP_STORAGE_ROOT=/app/onlyoffice/data/ \
 # The .NET runtime of the official image on top of its noble dependencies, as the noble aspnet images of MCR are built
 COPY --from=dotnet-runtime /usr/share/dotnet /usr/share/dotnet
 RUN apt-get -y update && \
-    apt-get install --no-install-recommends -yq ca-certificates libc6 libgcc-s1 libicu74 libssl3t64 libstdc++6 tzdata tzdata-legacy && \
+    apt-get install --no-install-recommends -yq ca-certificates libgcc-s1 libicu74 libssl3t64 libstdc++6 tzdata tzdata-legacy && \
     ln -s /usr/share/dotnet/dotnet /usr/bin/dotnet && \
     dotnet --list-runtimes && \
     apt-get install --no-install-recommends -yq adduser nano curl libgdiplus iproute2 python3-requests python3-netaddr python3-jsonpath-ng && \
