@@ -692,13 +692,15 @@ def test_file_versions():
     """Uploading over a file must keep both versions, each with its own content."""
     first = f"version one {uuid.uuid4().hex}".encode()
     second = f"version two {uuid.uuid4().hex}".encode()
+    # A fixed name would add the versions to the file of an earlier run on the same portal
+    title = f"smoke-versions-{uuid.uuid4().hex[:8]}.txt"
 
-    step('Uploading smoke-versions.txt')
-    uploaded = upload_file('smoke-versions.txt', first)
+    step(f"Uploading {title}")
+    uploaded = upload_file(title, first)
     done(f"id {uploaded['id']}")
 
     step('Saving a second version')
-    multipart, content_type = multipart_body('file', 'smoke-versions.txt', second)
+    multipart, content_type = multipart_body('file', title, second)
     status, body = api(f"/files/{uploaded['id']}/update", 'PUT', raw_body=multipart,
                        headers={**auth_headers(), 'Content-Type': content_type})
     assert status == 200, f"version upload failed: HTTP {status}, {json.dumps(body)[:300]}"
