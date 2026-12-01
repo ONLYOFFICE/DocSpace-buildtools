@@ -71,7 +71,8 @@ function ExtractPath {
         [string]$RegexPattern
     )
     if ($Content -match $RegexPattern) {
-        return $matches[1]
+        # nginx allows the path in quotes, which are not part of the file name.
+        return $matches[1].Trim().Trim('"', "'")
     } else {
         return ""
     }
@@ -514,6 +515,7 @@ function ShareRabbitMqUserWithDocs {
         if (-not $DocsKey -or $DocsKey.GetValue('RabbitMqUser') -ne 'guest') { return }
         $DocsKey.SetValue('RabbitMqUser', $User, [Microsoft.Win32.RegistryValueKind]::String)
         $DocsKey.SetValue('RabbitMqPwd', $Password, [Microsoft.Win32.RegistryValueKind]::String)
+        LockDocsSettingsKey
 
         # Docs EE/DE keeps the broker URL in local.json (CE has no broker settings); only the credentials of that URL change.
         $LocalJson = Join-Path $DocsDir 'config\local.json'
@@ -898,8 +900,8 @@ function MigrateProductRegistry {
 
 # Only SYSTEM and Administrators can read the passwords and keys stored in a product registry key; the 32-bit view is where this package writes them.
 function LockRegistryKey {
-    param ([string]$SubKey)
-    $Base = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', 'Registry32')
+    param ([string]$SubKey, [string]$View = 'Registry32')
+    $Base = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', $View)
     try {
         $Key = $Base.CreateSubKey($SubKey)
         try {
@@ -908,6 +910,20 @@ function LockRegistryKey {
             $Key.SetAccessControl($Security)
         } finally { $Key.Close() }
     } finally { $Base.Close() }
+}
+
+# Older Docs leaves its settings key with the database and RabbitMQ passwords readable by users; Docs reads it only in its installer, which runs as an administrator.
+function LockDocsSettingsKey {
+    try {
+        $Base = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', 'Registry64')
+        try {
+            $DocsKey = $Base.OpenSubKey('SOFTWARE\ONLYOFFICE\DocumentServer')
+            if (-not $DocsKey) { return }
+            $DocsKey.Close()
+        } finally { $Base.Close() }
+        LockRegistryKey 'SOFTWARE\ONLYOFFICE\DocumentServer' 'Registry64'
+    }
+    catch { Write-Output "WARNING: could not restrict access to the Docs settings key: $($_.Exception.Message)" }
 }
 
 # The settings key of this product under HKLM, where the package writes its passwords and keys.
@@ -946,23 +962,9 @@ function NewRestrictedTempDir {
 function LockInstallDir {
     param ([string]$AppDir)
     $ReadOnlySddl = 'D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;LS)'
-    $Existed = Test-Path -LiteralPath $AppDir
     New-Item -ItemType Directory -Force -Path $AppDir | Out-Null
-    $Security = Get-Acl -LiteralPath $AppDir
-    $Sids = $Security.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | ForEach-Object { $_.IdentityReference.Value }
-    $AlreadyLocked = $Security.AreAccessRulesProtected -and ($Sids -contains 'S-1-5-19') -and -not ($Sids | Where-Object { $_ -notin 'S-1-5-18', 'S-1-5-32-544', 'S-1-5-19' })
-    if (-not $AlreadyLocked) {
-        $Security = New-Object System.Security.AccessControl.DirectorySecurity
-        $Security.SetSecurityDescriptorSddlForm($ReadOnlySddl)
-        Set-Acl -LiteralPath $AppDir -AclObject $Security
-    }
     # The first upgrade from an older version resets explicit entries on the children (Data excluded, it only inherits) to the new parent ACL.
-    if ($Existed -and -not $AlreadyLocked) {
-        Get-ChildItem -LiteralPath $AppDir -Force | Where-Object { $_.Name -ne 'Data' } | ForEach-Object {
-            & "$env:SystemRoot\System32\icacls.exe" $_.FullName /reset /T /C /Q | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw "icacls /reset failed for $($_.FullName) with exit code $LASTEXITCODE" }
-        }
-    }
+    SetProtectedDirAcl $AppDir $ReadOnlySddl -SkipChildren 'Data'
     GrantWritableDirs $AppDir
 }
 
@@ -994,6 +996,123 @@ function GrantWritableDirs {
     }
 }
 
+# Gives a folder a protected ACL; the first time, the entries below it are reset to inherit it, so files and folders users created there lose their write access.
+function SetProtectedDirAcl {
+    param ([string]$Dir, [string]$Sddl, [string[]]$SkipChildren = @(), [switch]$ResetOwner)
+    $Dir = [IO.Path]::GetFullPath($Dir).TrimEnd('\')
+    $Wanted = New-Object System.Security.AccessControl.DirectorySecurity
+    $Wanted.SetSecurityDescriptorSddlForm($Sddl)
+    $Security = Get-Acl -LiteralPath $Dir
+    # The rights and flags of each entry are compared too, so a wider grant to an account the ACL already names is removed as well.
+    if ($Security.AreAccessRulesProtected -and (GetAccessRuleKeys $Security) -ceq (GetAccessRuleKeys $Wanted)) { return }
+    # An owner keeps the right to change the ACL, so a user who created files here before the lock loses ownership too.
+    if ($ResetOwner) {
+        & "$env:SystemRoot\System32\icacls.exe" $Dir /setowner '*S-1-5-32-544' /C /Q | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "icacls /setowner failed for $Dir with exit code $LASTEXITCODE" }
+        foreach ($Child in (GetUnskippedChildren $Dir $SkipChildren)) { InvokeIcaclsTree $Child ('/setowner', '*S-1-5-32-544') }
+    }
+    Set-Acl -LiteralPath $Dir -AclObject $Wanted
+    foreach ($Child in (GetUnskippedChildren $Dir $SkipChildren)) { InvokeIcaclsTree $Child '/reset' }
+}
+
+# The access entries of a security descriptor as one sorted string of account, rights, inheritance and type.
+function GetAccessRuleKeys([System.Security.AccessControl.FileSystemSecurity]$Security) {
+    $Keys = foreach ($Rule in $Security.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+        '{0}|{1}|{2}|{3}|{4}|{5}' -f $Rule.IdentityReference.Value, [int]$Rule.FileSystemRights, [int]$Rule.InheritanceFlags, [int]$Rule.PropagationFlags, [int]$Rule.AccessControlType, $Rule.IsInherited
+    }
+    return (@($Keys) | Sort-Object) -join ';'
+}
+
+# The entries of Dir except the skipped names, which are neither changed nor walked.
+function GetUnskippedChildren([string]$Dir, [string[]]$SkipChildren) {
+    return @([IO.Directory]::EnumerateFileSystemEntries($Dir) | Where-Object { [IO.Path]::GetFileName($_) -notin $SkipChildren })
+}
+
+# The folders from Root down that hold a junction or symbolic link somewhere below, found in one walk; a folder that cannot be listed counts as holding one.
+function GetFoldersWithLinksBelow([string]$Root) {
+    $Found = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $Pending = New-Object 'System.Collections.Generic.Stack[string]'
+    $Pending.Push($Root)
+    while ($Pending.Count) {
+        $Dir = $Pending.Pop()
+        $HasLink = $false
+        try {
+            foreach ($Entry in (New-Object IO.DirectoryInfo $Dir).EnumerateFileSystemInfos()) {
+                if ($Entry.Attributes -band [IO.FileAttributes]::ReparsePoint) { $HasLink = $true }
+                elseif ($Entry -is [IO.DirectoryInfo]) { $Pending.Push($Entry.FullName) }
+            }
+        }
+        catch { $HasLink = $true }
+        # The folder and its parents up to Root are marked once; a parent already in the set has its own parents there too.
+        for ($Path = $Dir; $HasLink -and $Path.Length -ge $Root.Length -and $Found.Add($Path); $Path = [IO.Path]::GetDirectoryName($Path)) { }
+    }
+    return , $Found
+}
+
+# Runs icacls on Path and everything below it; icacls /T follows junctions even with /L, so folders with links below are walked here and links are changed themselves, never their targets.
+function InvokeIcaclsTree {
+    param ([string]$Path, [string[]]$Arguments, [System.Collections.Generic.HashSet[string]]$WithLinks)
+    $Attributes = [IO.File]::GetAttributes($Path)
+    $Walk = $false
+    if ($Attributes -band [IO.FileAttributes]::ReparsePoint) { $Scope = @('/L') }
+    elseif (-not ($Attributes -band [IO.FileAttributes]::Directory)) { $Scope = @() }
+    else {
+        # A folder is scanned again right before icacls /T, so a link planted after an earlier scan is still found.
+        if (-not $WithLinks -or -not $WithLinks.Contains($Path)) { $WithLinks = GetFoldersWithLinksBelow $Path }
+        $Walk = $WithLinks.Contains($Path)
+        if ($Walk) { $Scope = @() } else { $Scope = @('/T') }
+    }
+    & "$env:SystemRoot\System32\icacls.exe" $Path @Arguments @Scope /C /Q | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "icacls $($Arguments[0]) failed for $Path with exit code $LASTEXITCODE" }
+    if ($Walk) {
+        foreach ($Child in [IO.Directory]::EnumerateFileSystemEntries($Path)) { InvokeIcaclsTree $Child $Arguments $WithLinks }
+    }
+}
+
+# The folder saved in the registry by a prerequisite package (OpenResty, OpenSearch, OpenSearchStack), or the system drive root one it uses by default.
+function GetPrerequisiteDir([string]$Product) {
+    foreach ($View in 'Registry32', 'Registry64') {
+        $Base = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', $View)
+        try {
+            $ProductKey = $Base.OpenSubKey("Software\Ascensio System SIA\$Product")
+            if ($ProductKey) {
+                try { $Dir = "$($ProductKey.GetValue('Path'))".TrimEnd('\') } finally { $ProductKey.Close() }
+                if ($Dir) { return $Dir }
+            }
+        } finally { $Base.Close() }
+    }
+    return Join-Path "$env:SystemDrive\" $Product
+}
+
+# OpenResty, OpenSearch and OpenSearchStack run as LocalSystem from folders at the system drive root, where users may create and change files; only SYSTEM and Administrators may change them.
+function LockPrerequisiteDirs {
+    foreach ($Product in 'OpenResty', 'OpenSearch', 'OpenSearchStack') {
+        $Dir = GetPrerequisiteDir $Product
+        if (-not (Test-Path -LiteralPath $Dir -PathType Container)) { continue }
+        try {
+            # Set-Acl on a link changes the folder it points to, which a user may have chosen, so a linked folder is reported and left alone.
+            if ([IO.File]::GetAttributes($Dir) -band [IO.FileAttributes]::ReparsePoint) { throw 'it is a junction or symbolic link, so the folder it points to is not restricted' }
+            SetProtectedDirAcl $Dir 'D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)' -ResetOwner
+            Write-Output "The $Product folder is restricted."
+        }
+        catch {
+            Write-Output "WARNING: could not restrict access to ${Dir}: $($_.Exception.Message)"
+            continue
+        }
+        # The proxy configuration holds the Dashboards password file, so users cannot read it.
+        $ConfDir = Join-Path $Dir 'conf'
+        if ($Product -eq 'OpenResty' -and (Test-Path -LiteralPath $ConfDir -PathType Container)) {
+            try {
+                if ([IO.File]::GetAttributes($ConfDir) -band [IO.FileAttributes]::ReparsePoint) { throw 'it is a junction or symbolic link, so the folder it points to is not restricted' }
+                SetProtectedDirAcl $ConfDir 'D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)' -ResetOwner
+            }
+            catch { Write-Output "WARNING: could not restrict access to ${ConfDir}: $($_.Exception.Message)" }
+        }
+    }
+    # An upgrade from a version that already moved Docs off guest skips RabbitMqConfigure, so the Docs key is locked on every run.
+    LockDocsSettingsKey
+}
+
 # Locks the settings key and the install directory before any secret is written into them; on an upgrade this runs before the previous version is removed.
 function LockSecrets {
     AI_SetMsiProperty SECRETS_LOCK_FAILED ''
@@ -1010,6 +1129,7 @@ function LockSecrets {
         Write-Output "ERROR: could not restrict access to the settings key or the install directory: $($_.Exception.Message)"
         AI_SetMsiProperty SECRETS_LOCK_FAILED '1'
     }
+    LockPrerequisiteDirs
 }
 
 # Function to move configurations and manage files.
@@ -1103,8 +1223,8 @@ function MoveConfigs {
     # Run the SSL setup script if paths are valid.
     if ((Test-Path $ConfigSslFile) -and ($SslCertPath) -and ($SslCertKeyPath)) {
         Set-Location $SslScriptDir
-        $PsCommand = "& '$SslScriptPath' -f $DomainName $SslCertPath $SslCertKeyPath"
-        Invoke-Expression $PsCommand
+        # The values come from config files, so they are passed as arguments and never parsed as PowerShell code.
+        & $SslScriptPath -f $DomainName $SslCertPath $SslCertKeyPath
     } else {
         Write-Output "SSL script not executed. Missing paths or ConfigSslFile."
     }
