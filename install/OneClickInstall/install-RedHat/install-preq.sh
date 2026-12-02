@@ -215,7 +215,8 @@ if [ "${PRESERVE_DOCS_MYSQL}" = false ]; then
 	[ "$DIST" = "fedora" ] && sed -i "s/\$releasever/${MYSQL_REPO_REV}/g" /etc/yum.repos.d/mysql-community*.repo
 	MYSQL_CANDIDATE="$(dnf repoquery -q --available --repo="${MYSQL_LTS_REPO}" --queryformat='%{version}\n' mysql-community-server 2>/dev/null | grep -E '^[0-9]' | sort -V | tail -n1)"
 	[[ -n "${MYSQL_CANDIDATE}" && "${MYSQL_CANDIDATE}" == ${MYSQL_LTS_MAJOR}.* ]] || { echo "ERROR: mysql-community-server ${MYSQL_LTS_MAJOR}.x not available for ${DIST}${REV}, found: '${MYSQL_CANDIDATE}'" >&2; exit 1; }
-	rpm -q mysql-community-server >/dev/null 2>&1 || MYSQL_FIRST_TIME_INSTALL="true"
+	# Databases kept from a removed MySQL ignore a new root password, so install-app.sh connects to them like to an installed MySQL
+	rpm -q mysql-community-server >/dev/null 2>&1 || [ -d /var/lib/mysql/mysql ] || MYSQL_FIRST_TIME_INSTALL="true"
 fi
 
 # Add OpenSearch repo.
@@ -272,6 +273,23 @@ fi
 JAVA_VERSION=25
 JAVA_PKG=$([ "$DIST" = "fedora" ] && [ "$REV" -ge 44 ] && echo "jre-${JAVA_VERSION}-headless" || echo "java-${JAVA_VERSION}-openjdk-headless")
 DOTNET_VERSION="10.0"
+# RabbitMQ gets the loopback-only settings of setup_rabbitmq (install/common/product-configuration, keep in sync) before its package starts it, so it never listens on all interfaces
+if [ "${PRESERVE_DOCS}" != true ] && ! package_installed rabbitmq-server; then
+	install -d /etc/rabbitmq /etc/systemd/system/epmd.socket.d
+	touch /etc/rabbitmq/rabbitmq.conf /etc/rabbitmq/rabbitmq-env.conf
+	sed -i '/^[[:space:]]*listeners\.tcp\([.][^=]*\)\?[[:space:]]*=/d; /^[[:space:]]*distribution\.listener\.interface[[:space:]]*=/d' /etc/rabbitmq/rabbitmq.conf
+	printf '\nlisteners.tcp.1 = 127.0.0.1:%s\n' "${RABBITMQ_PORT:-5672}" >> /etc/rabbitmq/rabbitmq.conf
+	printf '{host, {127,0,0,1}, ["%s"]}.\n{lookup, [file,native]}.\n' "$(hostname -s)" > /etc/rabbitmq/apps_erl_inetrc
+	sed -i '/^[[:space:]]*\(export[[:space:]]\+\)\?ERL_\(EPMD_ADDRESS\|INETRC\)=/d; /inet_dist_use_interface/d' /etc/rabbitmq/rabbitmq-env.conf
+	printf 'export ERL_EPMD_ADDRESS=127.0.0.1\nexport ERL_INETRC=/etc/rabbitmq/apps_erl_inetrc\nSERVER_ADDITIONAL_ERL_ARGS="${SERVER_ADDITIONAL_ERL_ARGS:-} -kernel inet_dist_use_interface {127,0,0,1}"\n' >> /etc/rabbitmq/rabbitmq-env.conf
+	printf '[Socket]\nListenStream=\nListenStream=127.0.0.1:4369\n' > /etc/systemd/system/epmd.socket.d/apps.conf
+	systemctl daemon-reload
+	# An epmd socket left by an earlier Erlang has to reopen on loopback
+	if systemctl is-active --quiet epmd.socket; then
+		systemctl stop epmd.service epmd.socket >/dev/null 2>&1 || true
+		systemctl start epmd.socket
+	fi
+fi
 PREREQUISITE_PACKAGES=(
 	python3 nodejs "aspnetcore-runtime-${DOTNET_VERSION}" "opensearch-${OPENSEARCH_VERSION}"
 	mysql-community-server rabbitmq-server "${REDIS_PACKAGE}" SDL2 expect "${JAVA_PKG}"

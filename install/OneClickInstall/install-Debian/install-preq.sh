@@ -174,6 +174,15 @@ MYSQL_SERVER_DB_NAME=${MYSQL_SERVER_DB_NAME:-"${package_sysname}"}
 MYSQL_SERVER_USER=${MYSQL_SERVER_USER:-"root"}
 
 MYSQL_PACKAGES=(mysql-server mysql-client)
+# MySQL keeps the databases of a removed installation and does not apply a new root password to them, so their own root password is needed
+mysql_data_kept() {
+	[ -d /var/lib/mysql/mysql ] || return 1
+	if [ -z "${MYSQL_SERVER_PASS}" ]; then
+		echo "ERROR: /var/lib/mysql holds the databases of an earlier MySQL installation, a new root password would not apply to them." >&2
+		echo "Pass their root password in the MYSQL_SERVER_PASS environment variable, or move /var/lib/mysql away and run the installer again." >&2
+		exit 1
+	fi
+}
 if [ "$DIST" = "debian" ] && [ "$ARCH" = "arm64" ]; then
 	# Oracle's Debian repository has no arm64 packages.
 	if package_installed percona-server-server; then
@@ -199,7 +208,7 @@ if [ "$DIST" = "debian" ] && [ "$ARCH" = "arm64" ]; then
 		rm -rf "${PERCONA_REPO_TMP}"
 		percona-release enable ps-84-lts release --scheme https
 
-		MYSQL_FIRST_TIME_INSTALL="true"
+		mysql_data_kept || MYSQL_FIRST_TIME_INSTALL="true"
 		MYSQL_SERVER_PASS=${MYSQL_SERVER_PASS:-"$(cat /dev/urandom | tr -dc A-Za-z0-9 | head -c 12)"}
 		echo percona-server-server percona-server-server/root-pass password "${MYSQL_SERVER_PASS}" | debconf-set-selections
 		echo percona-server-server percona-server-server/re-root-pass password "${MYSQL_SERVER_PASS}" | debconf-set-selections
@@ -215,7 +224,7 @@ else
 	}
 
 	if ! dpkg -l | grep -q "mysql-server"; then
-		MYSQL_FIRST_TIME_INSTALL="true"
+		mysql_data_kept || MYSQL_FIRST_TIME_INSTALL="true"
 		MYSQL_SERVER_PASS=${MYSQL_SERVER_PASS:-"$(cat /dev/urandom | tr -dc A-Za-z0-9 | head -c 12)"}
 
 		# Set up MySQL 8.4 package (arm64 uses the distro package, the Oracle repo has no arm64 build).
@@ -262,6 +271,24 @@ JAVA_VERSION="25"
 
 # Set up msttcorefonts.
 echo ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula select true | debconf-set-selections
+
+# RabbitMQ gets the loopback-only settings of setup_rabbitmq (install/common/product-configuration, keep in sync) before its package starts it, so it never listens on all interfaces
+if [ "${PRESERVE_DOCS}" != true ] && ! package_installed rabbitmq-server; then
+	install -d /etc/rabbitmq /etc/systemd/system/epmd.socket.d
+	touch /etc/rabbitmq/rabbitmq.conf /etc/rabbitmq/rabbitmq-env.conf
+	sed -i '/^[[:space:]]*listeners\.tcp\([.][^=]*\)\?[[:space:]]*=/d; /^[[:space:]]*distribution\.listener\.interface[[:space:]]*=/d' /etc/rabbitmq/rabbitmq.conf
+	printf '\nlisteners.tcp.1 = 127.0.0.1:%s\n' "${RABBITMQ_PORT:-5672}" >> /etc/rabbitmq/rabbitmq.conf
+	printf '{host, {127,0,0,1}, ["%s"]}.\n{lookup, [file,native]}.\n' "$(hostname -s)" > /etc/rabbitmq/apps_erl_inetrc
+	sed -i '/^[[:space:]]*\(export[[:space:]]\+\)\?ERL_\(EPMD_ADDRESS\|INETRC\)=/d; /inet_dist_use_interface/d' /etc/rabbitmq/rabbitmq-env.conf
+	printf 'export ERL_EPMD_ADDRESS=127.0.0.1\nexport ERL_INETRC=/etc/rabbitmq/apps_erl_inetrc\nSERVER_ADDITIONAL_ERL_ARGS="${SERVER_ADDITIONAL_ERL_ARGS:-} -kernel inet_dist_use_interface {127,0,0,1}"\n' >> /etc/rabbitmq/rabbitmq-env.conf
+	printf '[Socket]\nListenStream=\nListenStream=127.0.0.1:4369\n' > /etc/systemd/system/epmd.socket.d/apps.conf
+	systemctl daemon-reload
+	# An epmd socket left by an earlier Erlang has to reopen on loopback
+	if systemctl is-active --quiet epmd.socket; then
+		systemctl stop epmd.service epmd.socket >/dev/null 2>&1 || true
+		systemctl start epmd.socket
+	fi
+fi
 
 # Install packages.
 apt-get -y update
