@@ -348,7 +348,16 @@ replace_csp_lua() {
 
 	local cache_key = host .. "|" .. origin .. "|" .. referer
 
+	local storable = not string.find(ngx.var.cache_control or "", "no-store", 1, true)
 	local personal = ngx.var.cookie_asc_personal_csp ~= nil
+
+	if personal and storable then
+		local shared = cache:get(cache_key)
+		if shared then
+			ngx.header.Content_Security_Policy = shared
+		end
+		return
+	end
 
 	local cached = not personal and cache:get(cache_key)
 	if cached then
