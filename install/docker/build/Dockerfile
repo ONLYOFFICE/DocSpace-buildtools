@@ -205,7 +205,8 @@ COPY --from=src ${SRC_PATH}/client/ ./client
 
 WORKDIR ${SRC_PATH}/client
 ENV PNPM_HOME=/tmp/pnpm
-ENV NODE_OPTIONS="--max-old-space-size=4096"
+# The Next.js build of @docspace/sdk needs more than 4 GB of heap, as client's packages/sdk/Dockerfile allows; keep in sync with install/common/packages-build.sh
+ENV NODE_OPTIONS="--max-old-space-size=8192"
 # pnpm version comes from client/package.json "packageManager"; do not `corepack prepare pnpm@latest --activate`, it pins nothing.
 RUN (command -v corepack >/dev/null || npm install -g corepack) && \
     corepack enable && \
