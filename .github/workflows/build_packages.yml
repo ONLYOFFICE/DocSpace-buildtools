@@ -160,8 +160,11 @@ jobs:
             sudo python3 -m pip install rpmlint
           else
             sudo apt install -y build-essential lintian dh-make
-            DPKG_SIG_VERSION=$(wget -qO- https://archive.ubuntu.com/ubuntu/pool/universe/d/dpkg-sig/ | grep -oP '(?<=href=")dpkg-sig_[^"]+_all\.deb' | sort -Vr | head -1)
-            wget -q https://archive.ubuntu.com/ubuntu/pool/universe/d/dpkg-sig/${DPKG_SIG_VERSION} && sudo apt -y install ./${DPKG_SIG_VERSION}
+            # The archive no longer lists pool directories (403), so the last dpkg-sig of the Ubuntu pool is pinned by name and checksum
+            DPKG_SIG_DEB="dpkg-sig_0.13.1+nmu4_all.deb"
+            wget -q "https://archive.ubuntu.com/ubuntu/pool/universe/d/dpkg-sig/${DPKG_SIG_DEB}"
+            echo "c6eb0f053b7e67695b342720ddbe1126e6b0939e1520ace1fa7e0097426c73d1  ${DPKG_SIG_DEB}" | sha256sum -c -
+            sudo apt -y install "./${DPKG_SIG_DEB}"
           fi
 
       - name: Build package
