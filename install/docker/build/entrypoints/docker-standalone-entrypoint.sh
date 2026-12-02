@@ -366,12 +366,16 @@ replace_csp_lua() {
 		return
 	end
 
-	local cookie = strip_cookie and ngx.req.get_headers()["Cookie"]
+	local cookie = strip_cookie and headers["Cookie"]
 	if strip_cookie then ngx.req.clear_header("Cookie") end
-	local res = ngx.location.capture("/api/2.0/security/csp", {
+	local captured, res = pcall(ngx.location.capture, "/api/2.0/security/csp", {
 		method = ngx.HTTP_GET
 	})
 	if strip_cookie then ngx.req.set_header("Cookie", cookie) end
+	if not captured then
+		ngx.log(ngx.ERR, "csp api call raised: ", res)
+		res = nil
+	end
 
 	if res and res.status == 200 and res.body then
 		local ok, data = pcall(require("cjson").decode, res.body)
