@@ -129,7 +129,7 @@ if [ "${INSTALL_FLUENT_BIT}" == "true" ]; then
 fi
 
 # Add Node.js repo.
-NODE_VERSION="24"
+NODE_VERSION="26"
 if [ "${PRESERVE_DOCS}" = false ] || ! package_installed nodejs; then
 	NODESOURCE_DEADLINE=$((SECONDS + 300))
 	# Only an active one-line or deb822 entry counts, a commented-out line does not

@@ -132,7 +132,7 @@ if [ "$DIST" != "fedora" ] && { [ "${PRESERVE_DOCS}" = false ] || ! rpm -q rabbi
 fi
 
 # Add Node.js repo.
-NODE_VERSION="24"
+NODE_VERSION="26"
 if [ "${PRESERVE_DOCS}" = false ] || ! rpm -q nodejs >/dev/null 2>&1; then
 	run_remote_bash "https://rpm.nodesource.com/setup_${NODE_VERSION}.x"
 fi
