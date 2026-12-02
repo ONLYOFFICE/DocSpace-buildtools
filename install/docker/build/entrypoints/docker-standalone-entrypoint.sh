@@ -352,7 +352,9 @@ replace_csp_lua() {
 	local origin = headers["Origin"] or ""
 	local referer = headers["Referer"] or ""
 
-	local cache_key = host .. "|" .. origin .. "|" .. referer
+	local is_private_link = ngx.var.uri == "/share/private" or ngx.var.uri == "/share/private/"
+
+	local cache_key = host .. "|" .. origin .. "|" .. referer .. (is_private_link and "|private" or "")
 
 	local storable = not string.find(ngx.var.cache_control or "", "no-store", 1, true)
 	local strip_cookie = storable and ngx.var.cookie_asc_personal_csp ~= nil
@@ -375,7 +377,11 @@ replace_csp_lua() {
 		local ok, data = pcall(require("cjson").decode, res.body)
 
 		if ok and data and data.response and data.response.header then
+			local private_header = data.response.privateLinkHeader
 			local header = data.response.header
+			if is_private_link and type(private_header) == "string" then
+				header = private_header
+			end
 
 			ngx.header.Content_Security_Policy = header
 
