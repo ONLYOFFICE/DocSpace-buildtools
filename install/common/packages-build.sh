@@ -13,7 +13,8 @@ BUILDTOOLS_PATH=${BUILD_PATH}/buildtools
 PUBLISH_DIR=${BUILD_PATH}/publish
 
 # Frontend build
-export NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=4096}"
+# The Next.js build of @docspace/sdk needs more than 4 GB of heap, as client's packages/sdk/Dockerfile allows; keep in sync with the build-node stage of install/docker/build/Dockerfile
+export NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=8192}"
 echo "== Frontend build =="; FRONTEND_START_TIMER=$(date +%s)
 cd ${CLIENT_PATH}; pnpm install
 GITHUB_STEP_SUMMARY='' pnpm run deploy; FRONTEND_END_TIMER=$(date +%s)
