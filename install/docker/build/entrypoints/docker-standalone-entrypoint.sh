@@ -349,15 +349,8 @@ replace_csp_lua() {
 	local cache_key = host .. "|" .. origin .. "|" .. referer
 
 	local storable = not string.find(ngx.var.cache_control or "", "no-store", 1, true)
-	local personal = ngx.var.cookie_asc_personal_csp ~= nil
-
-	if personal and storable then
-		local shared = cache:get(cache_key)
-		if shared then
-			ngx.header.Content_Security_Policy = shared
-		end
-		return
-	end
+	local strip_cookie = storable and ngx.var.cookie_asc_personal_csp ~= nil
+	local personal = not storable and ngx.var.cookie_asc_personal_csp ~= nil
 
 	local cached = not personal and cache:get(cache_key)
 	if cached then
@@ -365,9 +358,12 @@ replace_csp_lua() {
 		return
 	end
 
+	local cookie = strip_cookie and ngx.req.get_headers()["Cookie"]
+	if strip_cookie then ngx.req.clear_header("Cookie") end
 	local res = ngx.location.capture("/api/2.0/security/csp", {
 		method = ngx.HTTP_GET
 	})
+	if strip_cookie then ngx.req.set_header("Cookie", cookie) end
 
 	if res and res.status == 200 and res.body then
 		local ok, data = pcall(require("cjson").decode, res.body)
