@@ -185,8 +185,11 @@ COPY --from=src ${SRC_PATH}/server/common/ASC.Socket.IO ./common/ASC.Socket.IO
 COPY --from=src ${SRC_PATH}/server/common/ASC.SsoAuth ./common/ASC.SsoAuth
 COPY --from=src ${SRC_PATH}/server/common/ASC.AI.Chat ./common/ASC.AI.Chat
 
+# Node.js 25+ images ship neither yarn nor corepack: yarn 1.22.22 is the one the Node.js 24 images had,
+# it hands each service over to the yarn release its .yarnrc.yml names in yarnPath
 # Only production dependencies: the lockfile is checked first, then dev dependencies are dropped; AI.Chat runs its .ts sources, they stay
-RUN set -e; for svc in ASC.Socket.IO ASC.SsoAuth ASC.AI.Chat; do \
+RUN set -e; command -v yarn >/dev/null || { npm install -g yarn@1.22.22 && npm cache clean --force; }; \
+    for svc in ASC.Socket.IO ASC.SsoAuth ASC.AI.Chat; do \
     (cd ${SRC_PATH}/server/common/$svc && yarn install --immutable && yarn workspaces focus --production); \
     done && \
     yarn cache clean --all && \
@@ -246,8 +249,10 @@ ENV PLUGIN_NODE_TYPES_VERSION=${PLUGIN_NODE_TYPES_VERSION}
 COPY --from=src ${SRC_PATH}/plugins ${SRC_PATH}/plugins
 COPY --from=src ${SRC_PATH}/buildtools/install/common/plugins-build.sh ${SRC_PATH}/buildtools/install/common/plugins-build.sh
 WORKDIR ${SRC_PATH}/buildtools/install/common
+# plugins-build.sh runs yarn 1 (--ignore-engines, --no-cache); Node.js 25+ images no longer ship yarn
 RUN apt-get -y update && \
     apt-get install --no-install-recommends -yq unzip jq && \
+    { command -v yarn >/dev/null || { npm install -g yarn@1.22.22 && npm cache clean --force; }; } && \
     mkdir -p "${SRC_PATH}/plugins/publish" && \
     bash plugins-build.sh "${SRC_PATH}/plugins" && \
     find "${SRC_PATH}/plugins" -mindepth 1 -maxdepth 1 ! -name "publish" -exec rm -rf {} + && \
