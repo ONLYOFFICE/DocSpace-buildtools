@@ -356,15 +356,26 @@ replace_csp_lua() {
 
 	local cache_key = host .. "|" .. origin .. "|" .. referer .. (is_private_link and "|private" or "")
 
-	local cached = cache:get(cache_key)
+	local storable = not string.find(ngx.var.cache_control or "", "no-store", 1, true)
+	local strip_cookie = storable and ngx.var.cookie_asc_personal_csp ~= nil
+	local personal = not storable and ngx.var.cookie_asc_personal_csp ~= nil
+
+	local cached = not personal and cache:get(cache_key)
 	if cached then
 		ngx.header.Content_Security_Policy = cached
 		return
 	end
 
-	local res = ngx.location.capture("/api/2.0/security/csp", {
+	local cookie = strip_cookie and headers["Cookie"]
+	if strip_cookie then ngx.req.clear_header("Cookie") end
+	local captured, res = pcall(ngx.location.capture, "/api/2.0/security/csp", {
 		method = ngx.HTTP_GET
 	})
+	if strip_cookie then ngx.req.set_header("Cookie", cookie) end
+	if not captured then
+		ngx.log(ngx.ERR, "csp api call raised: ", res)
+		res = nil
+	end
 
 	if res and res.status == 200 and res.body then
 		local ok, data = pcall(require("cjson").decode, res.body)
@@ -377,10 +388,17 @@ replace_csp_lua() {
 			end
 
 			ngx.header.Content_Security_Policy = header
-			cache:set(cache_key, header, 3)
 
-			ngx.log(ngx.INFO, "CSP cached for key: ", cache_key)
+			if not personal then
+				cache:set(cache_key, header, 3)
+
+				ngx.log(ngx.INFO, "CSP cached for key: ", cache_key)
+			end
 		end
+	end
+
+	if personal and not ngx.header.Content_Security_Policy then
+		ngx.log(ngx.WARN, "personal csp: api answered ", res and res.status or "nothing", ", no csp is served for host: ", host)
 	end
 ';
 # END_CSP_LUA
