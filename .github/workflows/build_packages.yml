@@ -133,16 +133,25 @@ jobs:
 
       - name: Prepare build
         run: |
+          # Prints the sorted primary key fingerprints of a keyring, so a keyring with an extra key does not match the pinned set
+          primary_fingerprints() { gpg --show-keys --with-colons "$1" | awk -F: '/^pub:/ {primary=1; next} primary && /^fpr:/ {print $10; primary=0}' | sort | paste -sd' '; }
           wget -O - https://dl.yarnpkg.com/debian/pubkey.gpg | \
           sudo gpg --batch --yes --dearmor -o /usr/share/keyrings/yarnkey.gpg
+          # The yarn keyring holds the original RSA key and the 2026 ed25519 key; any other primary key fails the build
+          [ "$(primary_fingerprints /usr/share/keyrings/yarnkey.gpg)" = "4EF8150F4F2D7DE44F1DFF0BB42879CC6B38E118 72ECF46A56B4AD39C907BBB71646B01B86E50310" ] || { echo "::error::Unexpected yarn signing key"; exit 1; }
           echo "deb [signed-by=/usr/share/keyrings/yarnkey.gpg] https://dl.yarnpkg.com/debian/ stable main" | \
           sudo tee /etc/apt/sources.list.d/yarn.list
-          curl -fsSL https://deb.nodesource.com/setup_${NODE_VERSION}.x | sudo bash -
+          # NodeSource nodejs satisfies the package Build-Depends; its repository is added directly with the signing key checked by fingerprint instead of running its setup script as root
+          wget -qO- https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | sudo gpg --batch --yes --dearmor -o /usr/share/keyrings/nodesource.gpg
+          [ "$(primary_fingerprints /usr/share/keyrings/nodesource.gpg)" = "6F71F525282841EEDAF851B42F59B5F99B1BE0B4" ] || { echo "::error::Unexpected NodeSource signing key"; exit 1; }
+          echo "deb [signed-by=/usr/share/keyrings/nodesource.gpg] https://deb.nodesource.com/node_${NODE_VERSION}.x nodistro main" | sudo tee /etc/apt/sources.list.d/nodesource.list
+          printf 'Package: nodejs\nPin: origin deb.nodesource.com\nPin-Priority: 600\n' | sudo tee /etc/apt/preferences.d/nodejs
+          sudo apt update
           sudo apt install -y dotnet-sdk-${DOTNET_VERSION} yarn nodejs rename unzip maven openjdk-${JAVA_VERSION}-jdk-headless
           JAVA_PATH=$(find /usr/lib/jvm/ -name "java" -path "*java-${JAVA_VERSION}*" | head -1)
           sudo update-alternatives --install /usr/bin/java java "$JAVA_PATH" 100 && sudo update-alternatives --set java "$JAVA_PATH"
           echo "JAVA_HOME=$(dirname $(dirname "$JAVA_PATH"))" >> $GITHUB_ENV
-          sudo npm install -g json
+          sudo npm install -g json@11.0.0
           # pnpm version comes from client/package.json "packageManager"; do not `corepack prepare pnpm@latest --activate`, it pins nothing.
           sudo bash -c 'command -v corepack >/dev/null || npm install -g corepack'
           sudo corepack enable
@@ -151,8 +160,11 @@ jobs:
             sudo python3 -m pip install rpmlint
           else
             sudo apt install -y build-essential lintian dh-make
-            DPKG_SIG_VERSION=$(wget -qO- https://archive.ubuntu.com/ubuntu/pool/universe/d/dpkg-sig/ | grep -oP '(?<=href=")dpkg-sig_[^"]+_all\.deb' | sort -Vr | head -1)
-            wget -q https://archive.ubuntu.com/ubuntu/pool/universe/d/dpkg-sig/${DPKG_SIG_VERSION} && sudo apt -y install ./${DPKG_SIG_VERSION}
+            # The archive no longer lists pool directories (403), so the last dpkg-sig of the Ubuntu pool is pinned by name and checksum
+            DPKG_SIG_DEB="dpkg-sig_0.13.1+nmu4_all.deb"
+            wget -q "https://archive.ubuntu.com/ubuntu/pool/universe/d/dpkg-sig/${DPKG_SIG_DEB}"
+            echo "c6eb0f053b7e67695b342720ddbe1126e6b0939e1520ace1fa7e0097426c73d1  ${DPKG_SIG_DEB}" | sha256sum -c -
+            sudo apt -y install "./${DPKG_SIG_DEB}"
           fi
 
       - name: Build package
