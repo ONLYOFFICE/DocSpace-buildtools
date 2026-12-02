@@ -354,12 +354,18 @@ ENTRYPOINT ["/bin/bash", "/usr/bin/docker-identity-entrypoint.sh"]
 FROM openresty/openresty:${OPENRESTY_VERSION}-bookworm-fat AS otel-build
 # Git tags and the luarocks registry are both mutable, so every dependency is
 # fetched as a tarball and checked against a pinned sha256 before it is used.
-# Refresh a checksum with: curl -sL <url> | sha256sum
+# Renovate bumps a "renovate:" version and ga-common's pin-checksums.mjs the checksum of its "checksum:" tarball; by hand: curl -sL <url> | sha256sum
+# renovate: datasource=github-tags depName=yangxikun/opentelemetry-lua extractVersion=^v(?<version>[0-9]+\.[0-9]+\.[0-9]+)$
 ARG OPENTELEMETRY_LUA_VERSION=0.2.6
+# checksum: yangxikun/opentelemetry-lua https://github.com/yangxikun/opentelemetry-lua/archive/refs/tags/v{{version}}.tar.gz
 ARG OPENTELEMETRY_LUA_SHA256=645259acbc5af7f5b374fdad102c961584aa831a20a7bc392e34ec557acf6314
+# renovate: datasource=github-tags depName=ledgetech/lua-resty-http extractVersion=^v(?<version>[0-9]+\.[0-9]+\.[0-9]+)$
 ARG LUA_RESTY_HTTP_VERSION=0.16.1
+# checksum: ledgetech/lua-resty-http https://github.com/ledgetech/lua-resty-http/archive/refs/tags/v{{version}}.tar.gz
 ARG LUA_RESTY_HTTP_SHA256=d2f867ea8cacb406172d258ba5c17ca530b5deff56d58583e6c11f4f190be015
+# renovate: datasource=github-tags depName=starwing/lua-protobuf extractVersion=^(?<version>[0-9]+\.[0-9]+\.[0-9]+)$
 ARG LUA_PROTOBUF_VERSION=0.3.3
+# checksum: starwing/lua-protobuf https://github.com/starwing/lua-protobuf/archive/refs/tags/{{version}}.tar.gz
 ARG LUA_PROTOBUF_SHA256=5df24cbff460d40a1de770486cb0cc74e0e0dd6950d9c61ec97559d2f5c504ef
 
 RUN set -eu; \

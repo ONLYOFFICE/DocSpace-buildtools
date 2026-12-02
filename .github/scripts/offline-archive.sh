@@ -10,12 +10,21 @@ set -e
 COMMAND="$1"; shift
 INSTALL_PATH="${GITHUB_WORKSPACE}/install"
 
-# Bundled Docker components, pinned with the sha256 of every file; bump a version together with its checksums
+# Bundled Docker components, pinned with the sha256 of every file; Renovate bumps a "renovate:" version and ga-common's pin-checksums.mjs the "checksum:" files' sums
+# renovate: datasource=github-releases depName=moby/moby extractVersion=^docker-v(?<version>[0-9.]+)$
 DOCKER_STATIC_VERSION="29.10.0"
+# checksum: moby/moby https://download.docker.com/linux/static/stable/x86_64/docker-{{version}}.tgz
+# checksum: moby/moby https://download.docker.com/linux/static/stable/aarch64/docker-{{version}}.tgz
 declare -A DOCKER_STATIC_SHA256=([x86_64]="7c1ebadc65c716cdc6d35fc78759ed0e4317debf43c21dd12f066f2006999def" [aarch64]="6e5159e8b5615e0c0c2954a2a1a2a12bc65f5d9b603595dba24a10cb367408cd")
+# renovate: datasource=github-releases depName=docker/compose
 COMPOSE_VERSION="v5.8.0"
+# checksum: docker/compose https://github.com/docker/compose/releases/download/{{version}}/docker-compose-linux-x86_64
+# checksum: docker/compose https://github.com/docker/compose/releases/download/{{version}}/docker-compose-linux-aarch64
 declare -A COMPOSE_SHA256=([x86_64]="b8840f5008c447f41fce0a57ae3adeab42c89b1eb6e6012524bcabbfb4ffbaf6" [aarch64]="1a9c918b2fb49b9c87f0018c64b5abd0d30715155e98dc939779fbaee6c414d3")
+# renovate: datasource=github-releases depName=containernetworking/plugins
 CNI_VERSION="v1.10.0"
+# checksum: containernetworking/plugins https://github.com/containernetworking/plugins/releases/download/{{version}}/cni-plugins-linux-amd64-{{version}}.tgz
+# checksum: containernetworking/plugins https://github.com/containernetworking/plugins/releases/download/{{version}}/cni-plugins-linux-arm64-{{version}}.tgz
 declare -A CNI_SHA256=([amd64]="ce8603d6a1bd448efba5bd6dc44f38dce349f821aa57e1bb354b52628ebf1853" [arm64]="4f25d7f136be368746185fba6557d799cf3e1890f7556d450744ea20d300d68c")
 
 prepare() {
