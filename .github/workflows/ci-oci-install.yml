@@ -270,13 +270,13 @@ jobs:
             echo "--- host diagnostics ---"
             VBoxManage list hostinfo || true
             dmesg 2>/dev/null | tail -50 || true
+            # power off first: the VBoxHeadless command line carries the VM name vagrant_*, so pkill below would kill it uncleanly
+            for vm_id in $(timeout 60 VBoxManage list runningvms 2>/dev/null | awk -F'"' '{print $2}'); do
+              timeout 60 VBoxManage controlvm "$vm_id" poweroff 2>/dev/null || true
+            done
             pkill -TERM -f '[v]agrant|[r]uby.*vagrant' || true
             sleep 5
             pkill -KILL -f '[v]agrant|[r]uby.*vagrant' || true
-            # a hung/timed-out VM can survive the killed vagrant/ruby wrapper and keep the forwarded port bound
-            for vm_id in $(VBoxManage list runningvms 2>/dev/null | awk -F'"' '{print $2}'); do
-              VBoxManage controlvm "$vm_id" poweroff 2>/dev/null || true
-            done
             vagrant destroy --force || true
             timeout --kill-after=60s 20m vagrant up --no-provision --provider=virtualbox
           }
