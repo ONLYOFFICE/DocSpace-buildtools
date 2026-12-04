@@ -115,7 +115,8 @@ read_installation_method() {
     echo "Select 'Y' to install ${PRODUCT_NAME} using Docker (recommended)."
     echo "Select 'N' to install it using RPM/DEB packages."
     while true; do
-        read -p "Install with Docker [Y/N/C]? " choice
+        # A closed stdin would repeat the question forever
+        read -r -p "Install with Docker [Y/N/C]? " choice || [ -n "$choice" ] || { echo; echo "Error: no answer on stdin, pass 'docker' or 'package' as the first argument" >&2; exit 1; }
         case "$choice" in
             [yY]) DOCKER="true"; break ;;
             [nN]) DOCKER="false"; break ;;

@@ -62,6 +62,7 @@ if [[ "$DEP_CHOICE" =~ ^(y|yes)$ ]]; then
 fi
 
 KEEP_DOCS=false
+DELETE_MYSQL_DATA=false
 mapfile -t DOCUMENT_SERVER_PACKAGES < <(dpkg -l | awk '$1 ~ /^.i/{print $2}' | grep -E "^${package_sysname}-documentserver(-de|-ee)?(:|$)" || true)
 if [ "${#DOCUMENT_SERVER_PACKAGES[@]}" -gt 0 ]; then
     read -r -p "Also uninstall ${package_sysname^^} Docs? (y/N): " DOCS_CHOICE || DOCS_CHOICE=""
@@ -86,6 +87,10 @@ if [ "$UNINSTALL_DEPENDENCIES" = true ]; then
             fi
         done
         mapfile -t -O "${#PACKAGES_TO_UNINSTALL[@]}" PACKAGES_TO_UNINSTALL < <(dpkg-query -W -f='${Package}\n' | grep -E "^postgresql(-[0-9]+)?(-.*)?$")
+        if [ -d /var/lib/mysql ] && printf '%s\n' "${DEPENDENCIES[@]}" | grep -qE '^(mysql|percona)-'; then
+            read -r -p "Also delete the MySQL databases in /var/lib/mysql? (y/N): " MYSQL_DATA_CHOICE || MYSQL_DATA_CHOICE=""
+            [[ "${MYSQL_DATA_CHOICE,,}" =~ ^(y|yes)$ ]] && DELETE_MYSQL_DATA=true
+        fi
     fi
     PACKAGES_TO_UNINSTALL+=( "${DEPENDENCIES[@]}" )
 fi
@@ -114,6 +119,16 @@ if [ "${KEEP_DOCS}" = true ]; then
     restore_docs_data_access "${DS_CONF_FILE}" || exit 1
 fi
 [ "${REMOVE_RESULT}" -eq 0 ] || exit "${REMOVE_RESULT}"
+# The loopback-only RabbitMQ settings of setup_rabbitmq outlive the RabbitMQ package, and the epmd override breaks the next RabbitMQ installed without them
+if [ "$(dpkg-query -W -f='${db:Status-Status}' rabbitmq-server 2>/dev/null)" != installed ]; then
+    rm -f /etc/systemd/system/epmd.socket.d/apps.conf /etc/rabbitmq/apps_erl_inetrc
+    rmdir /etc/systemd/system/epmd.socket.d 2>/dev/null || true
+    [ ! -f /etc/rabbitmq/rabbitmq-env.conf ] || sed -i '/^[[:space:]]*\(export[[:space:]]\+\)\?ERL_\(EPMD_ADDRESS\|INETRC\)=/d; /inet_dist_use_interface/d' /etc/rabbitmq/rabbitmq-env.conf
+    [ ! -f /etc/rabbitmq/rabbitmq.conf ] || sed -i '/^[[:space:]]*listeners\.tcp\.1[[:space:]]*=[[:space:]]*127\.0\.0\.1:[0-9]\+[[:space:]]*$/d' /etc/rabbitmq/rabbitmq.conf
+    systemctl daemon-reload
+fi
+# MySQL leaves its databases behind, and a new installation cannot use them without their root password
+[ "${DELETE_MYSQL_DATA}" != true ] || rm -rf /var/lib/mysql
 [ "${KEEP_DOCS}" = true ] || apt-get autoremove -y -o DPkg::Lock::Timeout=60
 apt-get clean
 rm -f -- /etc/apt/preferences.d/00onlyoffice-docs-*.pref

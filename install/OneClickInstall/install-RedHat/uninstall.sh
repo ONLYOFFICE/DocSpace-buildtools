@@ -61,6 +61,7 @@ if [[ "$DEP_CHOICE" =~ ^(y|yes)$ ]]; then
 fi
 
 KEEP_DOCS=false
+DELETE_MYSQL_DATA=false
 mapfile -t DOCUMENT_SERVER_PACKAGES < <(rpm -qa --qf '%{NAME}\n' | grep -E "^${package_sysname}-documentserver(-de|-ee)?$" || true)
 if [ "${#DOCUMENT_SERVER_PACKAGES[@]}" -gt 0 ]; then
     read -r -p "Also uninstall ${package_sysname^^} Docs? (y/N): " DOCS_CHOICE || DOCS_CHOICE=""
@@ -80,6 +81,10 @@ if [ "$UNINSTALL_DEPENDENCIES" = true ]; then
     if [ "${KEEP_DOCS}" = false ]; then
         DEPENDENCIES+=(nodejs mysql-community-server postgresql postgresql-server redis rabbitmq-server ffmpeg)
         rpm -q valkey &>/dev/null && DEPENDENCIES+=("valkey")
+        if [ -d /var/lib/mysql ] && rpm -q mysql-community-server >/dev/null 2>&1; then
+            read -r -p "Also delete the MySQL databases in /var/lib/mysql? (y/N): " MYSQL_DATA_CHOICE || MYSQL_DATA_CHOICE=""
+            [[ "${MYSQL_DATA_CHOICE,,}" =~ ^(y|yes)$ ]] && DELETE_MYSQL_DATA=true
+        fi
     fi
     PACKAGES_TO_UNINSTALL+=("${DEPENDENCIES[@]}")
 fi
@@ -107,6 +112,16 @@ if [ "${KEEP_DOCS}" = true ]; then
     restore_docs_data_access "/etc/${package_sysname}/documentserver/nginx/ds.conf" || exit 1
 fi
 [ "${REMOVE_RESULT}" -eq 0 ] || exit "${REMOVE_RESULT}"
+# The loopback-only RabbitMQ settings of setup_rabbitmq outlive the RabbitMQ package, and the epmd override breaks the next RabbitMQ installed without them
+if ! rpm -q rabbitmq-server >/dev/null 2>&1; then
+    rm -f /etc/systemd/system/epmd.socket.d/apps.conf /etc/rabbitmq/apps_erl_inetrc
+    rmdir /etc/systemd/system/epmd.socket.d 2>/dev/null || true
+    [ ! -f /etc/rabbitmq/rabbitmq-env.conf ] || sed -i '/^[[:space:]]*\(export[[:space:]]\+\)\?ERL_\(EPMD_ADDRESS\|INETRC\)=/d; /inet_dist_use_interface/d' /etc/rabbitmq/rabbitmq-env.conf
+    [ ! -f /etc/rabbitmq/rabbitmq.conf ] || sed -i '/^[[:space:]]*listeners\.tcp\.1[[:space:]]*=[[:space:]]*127\.0\.0\.1:[0-9]\+[[:space:]]*$/d' /etc/rabbitmq/rabbitmq.conf
+    systemctl daemon-reload
+fi
+# MySQL leaves its databases and the log with their temporary root password behind, and a new installation cannot use them without their root password
+[ "${DELETE_MYSQL_DATA}" != true ] || rm -rf /var/lib/mysql /var/log/mysqld.log
 [ "${KEEP_DOCS}" = true ] || yum autoremove -y
 yum clean all
 

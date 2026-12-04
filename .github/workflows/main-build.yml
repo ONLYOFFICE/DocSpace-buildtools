@@ -26,6 +26,11 @@ on:
         description: 'Client branch (default: base, then develop)'
         required: false
         type: string
+      trivy:
+        description: 'Scan the built images with Trivy (always on for cron)'
+        required: false
+        default: false
+        type: boolean
 
   repository_dispatch:
     types:
@@ -44,21 +49,61 @@ permissions:
   contents: read
 
 jobs:
+  prepare:
+    name: Prepare
+    runs-on: ubuntu-latest
+    outputs:
+      branches: ${{ steps.compute.outputs.branches }}
+      builds: ${{ steps.compute.outputs.builds }}
+      # The with block of a reusable workflow call cannot read env, so the image names reach trivy-scan through here.
+      repo: ${{ env.REPO }}
+      image_prefix: ${{ env.DOCKER_IMAGE_PREFIX }}
+    steps:
+      - name: Compute Docker tags
+        id: compute
+        env:
+          BRANCHES_JSON: >-
+            ${{ github.event.client_payload.branches && toJSON(github.event.client_payload.branches) ||
+                inputs.branches || format('[{0}]', toJSON(github.ref_name)) }}
+          BRANCH_BUILDTOOLS: ${{ inputs.branch-buildtools }}
+          BRANCH_SERVER: ${{ inputs.branch-server }}
+          BRANCH_CLIENT: ${{ inputs.branch-client }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          BRANCHES=$(jq -c 'if type == "array" then map(tostring) else error("branches must be a JSON array") end' <<< "$BRANCHES_JSON")
+          BUILDS='{}'
+          while IFS= read -r BASE_BRANCH; do
+            PRODUCT_VERSION=$(printf '%s' "$BASE_BRANCH" | sed '/^release\b\|^hotfix\b\|^feature\b\|^bugfix\b/s/release.*\/\|hotfix.*\/\|feature.*\/\|bugfix.*\///; s/-git-action$//; s/^v//')
+            # The first override branch that differs from the base names the tag (buildtools, then server, then client).
+            TAG_BRANCH="$BASE_BRANCH"
+            for OVERRIDE in "$BRANCH_BUILDTOOLS" "$BRANCH_SERVER" "$BRANCH_CLIENT"; do
+              if [ -n "$OVERRIDE" ] && [ "$OVERRIDE" != "$BASE_BRANCH" ]; then TAG_BRANCH="$OVERRIDE"; break; fi
+            done
+            TAG_PREFIX="$PRODUCT_VERSION"
+            [ "$TAG_BRANCH" = "$BASE_BRANCH" ] || TAG_PREFIX="${PRODUCT_VERSION}-${TAG_BRANCH}"
+            TAG_PREFIX=$(printf '%s' "$TAG_PREFIX" | LC_ALL=C sed 's/[^a-zA-Z0-9_.-]/-/g; s/^[.-]/_/; s/^$/build/' | cut -c1-100)
+            BUILDS=$(jq -c --arg branch "$BASE_BRANCH" --arg tag "${TAG_PREFIX}.${GITHUB_RUN_NUMBER}" --arg version "$PRODUCT_VERSION" \
+              '.[$branch] = {tag: $tag, version: $version}' <<< "$BUILDS")
+          done < <(jq -r '.[]' <<< "$BRANCHES")
+          jq . <<< "$BUILDS"
+          echo "branches=${BRANCHES}" >> "$GITHUB_OUTPUT"
+          echo "builds=${BUILDS}" >> "$GITHUB_OUTPUT"
+
   build:
     name: ${{ matrix.service }} (${{ matrix.branch }})
+    needs: prepare
     runs-on: ubuntu-latest
     env:
       BASE_BRANCH: ${{ matrix.branch }}
       BUILDTOOLS_BRANCH: ${{ inputs.branch-buildtools || matrix.branch }}
       SERVER_BRANCH: ${{ inputs.branch-server }}
       CLIENT_BRANCH: ${{ inputs.branch-client }}
-      TAG_BRANCH: >-
-        ${{ inputs.branch-buildtools && inputs.branch-buildtools != matrix.branch && inputs.branch-buildtools ||
-            inputs.branch-server && inputs.branch-server != matrix.branch && inputs.branch-server ||
-            inputs.branch-client && inputs.branch-client != matrix.branch && inputs.branch-client || matrix.branch }}
+      DOCKER_TAG: ${{ fromJson(needs.prepare.outputs.builds)[matrix.branch].tag }}
+      PRODUCT_VERSION: ${{ fromJson(needs.prepare.outputs.builds)[matrix.branch].version }}
     strategy:
       matrix:
-        branch: ${{ github.event.client_payload.branches || fromJson(inputs.branches || format('[{0}]', toJSON(github.ref_name))) }}
+        branch: ${{ fromJson(needs.prepare.outputs.branches) }}
         service: [dotnet, node, java, standalone]
     steps:
       - name: Checkout
@@ -72,8 +117,9 @@ jobs:
       - name: Setup BuildKit with /mnt support
         run: |
           docker rm -f buildkitd || true
-          mountpoint -q /mnt && { sudo mkdir -p /mnt/buildkit; sudo chmod 777 /mnt/buildkit; STORAGE_ARGS="-v /mnt/buildkit:/var/lib/buildkit"; } || STORAGE_ARGS=""
-          docker run -d --name buildkitd --privileged --network host ${STORAGE_ARGS} moby/buildkit:buildx-stable-1 --addr tcp://0.0.0.0:1234 --allow-insecure-entitlement security.insecure --allow-insecure-entitlement network.host
+          mountpoint -q /mnt && { sudo mkdir -p /mnt/buildkit; sudo chmod 700 /mnt/buildkit; STORAGE_ARGS="-v /mnt/buildkit:/var/lib/buildkit"; } || STORAGE_ARGS=""
+          # Rootful buildkitd needs --privileged; it listens on loopback only, where the remote driver below connects
+          docker run -d --name buildkitd --privileged --network host ${STORAGE_ARGS} moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c --addr tcp://127.0.0.1:1234 --allow-insecure-entitlement security.insecure --allow-insecure-entitlement network.host
           docker buildx create --name builder --driver remote tcp://127.0.0.1:1234 --use
           docker buildx inspect --bootstrap
 
@@ -82,16 +128,6 @@ jobs:
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: Prepare build variables
-        run: |
-          PRODUCT_VERSION=$(printf '%s' "$BASE_BRANCH" | sed '/^release\b\|^hotfix\b\|^feature\b\|^bugfix\b/s/release.*\/\|hotfix.*\/\|feature.*\/\|bugfix.*\///; s/-git-action$//; s/^v//')
-          TAG_PREFIX="$PRODUCT_VERSION"
-          [ "$TAG_BRANCH" = "$BASE_BRANCH" ] || TAG_PREFIX="${PRODUCT_VERSION}-${TAG_BRANCH}"
-          TAG_PREFIX=$(printf '%s' "$TAG_PREFIX" | LC_ALL=C sed 's/[^a-zA-Z0-9_.-]/-/g; s/^[.-]/_/; s/^$/build/' | cut -c1-100)
-          echo "DOCKER_TAG=${TAG_PREFIX}.${GITHUB_RUN_NUMBER}" >> $GITHUB_ENV
-          echo "PRODUCT_VERSION=${PRODUCT_VERSION}" >> $GITHUB_ENV
-        shell: bash
 
       - name: Build ${{ matrix.service }}
         timeout-minutes: 90
@@ -116,20 +152,16 @@ jobs:
 
   trigger-oci-docker:
     name: OCI (${{ matrix.branch }})
-    needs: build
+    needs: [prepare, build]
     if: ${{ !cancelled() && needs.build.result == 'success' }}
     continue-on-error: true
     runs-on: ubuntu-latest
     env:
-      BASE_BRANCH: ${{ matrix.branch }}
       BUILDTOOLS_BRANCH: ${{ inputs.branch-buildtools || matrix.branch }}
-      TAG_BRANCH: >-
-        ${{ inputs.branch-buildtools && inputs.branch-buildtools != matrix.branch && inputs.branch-buildtools ||
-            inputs.branch-server && inputs.branch-server != matrix.branch && inputs.branch-server ||
-            inputs.branch-client && inputs.branch-client != matrix.branch && inputs.branch-client || matrix.branch }}
+      DOCKER_TAG: ${{ fromJson(needs.prepare.outputs.builds)[matrix.branch].tag }}
     strategy:
       matrix:
-        branch: ${{ github.event.client_payload.branches || fromJson(inputs.branches || format('[{0}]', toJSON(github.ref_name))) }}
+        branch: ${{ fromJson(needs.prepare.outputs.branches) }}
     steps:
       - name: Checkout ${{ matrix.branch }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -142,15 +174,30 @@ jobs:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME_PAT }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN_PAT }}
         run: |
-          PRODUCT_VERSION=$(printf '%s' "$BASE_BRANCH" | sed '/^release\b\|^hotfix\b\|^feature\b\|^bugfix\b/s/release.*\/\|hotfix.*\/\|feature.*\/\|bugfix.*\///; s/-git-action$//; s/^v//')
-          TAG_PREFIX="$PRODUCT_VERSION"
-          [ "$TAG_BRANCH" = "$BASE_BRANCH" ] || TAG_PREFIX="${PRODUCT_VERSION}-${TAG_BRANCH}"
-          TAG_PREFIX=$(printf '%s' "$TAG_PREFIX" | LC_ALL=C sed 's/[^a-zA-Z0-9_.-]/-/g; s/^[.-]/_/; s/^$/build/' | cut -c1-100)
-          DOCKER_TAG="${TAG_PREFIX}.${GITHUB_RUN_NUMBER}"
-
           # sudo keeps the exported variables by name, so the token never appears in its arguments
           export BRANCH="${BUILDTOOLS_BRANCH}" DOCKER_REPOSITORY="${{ env.REPO }}" DOCKER_PREFIX="${{ env.DOCKER_IMAGE_PREFIX }}" DOCKER_TAG
           sudo --preserve-env=GITHUB_REPOSITORY,BRANCH,DOCKER_REPOSITORY,DOCKER_PREFIX,DOCKER_TAG,DOCKERHUB_USERNAME,DOCKERHUB_TOKEN \
             bash .github/scripts/docker-images-availability.sh
 
           gh workflow run "ci-oci-docker-install.yml" --repo "${GITHUB_REPOSITORY}" --ref "${BUILDTOOLS_BRANCH}" --field offline=false --field testing=true --field tag="$DOCKER_TAG"
+
+  trivy-scan:
+    name: Trivy (${{ matrix.branch }})
+    needs: [prepare, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && (github.event.action == 'cron-trigger-action' || inputs.trivy) }}
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        branch: ${{ fromJson(needs.prepare.outputs.branches) }}
+    uses: ./.github/workflows/trivy-scan.yml
+    with:
+      tag: ${{ fromJson(needs.prepare.outputs.builds)[matrix.branch].tag }}
+      branch: ${{ inputs.branch-buildtools || matrix.branch }}
+      repo: ${{ needs.prepare.outputs.repo }}
+      image_prefix: ${{ needs.prepare.outputs.image_prefix }}
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
