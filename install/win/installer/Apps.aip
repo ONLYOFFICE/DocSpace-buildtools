@@ -33,7 +33,7 @@
     <ROW Property="ARPPRODUCTICON" Value="icon.exe" Type="8"/>
     <ROW Property="ARPSYSTEMCOMPONENT" Value="1"/>
     <ROW Property="ARPURLINFOABOUT" Value="https://helpdesk.onlyoffice.com"/>
-    <ROW Property="ARPURLUPDATEINFO" Value="https://www.onlyoffice.com/download-apps.aspx"/>
+    <ROW Property="ARPURLUPDATEINFO" Value="https://www.onlyoffice.com/download"/>
     <ROW Property="BASE_DOMAIN" Value="localhost"/>
     <ROW Property="COMMON_SHORTCUT_NAME" Value="ONLYOFFICE"/>
     <ROW Property="DASHBOARDS_PWD" Value=" " Options="1"/>
