@@ -360,13 +360,13 @@ ARG OPENTELEMETRY_LUA_VERSION=0.2.6
 # checksum: yangxikun/opentelemetry-lua https://github.com/yangxikun/opentelemetry-lua/archive/refs/tags/v{{version}}.tar.gz
 ARG OPENTELEMETRY_LUA_SHA256=645259acbc5af7f5b374fdad102c961584aa831a20a7bc392e34ec557acf6314
 # renovate: datasource=github-tags depName=ledgetech/lua-resty-http extractVersion=^v(?<version>[0-9]+\.[0-9]+\.[0-9]+)$
-ARG LUA_RESTY_HTTP_VERSION=0.16.1
+ARG LUA_RESTY_HTTP_VERSION=0.18.0
 # checksum: ledgetech/lua-resty-http https://github.com/ledgetech/lua-resty-http/archive/refs/tags/v{{version}}.tar.gz
-ARG LUA_RESTY_HTTP_SHA256=d2f867ea8cacb406172d258ba5c17ca530b5deff56d58583e6c11f4f190be015
+ARG LUA_RESTY_HTTP_SHA256=d84e87bfea7bc1b91c52a27c9464d1412823ce748fd13d3885308f21166f946b
 # renovate: datasource=github-tags depName=starwing/lua-protobuf extractVersion=^(?<version>[0-9]+\.[0-9]+\.[0-9]+)$
-ARG LUA_PROTOBUF_VERSION=0.3.3
+ARG LUA_PROTOBUF_VERSION=0.6.0
 # checksum: starwing/lua-protobuf https://github.com/starwing/lua-protobuf/archive/refs/tags/{{version}}.tar.gz
-ARG LUA_PROTOBUF_SHA256=5df24cbff460d40a1de770486cb0cc74e0e0dd6950d9c61ec97559d2f5c504ef
+ARG LUA_PROTOBUF_SHA256=466b7baaaabc036cba8c5060736a2761cc3ef18de6f9d42efcf778b9df2e0e59
 
 RUN set -eu; \
     fetch_verified() { \
