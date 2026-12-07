@@ -112,7 +112,8 @@ if [ "$DIST" == "fedora" ]; then
 	REMI_DISTR_NAME="fedora"
 	RPMFUSION_DISTR_NAME="fedora"
 	MYSQL_DISTR_NAME="fc"
-	MYSQL_REPO_REV=$([ "$REV" = "44" ] && echo 43 || echo "$REV")
+	# MySQL publishes no release RPM past fc43 yet, so newer Fedora uses the fc43 repository
+	MYSQL_REPO_REV=$([ "$REV" -ge 44 ] && echo 43 || echo "$REV")
 	OPENRESTY_REV=$([ "$REV" -ge 37 ] && echo 36 || echo "$REV")
 fi
 

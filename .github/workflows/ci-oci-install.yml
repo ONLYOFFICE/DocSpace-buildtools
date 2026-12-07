@@ -39,7 +39,6 @@ on:
           centos9S-arm,
           centos10S,
           centos10S-arm,
-          fedora43,
           fedora44
       deb_build:
         type: boolean
@@ -102,13 +101,12 @@ jobs:
         env:
           PUSH_BEFORE: ${{ github.event.before }}
           DISTROS_INPUT: ${{ github.event.inputs.distros }}
-          OS_ORDER: rhel9 centos9S centos10S fedora43 fedora44 debian12 debian13 ubuntu2204 ubuntu2404 ubuntu2604 centos9S-arm centos10S-arm debian12-arm debian13-arm ubuntu2204-arm ubuntu2404-arm ubuntu2604-arm
+          OS_ORDER: rhel9 centos9S centos10S fedora44 debian12 debian13 ubuntu2204 ubuntu2404 ubuntu2604 centos9S-arm centos10S-arm debian12-arm debian13-arm ubuntu2204-arm ubuntu2404-arm ubuntu2604-arm
           OS_MAP: |
             {
               "rhel9":      ["RHEL 9",       "generic",    "rhel9"],
               "centos9S":   ["CentOS 9S",    "onlyoffice", "base-centos9s"],
               "centos10S":  ["CentOS 10S",   "onlyoffice", "base-centos10"],
-              "fedora43":   ["Fedora 43",    "brigada",    "fedora-43"],
               "fedora44":   ["Fedora 44",    "onlyoffice", "base-fedora44"],
               "debian12":   ["Debian 12",    "onlyoffice", "base-debian12"],
               "debian13":   ["Debian 13",    "onlyoffice", "base-debian13"],
