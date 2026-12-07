@@ -536,8 +536,10 @@
     <ROW JsonProperty="products_1" Parent="core_1" Name="products" Condition="1" Order="2" Flags="60"/>
     <ROW JsonProperty="public" Parent="url" Name="public" Condition="1" Order="0" Flags="57" Value="[DOCUMENT_SERVER_URL_PUBLIC]/"/>
     <ROW JsonProperty="secret" Parent="docservice" Name="secret" Condition="1" Order="0" Flags="60"/>
+    <ROW JsonProperty="temp" Parent="web" Name="temp" Condition="1" Order="0" Flags="57" Value="[APPDIR_FORWARD_SLASH]Data/temp"/>
     <ROW JsonProperty="url" Parent="docservice" Name="url" Condition="1" Order="1" Flags="60"/>
     <ROW JsonProperty="value" Parent="secret" Name="value" Condition="1" Order="0" Flags="57" Value="[DOCUMENT_SERVER_JWT_SECRET]"/>
+    <ROW JsonProperty="web" Parent="Root_1" Name="web" Condition="1" Order="6" Flags="60"/>
   </COMPONENT>
   <COMPONENT cid="caphyon.advinst.msicomp.MsiActionTextComponent">
     <ROW Action="AI_ConfigFailActions" Description="Configure service failure actions" DescriptionLocId="ActionText.Description.AI_ConfigFailActions" Template="Service: [1]" TemplateLocId="ActionText.Template.AI_ConfigFailActions"/>
