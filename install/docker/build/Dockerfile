@@ -15,7 +15,7 @@ ARG JAVA_VERSION="25"
 ARG JAVA_RUN_VERSION="${JAVA_VERSION}-jre"
 ARG MAVEN_VERSION="3.9-eclipse-temurin-${JAVA_VERSION}"
 # Released MCP server, pinned by version and digest; pass a 4testing image here to try a pre-release build
-ARG MCP_IMAGE="onlyoffice/docspace-mcp:3.4.0@sha256:0771f715a95a0b0008d7883b959a0322b3c3b02381b577bb35a56abceccc2f5a"
+ARG MCP_IMAGE="onlyoffice/docspace-mcp:3.4.1@sha256:406aa4388d8bafa20a2b21888c4d6418bc0a73e4e95223a9986d7499a94088f1"
 # ffmpeg helper image built from Dockerfile.ffvideo, pinned by digest; rebuild it and update both together
 ARG FFVIDEO_IMAGE="onlyoffice/ffvideo:7.1@sha256:ad4b8dfa2f601763bf004dc0ddee8a5f786b2d3169a21a0f5d6b0a2322a6db72"
 
