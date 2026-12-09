@@ -272,7 +272,7 @@ fi
 
 JAVA_VERSION=25
 JAVA_PKG=$([ "$DIST" = "fedora" ] && [ "$REV" -ge 44 ] && echo "jre-${JAVA_VERSION}-headless" || echo "java-${JAVA_VERSION}-openjdk-headless")
-DOTNET_VERSION="10.0"
+DOTNET_VERSION="11.0"
 # RabbitMQ gets the loopback-only settings of setup_rabbitmq (install/common/product-configuration, keep in sync) before its package starts it, so it never listens on all interfaces
 if [ "${PRESERVE_DOCS}" != true ] && ! package_installed rabbitmq-server; then
 	install -d /etc/rabbitmq /etc/systemd/system/epmd.socket.d

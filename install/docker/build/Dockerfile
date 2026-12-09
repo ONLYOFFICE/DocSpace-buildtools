@@ -3,8 +3,10 @@
 ARG PRODUCT=onlyoffice
 ARG SRC_PATH="/app/onlyoffice/src"
 ARG BUILD_PATH="/var/www"
-ARG DOTNET_SDK="mcr.microsoft.com/dotnet/sdk:10.0"
-ARG DOTNET_RUN="mcr.microsoft.com/dotnet/aspnet:10.0-noble"
+ARG DOTNET_SDK="mcr.microsoft.com/dotnet/sdk:11.0"
+ARG DOTNET_RUN="mcr.microsoft.com/dotnet/aspnet:11.0"
+# aspnet:11.0 is Ubuntu 26.04, which lacks libxml2.so.2 for the ffvideo ffmpeg and an openresty repo, so the runtime images stay on noble
+ARG DOTNET_RUN_BASE="ubuntu:noble"
 ARG BUSYBOX_VERSION="1.37"
 ARG PYTHON_VERSION="3.12-slim"
 ARG NODE_PATCH_VERSION="24.22.3"
@@ -274,18 +276,28 @@ RUN mkdir -p ${SRC_PATH}/publish/services/ASC.Identity.Registration && \
     mv -f ${SRC_PATH}/server/common/ASC.Identity/minified/target/*.jar ${SRC_PATH}/publish/services/ASC.Identity.minified/app.jar && \
     rm -rf ${SRC_PATH}/server /tmp/m2
 
-FROM $DOTNET_RUN AS dotnetrun
+FROM $DOTNET_RUN AS dotnet-runtime
+
+FROM $DOTNET_RUN_BASE AS dotnetrun
 ARG BUILD_PATH
 ARG SRC_PATH
 ARG TARGETARCH
+ARG DEBIAN_FRONTEND=noninteractive
 ENV BUILD_PATH=${BUILD_PATH}
 ENV SRC_PATH=${SRC_PATH}
 ENV TARGETARCH=${TARGETARCH}
 ENV APP_STORAGE_ROOT=/app/onlyoffice/data/ \
     LOG_DIR=/var/log/onlyoffice \
-    PATH_TO_CONF=/app/onlyoffice/config
+    PATH_TO_CONF=/app/onlyoffice/config \
+    ASPNETCORE_HTTP_PORTS=8080 \
+    DOTNET_RUNNING_IN_CONTAINER=true
 
+# The .NET runtime of the official image on top of its noble dependencies, as the noble aspnet images of MCR are built
+COPY --from=dotnet-runtime /usr/share/dotnet /usr/share/dotnet
 RUN apt-get -y update && \
+    apt-get install --no-install-recommends -yq ca-certificates libgcc-s1 libicu74 libssl3t64 libstdc++6 tzdata tzdata-legacy && \
+    ln -s /usr/share/dotnet/dotnet /usr/bin/dotnet && \
+    dotnet --list-runtimes && \
     apt-get install --no-install-recommends -yq adduser nano curl libgdiplus iproute2 python3-requests python3-netaddr python3-jsonpath-ng && \
     addgroup --system --gid 107 onlyoffice && \
     adduser -uid 104 --quiet --home /var/www/onlyoffice --system --gid 107 onlyoffice && \

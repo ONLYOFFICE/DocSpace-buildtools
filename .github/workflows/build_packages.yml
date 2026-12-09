@@ -45,7 +45,7 @@ env:
   BRANCH_SERVER: ${{ github.event.inputs.branch-server || github.ref_name || 'develop' }}
   NODE_VERSION: "24"
   JAVA_VERSION: "25"
-  DOTNET_VERSION: "10.0"
+  DOTNET_VERSION: "11.0"
   OPENSEARCH_VERSION: "3.5.0"
 
 permissions:
@@ -141,6 +141,8 @@ jobs:
           [ "$(primary_fingerprints /usr/share/keyrings/yarnkey.gpg)" = "4EF8150F4F2D7DE44F1DFF0BB42879CC6B38E118 72ECF46A56B4AD39C907BBB71646B01B86E50310" ] || { echo "::error::Unexpected yarn signing key"; exit 1; }
           echo "deb [signed-by=/usr/share/keyrings/yarnkey.gpg] https://dl.yarnpkg.com/debian/ stable main" | \
           sudo tee /etc/apt/sources.list.d/yarn.list
+          # The Ubuntu archive has no dotnet-sdk-11.0; the .NET backports PPA does
+          sudo add-apt-repository -y ppa:dotnet/backports
           # NodeSource nodejs satisfies the package Build-Depends; its repository is added directly with the signing key checked by fingerprint instead of running its setup script as root
           wget -qO- https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | sudo gpg --batch --yes --dearmor -o /usr/share/keyrings/nodesource.gpg
           [ "$(primary_fingerprints /usr/share/keyrings/nodesource.gpg)" = "6F71F525282841EEDAF851B42F59B5F99B1BE0B4" ] || { echo "::error::Unexpected NodeSource signing key"; exit 1; }
