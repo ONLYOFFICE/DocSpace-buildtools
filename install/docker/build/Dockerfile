@@ -21,6 +21,22 @@ ARG MCP_IMAGE="onlyoffice/docspace-mcp:3.4.1@sha256:406aa4388d8bafa20a2b21888c4d
 # ffmpeg helper image built from Dockerfile.ffvideo, pinned by digest; rebuild it and update both together
 ARG FFVIDEO_IMAGE="onlyoffice/ffvideo:7.1@sha256:ad4b8dfa2f601763bf004dc0ddee8a5f786b2d3169a21a0f5d6b0a2322a6db72"
 
+# Retries a download command with growing pauses: Ubuntu mirror syncs and Maven Central 429 answers pass within minutes
+FROM scratch AS retry-helper
+COPY --chmod=755 <<'EOF' /retry
+#!/bin/sh
+# apt-get update only warns and exits 0 on a failed fetch unless Error-Mode is "any"; Acquire::Retries retries single files
+if [ "$1" = "apt-get" ]; then shift; set -- apt-get -o APT::Update::Error-Mode=any -o Acquire::Retries=3 "$@"; fi
+ATTEMPT=1
+until "$@"; do
+    STATUS=$?
+    [ "$ATTEMPT" -lt 5 ] || exit "$STATUS"
+    echo "retry: '$*' failed with ${STATUS} (attempt ${ATTEMPT} of 5), next one in $((ATTEMPT * 20))s" >&2
+    sleep $((ATTEMPT * 20))
+    ATTEMPT=$((ATTEMPT + 1))
+done
+EOF
+
 # Image resources
 FROM --platform=$BUILDPLATFORM python:${PYTHON_VERSION} AS src
 ARG GIT_BRANCH="master"
@@ -38,9 +54,10 @@ ARG BUILDTOOLS_REPO="https://github.com/ONLYOFFICE/DocSpace-buildtools.git"
 ARG SERVER_REPO="https://github.com/ONLYOFFICE/DocSpace-Server.git"
 ARG CLIENT_REPO="https://github.com/ONLYOFFICE/DocSpace-Client.git"
 
-RUN set -eux; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends \
+RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
+    set -eux; \
+    retry apt-get update; \
+    retry apt-get install -y --no-install-recommends \
     git curl; \
     rm -rf /var/lib/apt/lists/*
 
@@ -251,8 +268,9 @@ ENV PLUGIN_NODE_TYPES_VERSION=${PLUGIN_NODE_TYPES_VERSION}
 COPY --from=src ${SRC_PATH}/plugins ${SRC_PATH}/plugins
 COPY --from=src ${SRC_PATH}/buildtools/install/common/plugins-build.sh ${SRC_PATH}/buildtools/install/common/plugins-build.sh
 WORKDIR ${SRC_PATH}/buildtools/install/common
-RUN apt-get -y update && \
-    apt-get install --no-install-recommends -yq unzip jq && \
+RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
+    retry apt-get -y update && \
+    retry apt-get install --no-install-recommends -yq unzip jq && \
     mkdir -p "${SRC_PATH}/plugins/publish" && \
     bash plugins-build.sh "${SRC_PATH}/plugins" && \
     find "${SRC_PATH}/plugins" -mindepth 1 -maxdepth 1 ! -name "publish" -exec rm -rf {} + && \
@@ -265,12 +283,13 @@ ARG SRC_PATH
 WORKDIR ${SRC_PATH}/server/common/ASC.Identity/
 COPY --from=src ${SRC_PATH}/server/common/ASC.Identity/ .
 
-RUN mkdir -p ${SRC_PATH}/publish/services/ASC.Identity.Registration && \
+RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
+    mkdir -p ${SRC_PATH}/publish/services/ASC.Identity.Registration && \
     mkdir -p ${SRC_PATH}/publish/services/ASC.Identity.Authorization && \
     mkdir -p ${SRC_PATH}/publish/services/ASC.Identity.minified && \
-    mvn -Dmaven.repo.local=/tmp/m2/repository -B dependency:go-offline && \
-    mvn -Dmaven.repo.local=/tmp/m2/repository clean package -B -DskipTests -pl authorization/authorization-container,registration/registration-container -am && \
-    mvn clean package -Pminified -DskipTests -Dfmt.skip=true -T1 -pl minified -am -B && \
+    retry mvn -Dmaven.repo.local=/tmp/m2/repository -B dependency:go-offline && \
+    retry mvn -Dmaven.repo.local=/tmp/m2/repository clean package -B -DskipTests -pl authorization/authorization-container,registration/registration-container -am && \
+    retry mvn -Dmaven.repo.local=/tmp/m2/repository clean package -Pminified -DskipTests -Dfmt.skip=true -T1 -pl minified -am -B && \
     mv -f ${SRC_PATH}/server/common/ASC.Identity/authorization/authorization-container/target/*.jar ${SRC_PATH}/publish/services/ASC.Identity.Authorization/app.jar && \
     mv -f ${SRC_PATH}/server/common/ASC.Identity/registration/registration-container/target/*.jar ${SRC_PATH}/publish/services/ASC.Identity.Registration/app.jar && \
     mv -f ${SRC_PATH}/server/common/ASC.Identity/minified/target/*.jar ${SRC_PATH}/publish/services/ASC.Identity.minified/app.jar && \
@@ -294,11 +313,12 @@ ENV APP_STORAGE_ROOT=/app/onlyoffice/data/ \
 
 # The .NET runtime of the official image on top of its noble dependencies, as the noble aspnet images of MCR are built
 COPY --from=dotnet-runtime /usr/share/dotnet /usr/share/dotnet
-RUN apt-get -y update && \
-    apt-get install --no-install-recommends -yq ca-certificates libgcc-s1 libicu74 libssl3t64 libstdc++6 tzdata tzdata-legacy && \
+RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
+    retry apt-get -y update && \
+    retry apt-get install --no-install-recommends -yq ca-certificates libgcc-s1 libicu74 libssl3t64 libstdc++6 tzdata tzdata-legacy && \
     ln -s /usr/share/dotnet/dotnet /usr/bin/dotnet && \
     dotnet --list-runtimes && \
-    apt-get install --no-install-recommends -yq adduser nano curl libgdiplus iproute2 python3-requests python3-netaddr python3-jsonpath-ng && \
+    retry apt-get install --no-install-recommends -yq adduser nano curl libgdiplus iproute2 python3-requests python3-netaddr python3-jsonpath-ng && \
     addgroup --system --gid 107 onlyoffice && \
     adduser -uid 104 --quiet --home /var/www/onlyoffice --system --gid 107 onlyoffice && \
     mkdir -p /var/log/onlyoffice /app/onlyoffice/data && \
@@ -327,8 +347,9 @@ ENV APP_STORAGE_ROOT=/app/onlyoffice/data/ \
     LOG_DIR=/var/log/onlyoffice \
     PATH_TO_CONF=/app/onlyoffice/config
 
-RUN apt-get -y update && \
-    apt-get install --no-install-recommends -yq adduser nano curl iproute2 python3-requests python3-netaddr python3-jsonpath-ng && \
+RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
+    retry apt-get -y update && \
+    retry apt-get install --no-install-recommends -yq adduser nano curl iproute2 python3-requests python3-netaddr python3-jsonpath-ng && \
     addgroup --system --gid 107 onlyoffice && \
     adduser -uid 104 --quiet --home /var/www/onlyoffice --system --gid 107 onlyoffice && \
     mkdir -p /var/log/onlyoffice /app/onlyoffice/data /var/www /run && \
@@ -347,8 +368,9 @@ ARG SRC_PATH
 ENV BUILD_PATH=${BUILD_PATH}
 ENV LOG_DIR=/var/log/onlyoffice
 
-RUN apt-get -y update && \
-    apt-get install --no-install-recommends -yq adduser nano curl && \
+RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
+    retry apt-get -y update && \
+    retry apt-get install --no-install-recommends -yq adduser nano curl && \
     addgroup --system --gid 107 onlyoffice && \
     adduser -uid 104 --quiet --home /var/www/onlyoffice --system --gid 107 onlyoffice && \
     mkdir -p /var/log/onlyoffice /var/www/onlyoffice && \
@@ -549,10 +571,11 @@ COPY --from=build-dotnet-store --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish
 
 # Copy ffmpeg binary and essential libraries
 COPY --from=ffvideo --chown=onlyoffice:onlyoffice /app/src/ /
-RUN set -eux; \
+RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
+  set -eux; \
   PKGS="libasound2t64 libv4l-0t64 libxml2 libgomp1"; \
   [ "$TARGETARCH" = "amd64" ] && PKGS="$PKGS libx11-xcb1 libxcb-dri3-0 libxcb-shape0 libxcb-xfixes0 libxfixes3 ocl-icd-libopencl1"; \
-  apt-get update && apt-get install -y --no-install-recommends $PKGS && rm -rf /var/lib/apt/lists/* /tmp/*
+  retry apt-get update && retry apt-get install -y --no-install-recommends $PKGS && rm -rf /var/lib/apt/lists/* /tmp/*
 
 USER onlyoffice
 
@@ -705,8 +728,9 @@ ENTRYPOINT ["/bin/sh", "/usr/bin/docker-entrypoint.sh"]
 ## Dotnet Services ##
 FROM dotnetrun-store AS dotnet-services
 USER root
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends supervisor && \
+RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
+    retry apt-get update && \
+    retry apt-get install -y --no-install-recommends supervisor && \
     mkdir -p /var/log/supervisor && chown -R onlyoffice:onlyoffice /var/log/supervisor && \
     rm -rf /var/lib/apt/lists/*
 
@@ -714,10 +738,11 @@ ENV LD_LIBRARY_PATH=/usr/local/lib:/usr/local/lib64
 COPY --from=build-dotnet-store --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Files.Worker/service/ ${BUILD_PATH}/products/ASC.Files/service/
 
 COPY --from=ffvideo --chown=onlyoffice:onlyoffice /app/src/ /
-RUN set -eux; \
+RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
+  set -eux; \
   PKGS="libasound2t64 libv4l-0t64 libxml2 libgomp1"; \
   [ "$TARGETARCH" = "amd64" ] && PKGS="$PKGS libx11-xcb1 libxcb-dri3-0 libxcb-shape0 libxcb-xfixes0 libxfixes3 ocl-icd-libopencl1"; \
-  apt-get update && apt-get install -y --no-install-recommends $PKGS && rm -rf /var/lib/apt/lists/* /tmp/*
+  retry apt-get update && retry apt-get install -y --no-install-recommends $PKGS && rm -rf /var/lib/apt/lists/* /tmp/*
 
 USER onlyoffice
 
@@ -745,8 +770,9 @@ CMD ["supervisord", "-n"]
 ## Node Services ##
 FROM noderun AS node-services
 USER root
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends supervisor && \
+RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
+    retry apt-get update && \
+    retry apt-get install -y --no-install-recommends supervisor && \
     mkdir -p /var/log/supervisor && chown -R onlyoffice:onlyoffice /var/log/supervisor && \
     rm -rf /var/lib/apt/lists/*
 USER onlyoffice
@@ -766,8 +792,9 @@ CMD ["supervisord", "-n"]
 ## Java Services ##
 FROM javarun AS java-services
 USER root
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends supervisor && \
+RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
+    retry apt-get update && \
+    retry apt-get install -y --no-install-recommends supervisor && \
     mkdir -p /var/log/supervisor && chown -R onlyoffice:onlyoffice /var/log/supervisor && \
     rm -rf /var/lib/apt/lists/*
 USER onlyoffice
@@ -792,16 +819,20 @@ ENV DNS_NAMESERVER=127.0.0.11 \
     COUNT_WORKER_CONNECTIONS=1024 \
     MAP_HASH_BUCKET_SIZE= ENV_EXTENSION=
 
-RUN set -eux; \
-    apt-get update && \
-    apt-get install -y --no-install-recommends \
+RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
+    set -eux; \
+    # Separate commands, not "update && install": set -e ignores a failure before && and the step used to stop later at "gpg: not found"
+    retry apt-get update; \
+    retry apt-get install -y --no-install-recommends \
         mysql-client ca-certificates wget gnupg \
         gettext-base supervisor libcap2-bin certbot; \
-    curl -fsSL https://raw.githubusercontent.com/trentm/json/a8baa02b5d6fc5f0c16521372ee89674a4706d82/lib/json.js -o /usr/local/bin/json && echo "811b93d71309041da77761ffdbb7a20d4a56e6a842823d0727262252f14461fb  /usr/local/bin/json" | sha256sum -c - && chmod +x /usr/local/bin/json || exit 1; \
-    wget -qO- https://openresty.org/package/pubkey.gpg | gpg --dearmor -o /usr/share/keyrings/openresty.gpg; \
+    retry curl -fsSL https://raw.githubusercontent.com/trentm/json/a8baa02b5d6fc5f0c16521372ee89674a4706d82/lib/json.js -o /usr/local/bin/json && echo "811b93d71309041da77761ffdbb7a20d4a56e6a842823d0727262252f14461fb  /usr/local/bin/json" | sha256sum -c - && chmod +x /usr/local/bin/json || exit 1; \
+    retry wget -qO /tmp/openresty-pubkey.gpg https://openresty.org/package/pubkey.gpg; \
+    gpg --dearmor -o /usr/share/keyrings/openresty.gpg /tmp/openresty-pubkey.gpg; \
     [ "$(gpg --show-keys --with-colons /usr/share/keyrings/openresty.gpg | awk -F: '/^fpr:/ {print $10; exit}')" = "E52218E7087897DC6DEA6D6D97DB7443D5EDEB74" ] || exit 1; \
     echo "deb [arch=$TARGETARCH signed-by=/usr/share/keyrings/openresty.gpg] https://openresty.org/package/$([ "$TARGETARCH" = arm64 ] && echo arm64/)ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") main" > /etc/apt/sources.list.d/openresty.list; \
-    apt-get update && apt-get install -y --no-install-recommends openresty; \
+    retry apt-get update; \
+    retry apt-get install -y --no-install-recommends openresty; \
     # let the unprivileged onlyoffice user bind :80, then prepare nginx dirs
     setcap 'cap_net_bind_service=+ep' /usr/local/openresty/nginx/sbin/nginx; \
     mkdir -p /var/log/nginx /var/log/openresty /var/log/supervisor /etc/nginx/conf.d /etc/nginx/includes /etc/nginx/templates /etc/letsencrypt /letsencrypt; \

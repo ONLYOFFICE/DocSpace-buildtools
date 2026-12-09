@@ -102,6 +102,8 @@ jobs:
       DOCKER_TAG: ${{ fromJson(needs.prepare.outputs.builds)[matrix.branch].tag }}
       PRODUCT_VERSION: ${{ fromJson(needs.prepare.outputs.builds)[matrix.branch].version }}
     strategy:
+      # A download failure in one service must not cancel the others, so only the failed job needs a rerun
+      fail-fast: false
       matrix:
         branch: ${{ fromJson(needs.prepare.outputs.branches) }}
         service: [dotnet, node, java, standalone]
