@@ -67,19 +67,34 @@ RUN --mount=type=secret,id=github_token,env=GITHUB_TOKEN sh -ec '\
       ${GITHUB_TOKEN:+-H "Authorization: Bearer ${GITHUB_TOKEN}"} \
       "https://api.github.com/repos/ONLYOFFICE/DocSpace-buildtools/git/refs/heads/${BUILDTOOLS_BRANCH:-$GIT_BRANCH}" -o version.json'
 
+# The src stage is never shipped, so the helper is copied here and the marked block below keeps its plain RUN line
+COPY --from=retry-helper /retry /usr/local/bin/retry
+
 # BEGIN_SOURCE
 RUN <<'EOF'
 #!/bin/bash
     set -e
+    # Calls the retry helper by its exact path, or runs the command once where the helper is missing
+    run_retry() { if [ -x /usr/local/bin/retry ]; then /usr/local/bin/retry "$@"; else "$@"; fi; }
 
     git_clone() {
         local REPO=$1 DEST=$2 EXTRA_OPTS=$3 FALLBACK=${4:-$FALLBACK_BRANCH}
-        local BRANCH=${5:-}
+        local BRANCH=${5:-} REFS
+        # An explicit override may also name a tag, as git clone -b accepts one
+        local PATTERNS=("refs/heads/${BRANCH:-$GIT_BRANCH}")
+        [ -z "$BRANCH" ] || PATTERNS+=("refs/tags/${BRANCH}")
+        # ls-remote without --exit-code fails only on errors, so a network error is retried instead of silently building the fallback branch
+        REFS=$(run_retry git ls-remote "${REPO}" "${PATTERNS[@]}")
         # Explicit overrides must exist; only implicit branches may fall back.
         if [ -z "$BRANCH" ]; then
-            BRANCH=$(git ls-remote --exit-code --heads "${REPO}" "${GIT_BRANCH}" > /dev/null 2>&1 && echo "${GIT_BRANCH}" || echo "${FALLBACK}")
+            BRANCH=$([ -n "${REFS}" ] && echo "${GIT_BRANCH}" || echo "${FALLBACK}")
+        elif [ -z "${REFS}" ]; then
+            echo "Branch or tag ${BRANCH} not found in ${REPO}" >&2
+            return 1
         fi
-        git clone ${EXTRA_OPTS} -b "${BRANCH}" "${REPO}" "${DEST}"
+        # Checked once, so the cleanup below removes only what a failed attempt of this clone left (a submodule that failed)
+        [ -z "$(ls -A "${DEST}" 2>/dev/null)" ] || { echo "${DEST} already exists and is not empty" >&2; return 1; }
+        run_retry bash -c 'git clone $1 -b "$2" "$3" "$4" || { STATUS=$?; rm -rf "$4"; exit "$STATUS"; }' _ "${EXTRA_OPTS}" "${BRANCH}" "${REPO}" "${DEST}"
     }
 
     PIDS=()
