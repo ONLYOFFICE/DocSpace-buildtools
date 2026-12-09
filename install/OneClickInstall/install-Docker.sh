@@ -781,13 +781,16 @@ get_tag_from_registry () {
 	local XTRACE_STATE=""
 	[[ $- == *x* ]] && XTRACE_STATE="on"
 	set +x
+	local CREDENTIALS="" TOKEN="" AUTH_HEADER="" ARCH REGISTRY_TAGS_URL JQ_FILTER HUB_FALLBACK="false" CURL_FLAGS="-fsS"
 
 	if [[ -n ${REGISTRY_URL} ]]; then
 		if [[ -n ${USERNAME} && -n ${PASSWORD} ]]; then
-			CREDENTIALS=$(echo -n "$USERNAME:$PASSWORD" | base64)
+			CREDENTIALS=$(printf '%s:%s' "$USERNAME" "$PASSWORD" | base64 | tr -d '\n')
 		elif [[ -f "$HOME/.docker/config.json" ]]; then
 			CREDENTIALS=$(jq -r --arg registry "${REGISTRY_URL}" '.auths | to_entries[] | select(.key | contains($registry)).value.auth // empty' "$HOME/.docker/config.json")
 		fi
+		# Values written into a curl config must not carry quotes or line breaks
+		[[ ${CREDENTIALS} =~ ^[A-Za-z0-9+/=]*$ ]] || CREDENTIALS=""
 
 		AUTH_HEADER=${CREDENTIALS:+Authorization: Basic $CREDENTIALS}
 
@@ -795,11 +798,18 @@ get_tag_from_registry () {
 		JQ_FILTER='.tags | join("\n")'
 	else
 		if [[ -n ${USERNAME} && -n ${PASSWORD} ]]; then
-			# jq reads the credentials from its environment and curl from a pipe, so no process gets them as arguments
-			TOKEN=$(HUB_USERNAME="$USERNAME" HUB_PASSWORD="$PASSWORD" jq -n '{username: env.HUB_USERNAME, password: env.HUB_PASSWORD}' \
-				| curl -fsS --retry 3 -H "Content-Type: application/json" -X POST -d @- https://hub.docker.com/v2/users/login/ | jq -r '.token // empty')
-			[ -n "${TOKEN}" ] && AUTH_HEADER="Authorization: JWT $TOKEN" || echo "Warning: Docker Hub login failed for ${USERNAME}; continuing without credentials." >&2
-			sleep 1
+			# A refused Hub API falls back to the registry API below, so its error is not shown
+			HUB_FALLBACK="true"
+			CURL_FLAGS="-fs"
+			# The Hub API refuses tokens issued from an organization access token, so with one it is read anonymously (public repositories)
+			if [[ ${PASSWORD} != dckr_oat_* ]]; then
+				# /v2/auth/token takes a password or a personal access token
+				# jq reads the credentials from its environment and curl from a pipe, so no process gets them as arguments
+				TOKEN=$(HUB_USERNAME="$USERNAME" HUB_PASSWORD="$PASSWORD" jq -n '{identifier: env.HUB_USERNAME, secret: env.HUB_PASSWORD}' \
+					| curl -fsS --retry 3 --max-time 30 -H "Content-Type: application/json" -X POST -d @- https://hub.docker.com/v2/auth/token | jq -r '.access_token // empty')
+				[[ ${TOKEN} =~ ^[A-Za-z0-9._~+/=-]+$ ]] && AUTH_HEADER="Authorization: Bearer $TOKEN" || echo "Warning: Docker Hub login failed for ${USERNAME}; continuing without credentials." >&2
+				sleep 1
+			fi
 		fi
 		ARCH="$(uname -m | sed -E 's/^(x86_64|amd64)$/amd64/; s/^(aarch64|arm64)$/arm64/')"
 		REGISTRY_TAGS_URL="https://hub.docker.com/v2/repositories/${1}/tags?page_size=100"
@@ -807,14 +817,27 @@ get_tag_from_registry () {
 	fi
 
 	# Docker Hub pages its tag list through "next"; at most 10 pages (1000 tags) keep busy test repositories fast
-	local TAGS_URL="${REGISTRY_TAGS_URL}" TAGS_PAGE PAGE_COUNT=0
+	# The authorization header reaches curl as a config on stdin, so it stays off the command line
+	local TAGS_URL="${REGISTRY_TAGS_URL}" TAGS_PAGE PAGE_COUNT=0 TAGS_FAILED="false"
 	TAGS_RESP=()
 	while [ -n "${TAGS_URL}" ] && [ "${PAGE_COUNT}" -lt 10 ]; do
-		TAGS_PAGE=$(curl -fsS --retry 3 -H "${AUTH_HEADER}" -X GET "${TAGS_URL}") || break
+		TAGS_PAGE=$(curl "${CURL_FLAGS}" --retry 3 --max-time 30 -K - -X GET "${TAGS_URL}" <<< "${AUTH_HEADER:+header = \"${AUTH_HEADER}\"}") || { TAGS_FAILED="true"; break; }
 		mapfile -t -O "${#TAGS_RESP[@]}" TAGS_RESP < <(jq -r "${JQ_FILTER}" <<< "${TAGS_PAGE}" | grep -v -x "latest")
 		TAGS_URL=$(jq -r '.next // empty' <<< "${TAGS_PAGE}" 2>/dev/null)
+		# The authorization header goes along, so the next page must come from the same host
+		[[ -z ${TAGS_URL} || ${TAGS_URL} == "${REGISTRY_TAGS_URL%%/v2/*}"/* ]] || break
 		PAGE_COUNT=$((PAGE_COUNT + 1))
 	done
+
+	# The registry API takes every credential docker login does and returns the whole tag list at once, without the architectures
+	if [[ "${HUB_FALLBACK}" == "true" && "${TAGS_FAILED}" == "true" && ${#TAGS_RESP[@]} -eq 0 ]]; then
+		# The credentials reach curl as a config on a pipe; base64 output needs no escaping there
+		TOKEN=$(printf 'header = "Authorization: Basic %s"\n' "$(printf '%s:%s' "$USERNAME" "$PASSWORD" | base64 | tr -d '\n')" \
+			| curl -fsS --retry 3 --max-time 30 -K - "https://auth.docker.io/token?service=registry.docker.io&scope=repository:${1}:pull" | jq -r '.token // empty')
+		[[ ${TOKEN} =~ ^[A-Za-z0-9._~+/=-]+$ ]] && mapfile -t TAGS_RESP < <(curl -fsS --retry 3 --max-time 60 -K - "https://registry-1.docker.io/v2/${1}/tags/list" <<< "header = \"Authorization: Bearer ${TOKEN}\"" \
+			| jq -r '.tags[]? | select(test("^(?!99\\.)") and . != "latest")')
+		[ ${#TAGS_RESP[@]} -gt 0 ] || echo "Warning: neither the Docker Hub API nor the Docker registry API listed the tags of ${1} for ${USERNAME}." >&2
+	fi
 
 	if [ -n "${XTRACE_STATE}" ]; then set -x; fi
 }

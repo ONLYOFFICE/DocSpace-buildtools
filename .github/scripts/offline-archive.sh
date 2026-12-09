@@ -12,15 +12,15 @@ INSTALL_PATH="${GITHUB_WORKSPACE}/install"
 
 # Bundled Docker components, pinned with the sha256 of every file; Renovate bumps a "renovate:" version and ga-common's pin-checksums.mjs the "checksum:" files' sums
 # renovate: datasource=github-releases depName=moby/moby extractVersion=^docker-v(?<version>[0-9.]+)$
-DOCKER_STATIC_VERSION="29.10.0"
+DOCKER_STATIC_VERSION="29.10.1"
 # checksum: moby/moby https://download.docker.com/linux/static/stable/x86_64/docker-{{version}}.tgz
 # checksum: moby/moby https://download.docker.com/linux/static/stable/aarch64/docker-{{version}}.tgz
-declare -A DOCKER_STATIC_SHA256=([x86_64]="7c1ebadc65c716cdc6d35fc78759ed0e4317debf43c21dd12f066f2006999def" [aarch64]="6e5159e8b5615e0c0c2954a2a1a2a12bc65f5d9b603595dba24a10cb367408cd")
+declare -A DOCKER_STATIC_SHA256=([x86_64]="061642059fa7f2ed9b2f04a327a951cff4249585cf04b2661c2a6539197c9962" [aarch64]="a38c8a9ef6d17bce07499bfd3a3688542274769dc3b4f75c06ea2705fe65053e")
 # renovate: datasource=github-releases depName=docker/compose
-COMPOSE_VERSION="v5.8.0"
+COMPOSE_VERSION="v5.8.1"
 # checksum: docker/compose https://github.com/docker/compose/releases/download/{{version}}/docker-compose-linux-x86_64
 # checksum: docker/compose https://github.com/docker/compose/releases/download/{{version}}/docker-compose-linux-aarch64
-declare -A COMPOSE_SHA256=([x86_64]="b8840f5008c447f41fce0a57ae3adeab42c89b1eb6e6012524bcabbfb4ffbaf6" [aarch64]="1a9c918b2fb49b9c87f0018c64b5abd0d30715155e98dc939779fbaee6c414d3")
+declare -A COMPOSE_SHA256=([x86_64]="cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359" [aarch64]="e169103deb35aa6633a78eca0a2a0658275d573dd689a33c839c71badfa00cce")
 # renovate: datasource=github-releases depName=containernetworking/plugins
 CNI_VERSION="v1.10.0"
 # checksum: containernetworking/plugins https://github.com/containernetworking/plugins/releases/download/{{version}}/cni-plugins-linux-amd64-{{version}}.tgz

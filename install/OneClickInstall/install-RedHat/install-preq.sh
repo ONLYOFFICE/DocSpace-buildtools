@@ -308,6 +308,8 @@ if [ "${#PREREQUISITE_PACKAGES[@]}" -gt 0 ]; then
 	${package_manager} "${DOCS_RPM_OPTIONS[@]}" ${WEAK_OPT} -y install "${PREREQUISITE_PACKAGES[@]}" \
 		--enablerepo=opensearch-3.x ${DNF_NOGPG} ${CRB_REPO}
 fi
+# These packages can upgrade OpenSSL past the installed OpenSSH; repair it now so a failure below does not leave the host without SSH
+repair_openssh_after_openssl_upgrade
 
 # Set Java ${JAVA_VERSION} as the default version
 JAVA_PATH=$(find /usr/lib/jvm/ -name "java" -path "*java-${JAVA_VERSION}*" | head -1)
@@ -349,3 +351,6 @@ if [ "$INSTALLATION_TYPE" != "community" ] && [ "${PRESERVE_DOCS}" = false ]; th
 
 	package_services+=" postgresql"
 fi
+
+# The packages installed after the prerequisites may have upgraded OpenSSL as well
+repair_openssh_after_openssl_upgrade

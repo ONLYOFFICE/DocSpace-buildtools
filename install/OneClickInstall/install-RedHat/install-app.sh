@@ -276,6 +276,8 @@ if [ "${DS_UPDATE_DEFERRED}" = "true" ]; then
 	"${product}"-configuration
 fi
 
+repair_openssh_after_openssl_upgrade
+
 # An unapplied Docs update must not end as success
 if [ "${DS_UPDATE_SKIPPED}" = "true" ]; then
 	echo "ERROR: ${ds_pkg_installed_name} not updated: /etc/${package_sysname} is held by ${CONFIG_DIR_HOLDERS}; update it and run the installer again." >&2

@@ -17,7 +17,7 @@ ARG JAVA_VERSION="25"
 ARG JAVA_RUN_VERSION="${JAVA_VERSION}-jre"
 ARG MAVEN_VERSION="3.9-eclipse-temurin-${JAVA_VERSION}"
 # Released MCP server, pinned by version and digest; pass a 4testing image here to try a pre-release build
-ARG MCP_IMAGE="onlyoffice/docspace-mcp:3.4.0@sha256:0771f715a95a0b0008d7883b959a0322b3c3b02381b577bb35a56abceccc2f5a"
+ARG MCP_IMAGE="onlyoffice/docspace-mcp:3.4.1@sha256:406aa4388d8bafa20a2b21888c4d6418bc0a73e4e95223a9986d7499a94088f1"
 # ffmpeg helper image built from Dockerfile.ffvideo, pinned by digest; rebuild it and update both together
 ARG FFVIDEO_IMAGE="onlyoffice/ffvideo:7.1@sha256:ad4b8dfa2f601763bf004dc0ddee8a5f786b2d3169a21a0f5d6b0a2322a6db72"
 
@@ -372,13 +372,13 @@ ARG OPENTELEMETRY_LUA_VERSION=0.2.6
 # checksum: yangxikun/opentelemetry-lua https://github.com/yangxikun/opentelemetry-lua/archive/refs/tags/v{{version}}.tar.gz
 ARG OPENTELEMETRY_LUA_SHA256=645259acbc5af7f5b374fdad102c961584aa831a20a7bc392e34ec557acf6314
 # renovate: datasource=github-tags depName=ledgetech/lua-resty-http extractVersion=^v(?<version>[0-9]+\.[0-9]+\.[0-9]+)$
-ARG LUA_RESTY_HTTP_VERSION=0.16.1
+ARG LUA_RESTY_HTTP_VERSION=0.18.0
 # checksum: ledgetech/lua-resty-http https://github.com/ledgetech/lua-resty-http/archive/refs/tags/v{{version}}.tar.gz
-ARG LUA_RESTY_HTTP_SHA256=d2f867ea8cacb406172d258ba5c17ca530b5deff56d58583e6c11f4f190be015
+ARG LUA_RESTY_HTTP_SHA256=d84e87bfea7bc1b91c52a27c9464d1412823ce748fd13d3885308f21166f946b
 # renovate: datasource=github-tags depName=starwing/lua-protobuf extractVersion=^(?<version>[0-9]+\.[0-9]+\.[0-9]+)$
-ARG LUA_PROTOBUF_VERSION=0.3.3
+ARG LUA_PROTOBUF_VERSION=0.6.0
 # checksum: starwing/lua-protobuf https://github.com/starwing/lua-protobuf/archive/refs/tags/{{version}}.tar.gz
-ARG LUA_PROTOBUF_SHA256=5df24cbff460d40a1de770486cb0cc74e0e0dd6950d9c61ec97559d2f5c504ef
+ARG LUA_PROTOBUF_SHA256=466b7baaaabc036cba8c5060736a2761cc3ef18de6f9d42efcf778b9df2e0e59
 
 RUN set -eu; \
     fetch_verified() { \

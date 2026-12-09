@@ -39,7 +39,6 @@ on:
           centos9S-arm,
           centos10S,
           centos10S-arm,
-          fedora43,
           fedora44
       deb_build:
         type: boolean
@@ -102,13 +101,12 @@ jobs:
         env:
           PUSH_BEFORE: ${{ github.event.before }}
           DISTROS_INPUT: ${{ github.event.inputs.distros }}
-          OS_ORDER: rhel9 centos9S centos10S fedora43 fedora44 debian12 debian13 ubuntu2204 ubuntu2404 ubuntu2604 centos9S-arm centos10S-arm debian12-arm debian13-arm ubuntu2204-arm ubuntu2404-arm ubuntu2604-arm
+          OS_ORDER: rhel9 centos9S centos10S fedora44 debian12 debian13 ubuntu2204 ubuntu2404 ubuntu2604 centos9S-arm centos10S-arm debian12-arm debian13-arm ubuntu2204-arm ubuntu2404-arm ubuntu2604-arm
           OS_MAP: |
             {
               "rhel9":      ["RHEL 9",       "generic",    "rhel9"],
               "centos9S":   ["CentOS 9S",    "onlyoffice", "base-centos9s"],
               "centos10S":  ["CentOS 10S",   "onlyoffice", "base-centos10"],
-              "fedora43":   ["Fedora 43",    "brigada",    "fedora-43"],
               "fedora44":   ["Fedora 44",    "onlyoffice", "base-fedora44"],
               "debian12":   ["Debian 12",    "onlyoffice", "base-debian12"],
               "debian13":   ["Debian 13",    "onlyoffice", "base-debian13"],
@@ -207,11 +205,6 @@ jobs:
           # virtualbox.org and hashicorp.com answer 504 or stall now and then: retry, and fetch to a file so gpg never reads a half-written body
           fetch() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 --speed-limit 10240 --speed-time 60 "$@"; }
 
-          # Setup VirtualBox repository
-          fetch --max-time 120 https://www.virtualbox.org/download/oracle_vbox_2016.asc -o /tmp/virtualbox.asc
-          sudo gpg --dearmor -o /usr/share/keyrings/virtualbox.gpg /tmp/virtualbox.asc
-          echo "deb [arch=amd64 signed-by=/usr/share/keyrings/virtualbox.gpg] https://download.virtualbox.org/virtualbox/debian $(lsb_release -cs) contrib" | sudo tee /etc/apt/sources.list.d/virtualbox.list
-          
           # Setup Vagrant repository
           fetch --max-time 120 https://apt.releases.hashicorp.com/gpg -o /tmp/hashicorp.asc
           sudo gpg --dearmor -o /usr/share/keyrings/hashicorp.gpg /tmp/hashicorp.asc
@@ -221,9 +214,8 @@ jobs:
           sudo apt-get -o Acquire::Retries=5 update -y
           sudo apt-get install -y vagrant shellcheck aria2
 
-          # Install specific VirtualBox version
-          fetch "https://download.virtualbox.org/virtualbox/7.1.12/virtualbox-7.1_7.1.12-169651~Ubuntu~jammy_amd64.deb" -o /tmp/vbox.deb
-          sudo apt-get install -y /tmp/vbox.deb
+          # The newest VirtualBox from Oracle's repository that this Vagrant supports
+          bash .github/scripts/install-virtualbox.sh
 
       - name: Validate scripts
         run: |

@@ -112,7 +112,8 @@ if [ "$DIST" == "fedora" ]; then
 	REMI_DISTR_NAME="fedora"
 	RPMFUSION_DISTR_NAME="fedora"
 	MYSQL_DISTR_NAME="fc"
-	MYSQL_REPO_REV=$([ "$REV" = "44" ] && echo 43 || echo "$REV")
+	# MySQL publishes no release RPM past fc43 yet, so newer Fedora uses the fc43 repository
+	MYSQL_REPO_REV=$([ "$REV" -ge 44 ] && echo 43 || echo "$REV")
 	OPENRESTY_REV=$([ "$REV" -ge 37 ] && echo 36 || echo "$REV")
 fi
 
@@ -127,3 +128,18 @@ if { [[ "${DIST}" == "centos" && "${REV}" -lt 9 ]] || \
     echo "Please consider upgrading your operating system or using a Docker installation."
     exit 1
 fi
+
+# A dependency can upgrade openssl-libs past the version the installed OpenSSH was built for; sshd then drops every new connection
+openssh_openssl_mismatch () {
+	rpm -q openssh >/dev/null 2>&1 && { /usr/sbin/sshd -t 2>&1; ssh -V 2>&1; } | grep -q "OpenSSL version mismatch"
+}
+
+# Upgrades OpenSSH to match; a failure only warns, since the installation itself has succeeded
+repair_openssh_after_openssl_upgrade () {
+	openssh_openssl_mismatch || return 0
+	echo "OpenSSH does not match the upgraded OpenSSL, upgrading OpenSSH"
+	${package_manager} -y upgrade "openssh*" || true
+	if openssh_openssl_mismatch; then
+		echo "WARNING: OpenSSH still does not match OpenSSL, new SSH connections will fail until OpenSSH is upgraded"
+	fi
+}

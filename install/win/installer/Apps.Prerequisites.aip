@@ -15,7 +15,7 @@
     <ROW Property="ARPHELPTELEPHONE" Value="+371 66016425"/>
     <ROW Property="ARPNOREPAIR" MultiBuildValue="DefaultBuild:1"/>
     <ROW Property="ARPURLINFOABOUT" Value="https://helpdesk.onlyoffice.com"/>
-    <ROW Property="ARPURLUPDATEINFO" Value="https://www.onlyoffice.com/download-apps.aspx"/>
+    <ROW Property="ARPURLUPDATEINFO" Value="https://www.onlyoffice.com/download"/>
     <ROW Property="COMMON_SHORTCUT_NAME" Value="ONLYOFFICE"/>
     <ROW Property="INSTALL_ROOT_FOLDER_NAME" Value="[|Manufacturer]"/>
     <ROW Property="Manufacturer" Value="Ascensio System SIA"/>
@@ -46,8 +46,8 @@
     <ROW Directory="TARGETDIR" DefaultDir="SourceDir"/>
   </COMPONENT>
   <COMPONENT cid="caphyon.advinst.msicomp.MsiCompsComponent">
-    <ROW Component="AI_ExePath" Directory_="APPDIR" Attributes="4" Condition="FALSE" KeyPath="AI_ExePath"/>
-    <ROW Component="APPDIR" Directory_="APPDIR" Attributes="0" Condition="FALSE"/>
+    <ROW Component="AI_ExePath" ComponentId="{065F18AC-ABEA-4458-95E5-FDC3DAACAB48}" Directory_="APPDIR" Attributes="4" Condition="FALSE" KeyPath="AI_ExePath"/>
+    <ROW Component="APPDIR" ComponentId="{A46173BB-6EE8-4AC6-A6A3-93CF44423D25}" Directory_="APPDIR" Attributes="0" Condition="FALSE"/>
     <ROW Component="ErlangOTP" ComponentId="{C62BD613-A942-4B57-AD4D-CC2E207D8410}" Directory_="APPDIR" Attributes="4" KeyPath="ErlangOTP" Options="2"/>
     <ROW Component="FFmpegEssentials" ComponentId="{31AA8D8C-8D76-44D8-A33E-9690A887C4AC}" Directory_="APPDIR" Attributes="4" KeyPath="FFmpegEssentials" Options="2"/>
     <ROW Component="FireDaemonOpenSSL3" ComponentId="{3EC60A66-CB12-42F2-B8D5-448ECAF09D78}" Directory_="APPDIR" Attributes="4" KeyPath="FireDaemonOpenSSL3" Options="2"/>
@@ -66,7 +66,7 @@
     <ROW Component="OpenSearch" ComponentId="{8DED868B-8973-496E-82E1-935AE0C5085F}" Directory_="APPDIR" Attributes="4" KeyPath="OpenSearch" Options="2"/>
     <ROW Component="OpenSearchStack" ComponentId="{B6E86F2A-5397-4C69-838E-913017D120F5}" Directory_="APPDIR" Attributes="4" KeyPath="OpenSearchStack" Options="2"/>
     <ROW Component="PostgreSQL" ComponentId="{6F2C2476-8644-419A-B1E3-D0A5679A1F76}" Directory_="APPDIR" Attributes="4" KeyPath="PostgreSQL" Options="2"/>
-    <ROW Component="ProductInformation" Directory_="APPDIR" Attributes="4" Condition="FALSE" KeyPath="Version"/>
+    <ROW Component="ProductInformation" ComponentId="{65AF684D-F8B9-40AC-B6D0-F650949AE058}" Directory_="APPDIR" Attributes="4" Condition="FALSE" KeyPath="Version"/>
     <ROW Component="RabbitMQServer" ComponentId="{7F93E72A-A3B2-4097-92DE-A46387D894D2}" Directory_="APPDIR" Attributes="4" KeyPath="RabbitMQServer" Options="2"/>
     <ROW Component="RedisonWindows" ComponentId="{101F291E-EF3D-4F65-A521-B1796701BC8A}" Directory_="APPDIR" Attributes="4" KeyPath="RedisonWindows" Options="2"/>
     <ROW Component="RequiredApplication" ComponentId="{4C30680A-24C9-4D89-B7C0-4566795B114F}" Directory_="APPDIR" Attributes="4" KeyPath="RequiredApplication" Options="2"/>
