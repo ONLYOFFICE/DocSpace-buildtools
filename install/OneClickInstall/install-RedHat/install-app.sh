@@ -51,6 +51,9 @@ for SVC in $package_services; do
 		[ "${PRESERVE_DOCS}" = true ] || systemctl enable $SVC
 done
 
+# Only the install-preq.sh run that changed those rules adds postgresql to package_services; a running server applies them after a reload
+case " ${package_services} " in *" postgresql "*) systemctl reload postgresql || echo "Warning: could not reload PostgreSQL, see: systemctl status postgresql; journalctl -u postgresql" >&2; repair_docs_db_login ;; esac
+
 ds_pkg_name="${package_sysname}-documentserver"
 case "${INSTALLATION_TYPE}" in
 	"developer") ds_pkg_name+="-de" ;;

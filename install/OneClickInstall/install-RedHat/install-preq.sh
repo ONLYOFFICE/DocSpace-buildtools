@@ -161,6 +161,7 @@ fi
 # Add RabbitMQ and Erlang repos.
 if [ "$DIST" != "fedora" ] && { [ "${PRESERVE_DOCS}" = false ] || ! rpm -q rabbitmq-server >/dev/null 2>&1; }; then
 	os=${RABBIT_DIST_NAME} dist="${RABBIT_DIST_VER}" run_remote_bash "https://packagecloud.io/install/repositories/rabbitmq/rabbitmq-server/script.rpm.sh"
+	enable_rabbitmq_feature_flags
 	if [ "$ARCH" = "aarch64" ]; then
 		ERLANG_MAJOR=$(dnf repoquery -q --requires --latest-limit=1 rabbitmq-server | awk '/^erlang >= / {split($3,v,"."); print v[1]; exit}')
 		ERLANG_RPM_URL=$(curl -fsSL "https://api.github.com/repos/rabbitmq/erlang-rpm/releases?per_page=100" | grep -oP "https://github.com/rabbitmq/erlang-rpm/releases/download/v${ERLANG_MAJOR}[^\"]*/erlang-[0-9][^\"]*-1.el${REV}.${ARCH}.rpm" | head -n 1)
