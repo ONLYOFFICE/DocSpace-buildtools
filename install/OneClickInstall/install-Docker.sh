@@ -1286,6 +1286,40 @@ wait_for_migration () {
 	esac
 }
 
+# Deletes the given event bus queues of the bundled RabbitMQ and names the messages they still held; an external RabbitMQ is left to its administrator.
+# The event bus declares its queues durable and never removes them, so a queue no service reads keeps every event routed to it.
+delete_event_bus_queues () {
+	local RABBIT_CONTAINER="${PACKAGE_SYSNAME}-rabbitmq" VHOST QUEUES QUEUE MESSAGES
+	[ -z "${RABBIT_HOST}" ] && [ -n "$(docker ps -q -f "name=^${RABBIT_CONTAINER}$")" ] || return 0
+	VHOST=$(get_env_parameter "RABBIT_VIRTUAL_HOST")
+	VHOST="${VHOST:-/}"
+	QUEUES=$(docker exec "${RABBIT_CONTAINER}" rabbitmqctl list_queues -p "${VHOST}" --quiet --no-table-headers name messages 2>/dev/null) || {
+		echo "Warning: could not list the RabbitMQ queues; delete $* by hand if they exist." >&2
+		return 0
+	}
+	for QUEUE in "$@"; do
+		MESSAGES=$(awk -v queue="${QUEUE}" '$1 == queue { print $2 }' <<< "${QUEUES}")
+		[ -n "${MESSAGES}" ] || continue
+		if [ "${MESSAGES}" != "0" ]; then
+			echo "Warning: deleting the RabbitMQ queue ${QUEUE} with ${MESSAGES} unprocessed message(s)." >&2
+		fi
+		docker exec "${RABBIT_CONTAINER}" rabbitmqctl delete_queue -p "${VHOST}" "${QUEUE}" >/dev/null 2>&1 || \
+			echo "Warning: could not delete the RabbitMQ queue ${QUEUE}." >&2
+	done
+}
+
+# The stack runs every .NET service in one ASC.Monolith process, which reads all events from asc_event_bus_default_queue; the queues of
+# the per-service workers (microservices, and the stack before 4.1) would stay bound to the exchange with no consumer.
+# Only once ASC.Monolith runs: deleting a queue cancels the consumers of an older image that still reads it.
+remove_per_service_event_bus_queues () {
+	local SERVICE QUEUES=()
+	docker top "${CONTAINER_NAME}" 2>/dev/null | grep -qF "ASC.Monolith.dll" || return 0
+	for SERVICE in ai_service backup files_service notify studio_notify telegram webstudio; do
+		QUEUES+=("asc_event_bus_${SERVICE}_queue" "asc_event_bus_${SERVICE}_queue_dlx")
+	done
+	delete_event_bus_queues "${QUEUES[@]}"
+}
+
 install_product () {
 	if [ "$INSTALL_PRODUCT" == "true" ]; then
 		if [ "${UPDATE}" = "true" ]; then
@@ -1334,6 +1368,7 @@ install_product () {
 			${DOCKER_COMPOSE} -f "${BASE_DIR}/apps-stack.yml" up -d
 			${DOCKER_COMPOSE} -f "${BASE_DIR}/proxy.yml" up -d
 			wait_for_migration "${CONTAINER_NAME}"
+			remove_per_service_event_bus_queues
 		else
 			${DOCKER_COMPOSE} -f "${BASE_DIR}/migration-runner.yml" up -d
 
@@ -1450,6 +1485,12 @@ teardown_previous_deployment_mode () {
 		[ -f "${BASE_DIR}/rabbitmq.yml" ] && ${DOCKER_COMPOSE} -f "${BASE_DIR}/rabbitmq.yml" down
 		[ -f "${BASE_DIR}/fluent.yml" ] && [ -f "${BASE_DIR}/dashboards.yml" ] && \
 			${DOCKER_COMPOSE} -f "${BASE_DIR}/fluent.yml" -f "${BASE_DIR}/dashboards.yml" down
+	fi
+
+	# ASC.Monolith bound every event to asc_event_bus_default_queue; the microservices that read this queue handle only some of them and
+	# would dead-letter the rest into its _dlx queue. They declare it again with their own bindings on start.
+	if [ "${CURRENT_DEPLOYMENT_MODE}" = "stack" ] && [ "${TARGET_DEPLOYMENT_MODE}" = "microservices" ]; then
+		delete_event_bus_queues asc_event_bus_default_queue asc_event_bus_default_queue_dlx
 	fi
 
 	# The target mode writes its own renewal job if needed.

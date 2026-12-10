@@ -103,7 +103,7 @@ sudo bash <script-name> package -h
 
 `--deployment-mode` selects how ONLYOFFICE Apps is deployed via Docker:
 - `microservices` — modular multi-container deployment, one container per service.
-- `stack` — services grouped into fewer containers sharing a common runtime.
+- `stack` — one container per platform (.NET, Node.js, Java) with Redis and RabbitMQ as separate containers; the .NET container runs every .NET service in one `ASC.Monolith` process, as `standalone` does.
 - `standalone` — a single all-in-one `onlyoffice-apps` container (plus MySQL, OpenSearch and
   Document Server, each replaceable by an external one). Runs as a single node: cache and queues
   are in-process, so it cannot be scaled out horizontally.

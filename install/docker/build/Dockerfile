@@ -168,7 +168,7 @@ RUN publish-dotnet \
     "common/Tools/ASC.Migration.Runner/ASC.Migration.Runner.csproj -o ${SRC_PATH}/publish/services/ASC.Migration.Runner/service/" \
     "ASC.Web.slnx -p:PublishProfile=ReleaseProfile"
 
-# Standalone .NET build: only the Monolith (it brings DocStore along) and the Migration Runner, not every service of the solution
+# Monolith .NET build for the standalone and stack images: only the Monolith (it brings DocStore along) and the Migration Runner, not every service of the solution
 FROM build-dotnet-base AS build-dotnet-standalone
 ARG SRC_PATH
 
@@ -741,7 +741,8 @@ COPY --from=src --chown=onlyoffice:onlyoffice ${SRC_PATH}/buildtools/install/doc
 ENTRYPOINT ["/bin/sh", "/usr/bin/docker-entrypoint.sh"]
 
 ## Dotnet Services ##
-FROM dotnetrun-store AS dotnet-services
+# One ASC.Monolith process hosts every .NET service, as in the standalone image (see supervisor/stack/dotnet_services.conf), so the shared dotnetstore is not needed
+FROM dotnetrun AS dotnet-services
 USER root
 RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
     retry apt-get update && \
@@ -750,8 +751,8 @@ RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retr
     rm -rf /var/lib/apt/lists/*
 
 ENV LD_LIBRARY_PATH=/usr/local/lib:/usr/local/lib64
-COPY --from=build-dotnet-store --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Files.Worker/service/ ${BUILD_PATH}/products/ASC.Files/service/
 
+# The Monolith runs the Files worker, which converts video with the ffvideo build
 COPY --from=ffvideo --chown=onlyoffice:onlyoffice /app/src/ /
 RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
   set -eux; \
@@ -763,21 +764,9 @@ USER onlyoffice
 
 COPY --from=src --chown=onlyoffice:onlyoffice ${SRC_PATH}/buildtools/install/docker/build/supervisor/stack/dotnet_services.conf /etc/supervisor/conf.d/supervisord.conf
 COPY --from=src --chown=onlyoffice:onlyoffice ${SRC_PATH}/buildtools/install/docker/build/supervisor/stack/start-after-migration.py /usr/local/bin/start-after-migration.py
-COPY --from=build-dotnet-store --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.AI/service/ ${BUILD_PATH}/products/ASC.AI/server/
-COPY --from=build-dotnet-store --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.AI.Worker/service/ ${BUILD_PATH}/products/ASC.AI/service/
-COPY --from=build-dotnet-store --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.ApiSystem/service/  ${BUILD_PATH}/services/ASC.ApiSystem/service/
-COPY --from=build-dotnet-store --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.ClearEvents/service/  ${BUILD_PATH}/services/ASC.ClearEvents/service/
-COPY --from=build-dotnet-store --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Data.Backup/service/ ${BUILD_PATH}/services/ASC.Data.Backup/service/
-COPY --from=build-dotnet-store --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Data.Backup.Worker/service/  ${BUILD_PATH}/services/ASC.Data.Backup.Worker/service
-COPY --from=build-dotnet-store --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Files/service/ ${BUILD_PATH}/products/ASC.Files/server/
-COPY --from=build-dotnet-store --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Migration.Runner/service/ ${BUILD_PATH}/services/ASC.Migration.Runner/service/
-COPY --from=build-dotnet-store --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Notify/service/ ${BUILD_PATH}/services/ASC.Notify/service/
-COPY --from=build-dotnet-store --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.People/service/ ${BUILD_PATH}/products/ASC.People/server/
-COPY --from=build-dotnet-store --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Studio.Notify/service/ ${BUILD_PATH}/services/ASC.Studio.Notify/service/
-COPY --from=build-dotnet-store --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.TelegramService/service/ ${BUILD_PATH}/services/ASC.TelegramService/service/
-COPY --from=build-dotnet-store --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Web.Api/service/ ${BUILD_PATH}/services/ASC.Web.Api/service/
-COPY --from=build-dotnet-store --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Web.HealthChecks.UI/service/ ${BUILD_PATH}/services/ASC.Web.HealthChecks.UI/service/
-COPY --from=build-dotnet-store --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Web.Studio/service/ ${BUILD_PATH}/services/ASC.Web.Studio/service/
+COPY --from=build-dotnet-standalone --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Monolith/service/ ${BUILD_PATH}/services/ASC.Monolith/service/
+# docker-entrypoint.py writes the connection string into appsettings.runner.json at this path
+COPY --from=build-dotnet-standalone --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Migration.Runner/service/ ${BUILD_PATH}/services/ASC.Migration.Runner/service/
 COPY --from=build-plugins --chown=onlyoffice:onlyoffice ${SRC_PATH}/plugins/publish/ ${BUILD_PATH}/studio/plugins
 
 CMD ["supervisord", "-n"]

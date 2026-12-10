@@ -79,7 +79,7 @@ install/
         dnsmasq.yml           — DNS for local dev
         build-identity.yml    — ASC.Identity (Java) build
       supervisor/           — Supervisor configs baked into images:
-        stack/                — apps-stack.yml services (dotnet/node/java); start-after-migration.py starts
+        stack/                — apps-stack.yml services (dotnet/node/java; dotnet runs the one ASC.Monolith process, port SERVICE_MONOLITH_PORT); start-after-migration.py starts
                                 ASC.Migration.Runner once MySQL is reachable, then the other services
         standalone.conf       — standalone image
     config/                 — Mounted by the Compose files: apps-ssl-setup, mysql.cnf, fluent-bit.conf, nginx/ (proxy, router)
