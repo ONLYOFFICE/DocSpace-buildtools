@@ -267,3 +267,96 @@ jobs:
       - name: Print logs for crashed containers
         if: ${{ !cancelled() }}
         run: bash .github/scripts/docker-utils.sh logs 30
+
+  Switch-OCI-Docker:
+    # microservices -> stack -> microservices on the tested images: the data stays, the stack runs ASC.Monolith with the
+    # RabbitMQ of microservices, and no event bus queue of the previous mode is left collecting events
+    runs-on: ubuntu-24.04
+    name: OCI switch microservices → stack → microservices [amd]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.ref_name }}
+
+      - name: Free Disk Space
+        run: sudo bash .github/scripts/free-disk-space-linux.sh
+
+      - name: Login to DockerHub
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Install microservices
+        env:
+          DOCKERHUB_USERNAME_PAT: ${{ secrets.DOCKERHUB_USERNAME_PAT }}
+          DOCKERHUB_TOKEN_PAT: ${{ secrets.DOCKERHUB_TOKEN_PAT }}
+        run: bash .github/scripts/docker-utils.sh test-install "-dm microservices"
+
+      - name: Prepare data in microservices
+        timeout-minutes: 20
+        env:
+          LICENSE: ${{ secrets.LICENSE_ENTERPRISE }}
+          SMOKE_SUMMARY_TITLE: Microservices before the switch
+        run: bash .github/scripts/docker-utils.sh smoke-test -m "bootstrap or seed"
+
+      - name: Switch to stack
+        env:
+          DOCKERHUB_USERNAME_PAT: ${{ secrets.DOCKERHUB_USERNAME_PAT }}
+          DOCKERHUB_TOKEN_PAT: ${{ secrets.DOCKERHUB_TOKEN_PAT }}
+        run: |
+          bash .github/scripts/docker-utils.sh switch-mode stack
+          bash .github/scripts/docker-utils.sh check-services auto
+          bash .github/scripts/docker-utils.sh status
+
+      - name: Verify data after the switch to stack
+        timeout-minutes: 15
+        env:
+          LICENSE: ${{ secrets.LICENSE_ENTERPRISE }}
+          SMOKE_SUMMARY_TITLE: Data after the switch to stack
+        run: bash .github/scripts/docker-utils.sh smoke-test -m "bootstrap or verify"
+
+      - name: Smoke test of the stack
+        timeout-minutes: 45
+        env:
+          LICENSE: ${{ secrets.LICENSE_ENTERPRISE }}
+          SMOKE_SUMMARY_TITLE: Stack after the switch
+        run: bash .github/scripts/docker-utils.sh smoke-test
+
+      - name: Verify the stack after the switch
+        run: bash .github/scripts/docker-utils.sh verify-switch stack
+
+      - name: Switch back to microservices
+        env:
+          DOCKERHUB_USERNAME_PAT: ${{ secrets.DOCKERHUB_USERNAME_PAT }}
+          DOCKERHUB_TOKEN_PAT: ${{ secrets.DOCKERHUB_TOKEN_PAT }}
+        run: |
+          bash .github/scripts/docker-utils.sh switch-mode microservices
+          bash .github/scripts/docker-utils.sh check-services auto
+          bash .github/scripts/docker-utils.sh status
+
+      - name: Verify data after the switch back
+        timeout-minutes: 15
+        env:
+          LICENSE: ${{ secrets.LICENSE_ENTERPRISE }}
+          SMOKE_SUMMARY_TITLE: Data after the switch back
+        run: bash .github/scripts/docker-utils.sh smoke-test -m "bootstrap or verify"
+
+      - name: Verify microservices after the switch back
+        run: bash .github/scripts/docker-utils.sh verify-switch microservices
+
+      - name: Audit containers
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/docker-utils.sh log-audit
+
+      - name: Job summary
+        if: ${{ !cancelled() }}
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: bash .github/scripts/docker-utils.sh summary
+
+      - name: Print logs for crashed containers
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/docker-utils.sh logs 30

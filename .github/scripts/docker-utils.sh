@@ -12,6 +12,8 @@
 #   docker-utils.sh install-previous          — install the latest released DocSpace (env: PREVIOUS_VERSION)
 #   docker-utils.sh update-install [ARGS]     — update the installed release with install-Docker.sh from this branch
 #   docker-utils.sh verify-update             — check that no container still runs the previous release
+#   docker-utils.sh switch-mode MODE          — switch the installed deployment to MODE with install-Docker.sh from this branch
+#   docker-utils.sh verify-switch MODE        — check the mode, leftover containers of the other mode and the event bus queues
 
 set -e
 
@@ -394,6 +396,65 @@ verify_update() {
   } | summary_append
 }
 
+switch_mode() {
+  run_installer "-dm ${1:?mode}"
+}
+
+# Event bus queues of the bundled RabbitMQ as "name messages consumers" lines
+event_bus_queues() {
+  local VHOST; VHOST=$(env_value RABBIT_VIRTUAL_HOST)
+  docker exec onlyoffice-rabbitmq rabbitmqctl list_queues -p "${VHOST:-/}" --quiet --no-table-headers name messages consumers \
+    | awk '$1 ~ /^asc_event_bus_/' | sort
+}
+
+# Run after some traffic (a smoke test): a queue bound to the exchange that no service reads fills up, which is what an incomplete cleanup of a switch leaves.
+verify_switch() {
+  local MODE="${1:?mode}" ACTUAL LEFTOVERS QUEUES ORPHANS EXTRA FAILED=0
+  ACTUAL=$(detect_mode)
+  [ "$ACTUAL" = "$MODE" ] || { echo "::error::The deployment mode is ${ACTUAL}, expected ${MODE}."; return 1; }
+
+  case "$MODE" in
+    stack)
+      LEFTOVERS=$(docker ps --all --format '{{.Names}}' | grep -xE 'onlyoffice-(api|api-system|studio|studio-notify|files|files-worker|people-server|notify|backup|backup-worker|clear-events|ai|ai-worker|ai-chat|telegram|healthchecks|migration-runner|identity-api|identity-authorization|socket|ssoauth|doceditor|login|management|sdk)' || true) ;;
+    microservices)
+      LEFTOVERS=$(docker ps --all --format '{{.Names}}' | grep -xE 'onlyoffice-(dotnet|node|java)-services' || true) ;;
+    *) echo "::error::verify-switch supports stack and microservices, not ${MODE}."; return 1 ;;
+  esac
+  if [ -n "$LEFTOVERS" ]; then
+    echo "::error::Containers of the previous mode are left:"; echo "$LEFTOVERS"; FAILED=1
+  fi
+
+  QUEUES=$(event_bus_queues) || { echo "::error::Could not list the RabbitMQ queues."; return 1; }
+  echo "Event bus queues (name messages consumers):"; echo "$QUEUES"
+  ORPHANS=$(awk '$1 !~ /_dlx$/ && $2 > 0 && $3 == 0' <<< "$QUEUES")
+  if [ -n "$ORPHANS" ]; then
+    echo "::error::Event bus queues hold messages that no service reads:"; echo "$ORPHANS"; FAILED=1
+  fi
+  if [ "$MODE" = "stack" ]; then
+    # ASC.Monolith reads every event from the default queue; the installer deletes the per-service queues
+    EXTRA=$(awk '$1 != "asc_event_bus_default_queue" && $1 != "asc_event_bus_default_queue_dlx"' <<< "$QUEUES")
+    if [ -n "$EXTRA" ]; then
+      echo "::error::Per-service event bus queues are left in the stack:"; echo "$EXTRA"; FAILED=1
+    fi
+    awk '$1 == "asc_event_bus_default_queue" && $3 > 0 { found = 1 } END { exit !found }' <<< "$QUEUES" || \
+      { echo "::error::asc_event_bus_default_queue has no consumer in the stack."; FAILED=1; }
+  fi
+  awk '$1 ~ /_dlx$/ && $2 > 0 { printf "::warning::%s holds %d dead-lettered message(s).\n", $1, $2 }' <<< "$QUEUES"
+
+  {
+    echo "<details$([ "$FAILED" = 0 ] || echo " open")><summary><code>$(summary_title "Switch to ${MODE}") — $([ "$FAILED" = 0 ] && echo passed || echo FAILED)</code></summary>"
+    echo
+    echo '```'
+    echo "name messages consumers"
+    echo "$QUEUES"
+    echo '```'
+    echo
+    echo "</details>"
+    echo
+  } | summary_append
+  return "$FAILED"
+}
+
 case "$COMMAND" in
   test-install)     test_install "$2" ;;
   check-services)   check_services "$2" ;;
@@ -407,5 +468,7 @@ case "$COMMAND" in
   install-previous) install_previous ;;
   update-install)   update_install "$2" ;;
   verify-update)    verify_update ;;
+  switch-mode)      switch_mode "$2" ;;
+  verify-switch)    verify_switch "$2" ;;
   *)                echo "Unknown command: $COMMAND"; exit 1 ;;
 esac
