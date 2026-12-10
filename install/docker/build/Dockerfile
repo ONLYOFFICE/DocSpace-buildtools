@@ -187,7 +187,7 @@ ARG SRC_PATH
 
 RUN publish-dotnet "common/services/ASC.Site.Core/ASC.Site.Core.csproj -o ${SRC_PATH}/publish/services/ASC.Site.Core/service/"
 
-# NuGet packages that several .NET services use go once into dotnetstore; the per-service images and dotnet-services share it as one layer
+# NuGet packages that several .NET services use go once into dotnetstore; the per-service images share it as one layer
 FROM --platform=$BUILDPLATFORM python:${PYTHON_VERSION} AS build-dotnet-store
 ARG SRC_PATH
 ARG BUILD_PATH

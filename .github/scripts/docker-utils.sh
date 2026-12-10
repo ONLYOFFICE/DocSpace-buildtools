@@ -405,6 +405,7 @@ event_bus_queues() {
   local VHOST; VHOST=$(env_value RABBIT_VIRTUAL_HOST)
   docker exec onlyoffice-rabbitmq rabbitmqctl list_queues -p "${VHOST:-/}" --quiet --no-table-headers name messages consumers \
     | awk '$1 ~ /^asc_event_bus_/' | sort
+  return "${PIPESTATUS[0]}"  # a failed rabbitmqctl, not the sort after it
 }
 
 # Run after some traffic (a smoke test): a queue bound to the exchange that no service reads fills up, which is what an incomplete cleanup of a switch leaves.
@@ -425,6 +426,7 @@ verify_switch() {
   fi
 
   QUEUES=$(event_bus_queues) || { echo "::error::Could not list the RabbitMQ queues."; return 1; }
+  [ -n "$QUEUES" ] || { echo "::error::RabbitMQ has no event bus queues."; return 1; }
   echo "Event bus queues (name messages consumers):"; echo "$QUEUES"
   ORPHANS=$(awk '$1 !~ /_dlx$/ && $2 > 0 && $3 == 0' <<< "$QUEUES")
   if [ -n "$ORPHANS" ]; then
