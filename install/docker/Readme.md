@@ -276,7 +276,7 @@ Supervisor configs baked into the images, under `build/supervisor/`:
 
 | File | Purpose |
 |------|---------|
-| `stack/dotnet_services.conf` | Supervisor daemon settings + .NET service management |
+| `stack/dotnet_services.conf` | Supervisor daemon settings, the migration runner and the one ASC.Monolith process that hosts every .NET service |
 | `stack/node_services.conf` | Node.js service management |
 | `stack/java_services.conf` | Java service management |
 | `standalone.conf` | Supervisor daemon + all services, for the single-container standalone image |
