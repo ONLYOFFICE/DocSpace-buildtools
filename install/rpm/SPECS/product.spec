@@ -35,7 +35,7 @@ Source6:        https://codeload.github.com/ONLYOFFICE/%{legacy_product}-plugins
 Source7:        https://codeload.github.com/ONLYOFFICE/document-formats/tar.gz/master#/document-formats.tar.gz
 Source8:        https://codeload.github.com/ONLYOFFICE/%{legacy_product}-mcp/tar.gz/main#/mcp.tar.gz
 
-BuildRequires:  nodejs >= %{node_version}.0
+BuildRequires:  (nodejs(engine) >= %{node_version}.0 with /usr/bin/node)
 BuildRequires:  yarn
 BuildRequires:  dotnet-sdk-%{dotnet_version}
 BuildRequires:  unzip

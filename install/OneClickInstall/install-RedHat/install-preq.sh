@@ -99,8 +99,9 @@ if [ -f "/etc/${package_sysname}/documentserver/nginx/ds.conf.apps.bak" ] \
 	|| [ -f "/etc/${package_sysname}/documentserver/nginx/ds.conf.ssl.bak" ]; then
 	PRESERVE_DOCS=true
 	APPS_ERASING_OPTIONS=()
+	# nodejs is not listed: Docs does not use it, and excluding it would block the Node.js version Apps requires
 	mapfile -t DOCS_RUNTIME_PACKAGES < <(rpm -qa --qf '%{NAME}\n' \
-		| grep -E "^${package_sysname}-documentserver(-de|-ee)?$|^(nginx|nodejs|mysql|postgresql|redis|valkey|rabbitmq|erlang|ffmpeg)(-|$)")
+		| grep -E "^${package_sysname}-documentserver(-de|-ee)?$|^(nginx|mysql|postgresql|redis|valkey|rabbitmq|erlang|ffmpeg)(-|$)")
 	if [ "${#DOCS_RUNTIME_PACKAGES[@]}" -eq 0 ]; then
 		echo "Cannot preserve Docs dependencies: no matching installed packages found. Check the saved Docs state before retrying." >&2
 		exit 1
@@ -178,11 +179,9 @@ if [ "$DIST" != "fedora" ] && { [ "${PRESERVE_DOCS}" = false ] || ! rpm -q rabbi
 	fi
 fi
 
-# Add Node.js repo.
+# Add Node.js repo, also when Docs is preserved: an installed older nodejs has to be upgraded to the version Apps requires.
 NODE_VERSION="26"
-if [ "${PRESERVE_DOCS}" = false ] || ! rpm -q nodejs >/dev/null 2>&1; then
-	run_remote_bash "https://rpm.nodesource.com/setup_${NODE_VERSION}.x"
-fi
+run_remote_bash "https://rpm.nodesource.com/setup_${NODE_VERSION}.x"
 
 # Distro modularity exists only on EL8/EL9; on EL10 and Fedora there are no modules.
 PRESERVE_DOCS_MYSQL=false
@@ -303,9 +302,9 @@ PREREQUISITE_PACKAGES=(
 )
 [ "$DIST" = fedora ] || PREREQUISITE_PACKAGES+=(epel-release)
 if [ "${PRESERVE_DOCS}" = true ]; then
-	# Excluded installed dependencies cannot also be explicit install targets.
+	# Excluded installed dependencies cannot also be explicit install targets; nodejs is never excluded and stays, so it is upgraded as on Debian.
 	for I in "${!PREREQUISITE_PACKAGES[@]}"; do
-		if rpm -q "${PREREQUISITE_PACKAGES[I]}" >/dev/null 2>&1 \
+		if { [ "${PREREQUISITE_PACKAGES[I]}" != nodejs ] && rpm -q "${PREREQUISITE_PACKAGES[I]}" >/dev/null 2>&1; } \
 			|| { [ "${PREREQUISITE_PACKAGES[I]}" = mysql-community-server ] && [ "${PRESERVE_DOCS_MYSQL}" = true ]; }; then
 			unset 'PREREQUISITE_PACKAGES[I]'
 		fi
