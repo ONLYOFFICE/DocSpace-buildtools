@@ -496,3 +496,152 @@ get_saved_config_value() {
 		fi
 	done
 }
+
+# Prints the installed packages that own a file; dpkg may list a usr-merged file under the other path, and a replaced program shows as "(deleted)"
+docs_file_owner() {
+	local FILE_PATH="${1% (deleted)}" CANDIDATE OWNERS
+	[ -n "${FILE_PATH}" ] || return 1
+	for CANDIDATE in "${FILE_PATH}" "${FILE_PATH#/usr}" "/usr${FILE_PATH}"; do
+		if [ "${DOCS_PACKAGE_FORMAT}" = deb ]; then
+			OWNERS=$(dpkg-query -S "${CANDIDATE}" 2>/dev/null | grep -v '^diversion ' | sed 's/: .*//' | tr ',' '\n' | sed 's/^ *//') || true
+		else
+			# rpm prints "not owned" to stdout, so only a successful query is used
+			OWNERS=$(rpm -qf --qf '%{NAME}\n' "${CANDIDATE}" 2>/dev/null) || OWNERS=""
+		fi
+		if [ -n "${OWNERS}" ]; then
+			printf '%s\n' "${OWNERS}"
+			return 0
+		fi
+	done
+	return 1
+}
+
+# Prints the installed packages built from the same source as the packages read from stdin, so split packages and modules keep one version
+docs_source_siblings() {
+	awk -F'\t' 'NR == FNR {wanted[$1] = 1; next} {name = $1; sub(/:.*/, "", name); source[$1] = $2; if (wanted[name] || wanted[$1]) keep[$2] = 1}
+		END {for (package in source) if (keep[source[package]]) print package}' - <(printf '%s\n' "${DOCS_PACKAGE_SOURCES}")
+}
+
+# Prints a value (dot path) of the Docs configuration as Docs reads it: local.json over production-linux.json over default.json
+docs_config_value() {
+	local CONFIG_FILE VALUE
+	for CONFIG_FILE in local.json production-linux.json default.json; do
+		[ -f "${DOCS_CONFIG_DIR}/${CONFIG_FILE}" ] || continue
+		VALUE=$("${DOCS_JSON_BIN}" -q -f "${DOCS_CONFIG_DIR}/${CONFIG_FILE}" "$1" 2>/dev/null) || true
+		if [ -n "${VALUE}" ]; then
+			printf '%s\n' "${VALUE}"
+			return 0
+		fi
+	done
+}
+
+# A host is local when it is empty, a Unix socket path, or resolves to a loopback or local address
+docs_host_is_local() {
+	local ADDRESSES
+	case "${1:-localhost}" in
+		/*|localhost|localhost.*|127.*|::1|0.0.0.0|"$(hostname)"|"$(hostname -f 2>/dev/null)") return 0 ;;
+	esac
+	ADDRESSES=$(getent ahosts "$1" 2>/dev/null | awk '{print $1}' | sort -u)
+	[ -n "${ADDRESSES}" ] || ADDRESSES=$1
+	grep -qE '^(127\.|::1$)' <<< "${ADDRESSES}" && return 0
+	ip -o addr show 2>/dev/null | awk '{split($4, address, "/"); print address[1]}' | grep -qxF -f <(printf '%s\n' "${ADDRESSES}")
+}
+
+# Prints the packages that the preserved Docs runs on, worked out again on every run, so packages Apps installed itself (Node.js, MySQL, ffmpeg) are never frozen:
+# the Docs package, its direct dependencies that run a service (nginx) and the local servers its configuration points at, each with its source siblings
+docs_runtime_packages() {
+	local DS_PACKAGE="${DS_INSTALLED_PKG_NAME:-}" DOCS_CONFIG_DIR="/etc/${package_sysname}/documentserver" DOCS_JSON_BIN="/var/www/${package_sysname}/documentserver/npm/json"
+	local DOCS_PACKAGE_FORMAT=rpm DOCS_PACKAGE_SOURCES DEPENDENCIES=() GROUP=() SERVICE_PACKAGES=() ENDPOINTS=() LISTENERS DEPENDENCY PACKAGE_NAME UNIT MAIN_PID
+	local ENDPOINT HOST PORT DEFAULT_PORT PID PIDS OWNERS SQL_TYPE QUEUE_URL
+	[ -n "${DS_PACKAGE}" ] && [ -x "${DOCS_JSON_BIN}" ] || return 1
+	command -v dpkg-query >/dev/null 2>&1 && dpkg-query -W "${DS_PACKAGE}" >/dev/null 2>&1 && DOCS_PACKAGE_FORMAT=deb
+	LISTENERS=$(ss -Hltnp 2>/dev/null) || return 1
+	# Installed packages with their sources, read once
+	if [ "${DOCS_PACKAGE_FORMAT}" = deb ]; then
+		DOCS_PACKAGE_SOURCES=$(dpkg-query -W -f='${db:Status-Status}\t${binary:Package}\t${source:Package}\n' | awk -F'\t' -v OFS='\t' '$1 == "installed" {print $2, $3}')
+	else
+		DOCS_PACKAGE_SOURCES=$(rpm -qa --qf '%{NAME}\t%{SOURCERPM}\n')
+	fi
+
+	# Direct dependencies of Docs as installed; of the alternatives (postgresql-client | mysql-client) only the first installed one counts
+	if [ "${DOCS_PACKAGE_FORMAT}" = deb ]; then
+		mapfile -t DEPENDENCIES < <(dpkg-query -W -f='${Depends},${Pre-Depends}\n' "${DS_PACKAGE}" | tr ',' '\n' | sed -E 's/\([^)]*\)//g; s/:[a-z0-9-]+//g; s/[[:space:]]//g' | grep . \
+			| awk -F'\t' 'NR == FNR {name = $2; sub(/:.*/, "", name); installed[name] = $2; n = split($3, provides, /, */); for (i = 1; i <= n; i++) {sub(/ .*/, "", provides[i]); if (!(provides[i] in provider)) provider[provides[i]] = $2}; next}
+				{n = split($0, alternatives, "|"); for (i = 1; i <= n; i++) {if (alternatives[i] in installed) {print installed[alternatives[i]]; break} if (alternatives[i] in provider) {print provider[alternatives[i]]; break}}}' \
+				<(dpkg-query -W -f='${db:Status-Status}\t${binary:Package}\t${Provides}\n' | grep '^installed') - | sort -u)
+	else
+		mapfile -t DEPENDENCIES < <(rpm -q --requires "${DS_PACKAGE}" | grep -v '^rpmlib(' | awk '{print $1}' | sort -u \
+			| xargs -r rpm -q --whatprovides --qf '%{NAME}\n' 2>/dev/null | grep -v ' ' | sort -u)
+	fi
+	# A dependency counts when a package of its source has an enabled daemon (not a one-shot job) or a service listening on TCP, as nginx has through nginx-common or nginx-core
+	for DEPENDENCY in "${DEPENDENCIES[@]}"; do
+		mapfile -t GROUP < <(printf '%s\n' "${DEPENDENCY}" | docs_source_siblings)
+		for PACKAGE_NAME in "${GROUP[@]}"; do
+			while read -r UNIT; do
+				MAIN_PID=$(systemctl show -p MainPID --value "${UNIT}" 2>/dev/null) || MAIN_PID=0
+				if { [ "$(systemctl is-enabled "${UNIT}" 2>/dev/null)" = enabled ] && [ "$(systemctl show -p Type --value "${UNIT}" 2>/dev/null)" != oneshot ]; } \
+					|| { [ "${MAIN_PID:-0}" != 0 ] && grep -q "pid=${MAIN_PID}," <<< "${LISTENERS}"; }; then
+					SERVICE_PACKAGES+=("${GROUP[@]}")
+					continue 3
+				fi
+			done < <({ if [ "${DOCS_PACKAGE_FORMAT}" = deb ]; then dpkg-query -L "${PACKAGE_NAME}"; else rpm -ql "${PACKAGE_NAME}"; fi; } 2>/dev/null \
+				| sed -n 's|^.*/systemd/system/\([^/@]*\.service\)$|\1|p')
+		done
+	done
+
+	# Servers from the Docs configuration as host|port|default port: the database, the message queue and Redis when editor data is kept there
+	SQL_TYPE=$(docs_config_value services.CoAuthoring.sql.type)
+	case "${SQL_TYPE:-postgres}" in mysql|mariadb) DEFAULT_PORT=3306 ;; mssql) DEFAULT_PORT=1433 ;; oracle) DEFAULT_PORT=1521 ;; dameng) DEFAULT_PORT=5236 ;; *) DEFAULT_PORT=5432 ;; esac
+	ENDPOINTS+=("$(docs_config_value services.CoAuthoring.sql.dbHost)|$(docs_config_value services.CoAuthoring.sql.dbPort)|${DEFAULT_PORT}")
+	if [ "$(docs_config_value queue.type)" = activemq ]; then
+		ENDPOINTS+=("$(docs_config_value activemq.connectOptions.host)|$(docs_config_value activemq.connectOptions.port)|5672")
+	else
+		QUEUE_URL=$(docs_config_value rabbitmq.url)
+		DEFAULT_PORT=5672
+		[ "${QUEUE_URL%%://*}" != amqps ] || DEFAULT_PORT=5671
+		QUEUE_URL=${QUEUE_URL#*://}
+		QUEUE_URL=${QUEUE_URL%%[/?#]*}
+		QUEUE_URL=${QUEUE_URL##*@}
+		PORT=""
+		if [[ "${QUEUE_URL}" == \[* ]]; then
+			HOST=${QUEUE_URL%%]*}
+			HOST=${HOST#[}
+			QUEUE_URL=${QUEUE_URL#*]}
+		else
+			HOST=${QUEUE_URL%%:*}
+		fi
+		[[ "${QUEUE_URL}" != *:* ]] || PORT=${QUEUE_URL##*:}
+		ENDPOINTS+=("${HOST}|${PORT}|${DEFAULT_PORT}")
+	fi
+	if printf '%s\n' "$(docs_config_value services.CoAuthoring.server.editorDataStorage)" "$(docs_config_value services.CoAuthoring.server.editorStatStorage)" | grep -qx editorDataRedis; then
+		ENDPOINTS+=("$(docs_config_value services.CoAuthoring.redis.host)|$(docs_config_value services.CoAuthoring.redis.port)|6379")
+	fi
+
+	# A local server is known by its listener: the package of its program and the package of its systemd unit (beam.smp from erlang, rabbitmq-server);
+	# a server whose packages cannot be told makes the caller fall back to the full list
+	for ENDPOINT in "${ENDPOINTS[@]}"; do
+		IFS='|' read -r HOST PORT DEFAULT_PORT <<< "${ENDPOINT}"
+		[[ "${PORT}" =~ ^[0-9]+$ ]] || PORT=${DEFAULT_PORT}
+		docs_host_is_local "${HOST}" || continue
+		PIDS=$(ss -Hltnp "sport = :${PORT}" 2>/dev/null | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u)
+		if [ -z "${PIDS}" ]; then
+			echo "Docs uses ${HOST:-localhost}:${PORT}, but nothing listens there, so the packages of that server cannot be found." >&2
+			return 1
+		fi
+		for PID in ${PIDS}; do
+			UNIT=$(ps -o unit= -p "${PID}" 2>/dev/null | xargs)
+			OWNERS=$(docs_file_owner "$(readlink "/proc/${PID}/exe")") || OWNERS=""
+			# The unit is the only link from beam.smp to rabbitmq-server, so a service unit without a package is not skipped either
+			if [ -n "${OWNERS}" ] && [[ "${UNIT}" == *.service ]]; then
+				OWNERS+=$'\n'$(docs_file_owner "$(systemctl show -p FragmentPath --value "${UNIT}" 2>/dev/null)") || OWNERS=""
+			fi
+			if [ -z "${OWNERS}" ]; then
+				echo "Docs uses ${HOST:-localhost}:${PORT}, but the packages of its server (process ${PID}, unit ${UNIT:-none}) cannot be found." >&2
+				return 1
+			fi
+			mapfile -t -O "${#SERVICE_PACKAGES[@]}" SERVICE_PACKAGES <<< "${OWNERS}"
+		done
+	done
+
+	{ printf '%s\n' "${DS_PACKAGE}"; printf '%s\n' "${SERVICE_PACKAGES[@]}" | grep . | docs_source_siblings; } | sort -u
+}

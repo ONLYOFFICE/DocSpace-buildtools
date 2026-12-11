@@ -68,18 +68,24 @@ if [ -f "/etc/${package_sysname}/documentserver/nginx/ds.conf.apps.bak" ] \
 	PRESERVE_DOCS=true
 	# Restrict this install only; leave holds on Docs dependencies unchanged.
 	rm -f -- /etc/apt/preferences.d/00onlyoffice-docs-*.pref
-	# nodejs is not listed: Docs does not use it, and pinning it would block the Node.js version Apps requires
-	mapfile -t DOCS_RUNTIME_PACKAGES < <(dpkg-query -W -f='${db:Status-Status}\t${binary:Package}\n' \
-		| awk '$1 == "installed" {print $2}' \
-		| grep -E "^${package_sysname}-documentserver(-de|-ee)?(:|$)|^percona-server-(server|client|common)(:|$)|^(nginx|mysql|postgresql|redis|valkey|rabbitmq|erlang|ffmpeg)(-|:|$)")
-	if [ "${#DOCS_RUNTIME_PACKAGES[@]}" -eq 0 ]; then
-		echo "Cannot preserve Docs dependencies: no matching installed packages found. Check the saved Docs state before retrying." >&2
-		exit 1
+	# Only what Docs runs on now is kept, so packages Apps installed itself (Node.js, MySQL, ffmpeg) are still upgraded
+	if DOCS_RUNTIME_LIST=$(docs_runtime_packages) && [ -n "${DOCS_RUNTIME_LIST}" ]; then
+		mapfile -t DOCS_RUNTIME_PACKAGES <<< "${DOCS_RUNTIME_LIST}"
+	else
+		echo "Warning: the packages Docs runs on could not be determined, so every installed Docs-related server and its dependencies are kept." >&2
+		mapfile -t DOCS_RUNTIME_PACKAGES < <(dpkg-query -W -f='${db:Status-Status}\t${binary:Package}\n' \
+			| awk '$1 == "installed" {print $2}' \
+			| grep -E "^${package_sysname}-documentserver(-de|-ee)?(:|$)|^percona-server-(server|client|common)(:|$)|^(nginx|mysql|postgresql|redis|valkey|rabbitmq|erlang)(-|:|$)")
+		if [ "${#DOCS_RUNTIME_PACKAGES[@]}" -eq 0 ]; then
+			echo "Cannot preserve Docs dependencies: no matching installed packages found. Check the saved Docs state before retrying." >&2
+			exit 1
+		fi
+		DOCS_RUNTIME_DEPENDENCIES=$(apt-cache depends --installed --recurse --no-recommends --no-suggests \
+			--no-conflicts --no-breaks --no-replaces --no-enhances "${DOCS_RUNTIME_PACKAGES[@]}")
+		mapfile -t DOCS_RUNTIME_PACKAGES < <(printf '%s\n' "${DOCS_RUNTIME_PACKAGES[@]}" "${DOCS_RUNTIME_DEPENDENCIES}" \
+			| awk '/^[^[:space:]<]/ {print $1}' | sort -u)
 	fi
-	DOCS_RUNTIME_DEPENDENCIES=$(apt-cache depends --installed --recurse --no-recommends --no-suggests \
-		--no-conflicts --no-breaks --no-replaces --no-enhances "${DOCS_RUNTIME_PACKAGES[@]}")
-	mapfile -t DOCS_RUNTIME_PACKAGES < <(printf '%s\n' "${DOCS_RUNTIME_PACKAGES[@]}" "${DOCS_RUNTIME_DEPENDENCIES}" \
-		| awk '/^[^[:space:]<]/ {print $1}' | sort -u)
+	echo "Docs packages kept at their installed versions: ${DOCS_RUNTIME_PACKAGES[*]}"
 	# apt-cache can include uninstalled alternatives; dpkg-query returns 1 for missing packages.
 	DOCS_INSTALLED_PACKAGES=$(dpkg-query -W -f='${db:Status-Status}\t${binary:Package}\t${Version}\n' "${DOCS_RUNTIME_PACKAGES[@]}") || [ "$?" -eq 1 ]
 	# Remote repository setup scripts run apt too, so use a temporary native pin file.
