@@ -94,13 +94,12 @@ $stack = @(
     @{ Name = "fluent-bit-$fluentBit-win64.zip"; Link = "https://packages.fluentbit.io/windows/fluent-bit-$fluentBit-win64.zip"; Checksum = (Get-Checksum "fluent-bit-$fluentBit-win64.zip") }
 )
 
-# The Prerequisites EXE embeds every https:// link of Apps.aip
+# The Prerequisites EXE embeds the prerequisite installers of Apps.aip (SetupFileUrl); its ARP and support links are web pages, not downloads
 $aip = Join-Path $Paths.Installer 'Apps.aip'
 [xml]$xml = Get-Content -LiteralPath $aip -Encoding UTF8
-$values = @($xml.SelectNodes('//*') | ForEach-Object { $_.Attributes | ForEach-Object { $_.Value } }) + @($xml.SelectNodes('//*[text()]') | ForEach-Object { $_.InnerText })
-$redist = foreach ($url in (@($values) -match 'https://[^\s`"''><]+' | Sort-Object -Unique)) {
+$redist = foreach ($url in (@($xml.SelectNodes('//@SetupFileUrl') | ForEach-Object { $_.Value }) -match '^https://' | Sort-Object -Unique)) {
     $name = [IO.Path]::GetFileName(([uri]$url).AbsolutePath)
-    if (-not $name) { $name = 'download.bin' }
+    if (-not $name) { throw "No file name in the prerequisite link $url of Apps.aip" }
     @{ Name = $name; Link = $url }
 }
 

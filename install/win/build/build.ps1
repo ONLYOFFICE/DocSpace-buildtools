@@ -131,7 +131,7 @@ function Publish-Services {
     Publish-Dotnet @()
     & (Join-Path $Paths.Lib 'dotnet-store.ps1') -Action Build -PublishRoot $dotnetPublish -RunnerDir $runner -StoreDir $store
     if ($LASTEXITCODE -ne 0) { throw "dotnet-store.ps1 Build failed with exit code $LASTEXITCODE" }
-    Publish-Dotnet @('--manifest', (Join-Path $store 'x64\net10.0\artifact.xml'))
+    Publish-Dotnet @('--manifest', (Join-Path $store 'x64\net11.0\artifact.xml'))
 
     # Each published .NET service into its folder of the package; robocopy codes 8 and above are errors
     $services = [ordered]@{
@@ -171,7 +171,7 @@ function Publish-Services {
 
     $expected = @($services.Values | ForEach-Object { "buildtools\install\win\out\Files\$_\*.dll" }) + @(
         'buildtools\install\win\out\Files\services\ASC.Migration.Runner\service\ASC.Migration.Runner.exe',
-        'buildtools\install\win\out\Files\dotnetstore\x64\net10.0\artifact.xml',
+        'buildtools\install\win\out\Files\dotnetstore\x64\net11.0\artifact.xml',
         'buildtools\install\win\out\Files\services\ASC.Socket.IO\service\*', 'buildtools\install\win\out\Files\services\ASC.AI.Chat\service\*',
         'buildtools\install\win\out\Files\services\ASC.SsoAuth\service\*', 'buildtools\install\win\out\Files\products\ASC.Login\login\*',
         'buildtools\install\win\out\Files\products\ASC.Files\editor\*', 'buildtools\install\win\out\Files\products\ASC.Sdk\sdk\*',

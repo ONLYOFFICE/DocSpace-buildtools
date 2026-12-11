@@ -1,7 +1,7 @@
 ARG SRC_PATH="/app/onlyoffice/src"
 ARG BUILD_PATH="/var/www"
-ARG DOTNET_SDK="mcr.microsoft.com/dotnet/sdk:10.0"
-ARG DOTNET_RUN="mcr.microsoft.com/dotnet/aspnet:10.0"
+ARG DOTNET_SDK="mcr.microsoft.com/dotnet/sdk:11.0"
+ARG DOTNET_RUN="mcr.microsoft.com/dotnet/aspnet:11.0"
 
 FROM alpine:3.22 AS base
 ARG SRC_PATH
@@ -21,6 +21,7 @@ RUN find config/ -name "*.json" | grep -v test | xargs tar -cvf config.tar && \
     sed -i "s/\"number\".*,/\"number\": \"${PRODUCT_VERSION}.${BUILD_NUMBER}\",/g" /app/onlyoffice/config/appsettings.json && \
     sed -e 's/#//' -i /etc/nginx/conf.d/onlyoffice.conf
 
+# Unlike the main Dockerfile, this dev runtime needs neither the ffvideo ffmpeg (libxml2.so.2) nor the openresty repository, so it builds on the Ubuntu 26.04 aspnet:11.0 as it is
 FROM $DOTNET_RUN AS dotnetrun
 ARG BUILD_PATH
 ARG SRC_PATH

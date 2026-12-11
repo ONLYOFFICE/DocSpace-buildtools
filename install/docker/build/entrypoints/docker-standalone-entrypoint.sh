@@ -55,7 +55,8 @@ export ENV_EXTENSION="${ENV_EXTENSION:-none}"
 APP_CORE_SERVER_ROOT=${APP_CORE_SERVER_ROOT:-""}
 APP_KNOWN_PROXIES=${APP_KNOWN_PROXIES:-""}
 APP_KNOWN_NETWORKS=${APP_KNOWN_NETWORKS:-""}
-CERTBOT_DIRS=(--config-dir /etc/letsencrypt --work-dir /tmp/letsencrypt --logs-dir /var/log/onlyoffice/letsencrypt)
+# certbot runs as root, so its work and log directories stay root-owned: not /tmp and not the log volume that onlyoffice owns
+CERTBOT_DIRS=(--config-dir /etc/letsencrypt --work-dir /var/lib/letsencrypt --logs-dir /var/log/letsencrypt)
 
 export MYSQL_PWD="$MYSQL_PASSWORD"
 # No service needs the MySQL root password, so the supervised processes must not inherit it
@@ -74,6 +75,9 @@ LETSENCRYPT_FAIL_OPEN=${LETSENCRYPT_FAIL_OPEN:-"false"}
 
 log() { echo "[$(date +'%F %T')] $1"; }
 
+# Everything that does not need root runs as onlyoffice: the migration runner and openresty -t
+run_as_onlyoffice() { setpriv --reuid=onlyoffice --regid=onlyoffice --init-groups "$@"; }
+
 # ============================================
 # CONFIGURE NLOG LEVEL
 # ============================================
@@ -88,7 +92,7 @@ update_nlog_level() {
 
         log "Updating NLog minlevel to ${LOG_LEVEL}"
 
-        sed -i '/ZiggyCreatures/! s/minlevel="[A-Za-z0-9_]*"/minlevel="'"$LOG_LEVEL"'"/g' "$NLOG_PATH"
+        run_as_onlyoffice sed -i '/ZiggyCreatures/! s/minlevel="[A-Za-z0-9_]*"/minlevel="'"$LOG_LEVEL"'"/g' "$NLOG_PATH"
     fi
 }
 
@@ -111,17 +115,17 @@ ensure_secret() {
         return
     fi
 
-    mkdir -p "$secrets_dir"
+    # The data volume belongs to onlyoffice, so the secret files are read and written as onlyoffice: root would follow a symlink planted there
+    run_as_onlyoffice sh -c 'umask 077 && mkdir -p "$1"' sh "$secrets_dir"
 
     # 2. Use saved value if present
     if [ -f "$secret_file" ]; then
-        value="$(cat "$secret_file")"
+        value="$(run_as_onlyoffice cat "$secret_file")"
         log "Using persisted $var_name."
     else
     # 3. Generate a new value
         value="$(openssl rand -base64 64 | tr -dc 'A-Za-z0-9' | head -c "$length")"
-        printf '%s' "$value" > "$secret_file"
-        chmod 600 "$secret_file"
+        printf '%s' "$value" | run_as_onlyoffice sh -c 'umask 077 && cat > "$1"' sh "$secret_file"
         log "Generated and persisted $var_name."
     fi
 
@@ -133,6 +137,8 @@ ensure_secret() {
 # ============================================
 setup_nginx_ssl() {
     mkdir -p /letsencrypt /etc/letsencrypt
+    # certbot writes the ACME webroot as root; a webroot_path volume created by an older image is onlyoffice-owned, so it is handed back to root
+    find /letsencrypt \( ! -user root -o ! -group root \) -exec chown -h root:root {} +
 
     write_http_nginx_conf() {
         cp /app/onlyoffice/template/nginx/onlyoffice-proxy.conf \
@@ -239,7 +245,6 @@ setup_nginx_ssl() {
             [[ "$LETSENCRYPT_STAGING" == "true" ]] && staging_arg=(--staging)
             [[ "$LETSENCRYPT_FORCE_RENEW" == "true" ]] && renew_arg=(--force-renewal)
 
-            # CERTBOT_DIRS: the default work/log dirs under /var are root-only, and this container never runs as root.
             if certbot certonly "${CERTBOT_DIRS[@]}" \
                 --standalone \
                 --preferred-challenges http \
@@ -318,7 +323,7 @@ replace_csp_lua() {
         return 1
     fi
 
-    # Create replacement block
+    # Create replacement block; keep its request filter (method, Accept, csp_skip, /api/2.0) in sync with BEGIN_CSP_LUA in config/nginx/onlyoffice.conf
     local TEMP_LUA
     TEMP_LUA=$(mktemp)
 
@@ -330,7 +335,8 @@ replace_csp_lua() {
 	if ngx.req.get_method() ~= "GET"
 	   or not accept
 	   or not string.find(accept, "html")
-	   or ngx.re.match(ngx.var.request_uri, "ds-vpath|/api/|/static/html-frame/")
+	   or ngx.var.csp_skip == "1"
+	   or ngx.re.match(ngx.var.uri, "^/api/2[.]0", "jo")
 	then
 		return
 	end
@@ -346,29 +352,53 @@ replace_csp_lua() {
 	local origin = headers["Origin"] or ""
 	local referer = headers["Referer"] or ""
 
-	local cache_key = host .. "|" .. origin .. "|" .. referer
+	local is_private_link = ngx.var.uri:match("^/share/encrypted/?$") or ngx.var.uri:match("^/share/private/?$")
 
-	local cached = cache:get(cache_key)
+	local cache_key = host .. "|" .. origin .. "|" .. referer .. (is_private_link and "|private" or "")
+
+	local storable = not string.find(ngx.var.cache_control or "", "no-store", 1, true)
+	local strip_cookie = storable and ngx.var.cookie_asc_personal_csp ~= nil
+	local personal = not storable and ngx.var.cookie_asc_personal_csp ~= nil
+
+	local cached = not personal and cache:get(cache_key)
 	if cached then
 		ngx.header.Content_Security_Policy = cached
 		return
 	end
 
-	local res = ngx.location.capture("/api/2.0/security/csp", {
+	local cookie = strip_cookie and headers["Cookie"]
+	if strip_cookie then ngx.req.clear_header("Cookie") end
+	local captured, res = pcall(ngx.location.capture, "/api/2.0/security/csp", {
 		method = ngx.HTTP_GET
 	})
+	if strip_cookie then ngx.req.set_header("Cookie", cookie) end
+	if not captured then
+		ngx.log(ngx.ERR, "csp api call raised: ", res)
+		res = nil
+	end
 
 	if res and res.status == 200 and res.body then
 		local ok, data = pcall(require("cjson").decode, res.body)
 
 		if ok and data and data.response and data.response.header then
+			local private_header = data.response.privateLinkHeader
 			local header = data.response.header
+			if is_private_link and type(private_header) == "string" then
+				header = private_header
+			end
 
 			ngx.header.Content_Security_Policy = header
-			cache:set(cache_key, header, 3)
 
-			ngx.log(ngx.INFO, "CSP cached for key: ", cache_key)
+			if not personal then
+				cache:set(cache_key, header, 3)
+
+				ngx.log(ngx.INFO, "CSP cached for key: ", cache_key)
+			end
 		end
+	end
+
+	if personal and not ngx.header.Content_Security_Policy then
+		ngx.log(ngx.WARN, "personal csp: api answered ", res and res.status or "nothing", ", no csp is served for host: ", host)
 	end
 ';
 # END_CSP_LUA
@@ -394,6 +424,8 @@ s/# BEGIN_CSP_LUA.*?# END_CSP_LUA/$lua/s;
     fi
 
     mv "$TEMP_CONF" "$NGINX_CONF"
+    # mktemp creates the file 0600 and openresty reads it as onlyoffice
+    chmod 644 "$NGINX_CONF"
 
     rm -f "$TEMP_LUA"
 
@@ -422,7 +454,8 @@ migration_count() {
 update_configs() {
     log "📝 Updating configuration files..."
 
-    JSON="node /usr/local/bin/json -I -f"
+    # The config directory belongs to onlyoffice, so it is edited as onlyoffice: root would follow a symlink planted there
+    JSON="run_as_onlyoffice node /usr/local/bin/json -I -f"
 
     # Main appsettings (connection, core, document server, misc)
     ${JSON} "${PATH_TO_CONF}/appsettings.json" \
@@ -504,7 +537,7 @@ update_configs() {
     # Values below are escaped for a JSON string that is written through sed with "!" as the delimiter
     oauth_redirect_escaped=$(printf '%s' "${OAUTH_REDIRECT_URL}" | sed -e 's/[\\"]/\\&/g' -e 's/[\\&!]/\\&/g')
     runner_connection_escaped=$(printf '%s' "${CONNECTION_STRING};Command Timeout=${COMMAND_TIMEOUT}" | sed -e 's/[\\"]/\\&/g' -e 's/[\\&!]/\\&/g')
-    sed -i -E "s!\"https://service\.teamlab\.info/oauth2\.aspx\"!\"${oauth_redirect_escaped}\"!g" "${PATH_TO_CONF}/autofac.consumers.json"
+    run_as_onlyoffice sed -i -E "s!\"https://service\.teamlab\.info/oauth2\.aspx\"!\"${oauth_redirect_escaped}\"!g" "${PATH_TO_CONF}/autofac.consumers.json"
     # Migration runner connection string
     sed -i -E "s!(\"ConnectionString\").*!\1: \"${runner_connection_escaped}\"!g" "${BACKEND_PATH}/appsettings.runner.json"
 
@@ -534,8 +567,7 @@ run_migrations() {
         "$MYSQL_DATABASE" 2>/dev/null || log "   No migrations applied yet"
 
     log "🚀 Running database migration..."
-    cd "${BACKEND_PATH}"
-    if dotnet ASC.Migration.Runner.dll "${migration_args[@]}"; then
+    if (cd "${BACKEND_PATH}" && run_as_onlyoffice dotnet ASC.Migration.Runner.dll "${migration_args[@]}"); then
         log "✅ Migration completed successfully"
         log "📋 Updated migration state: $(migration_count)"
         log "📋 Most recent migrations:"
@@ -620,11 +652,13 @@ main() {
     echo "🚀 Starting Docker entrypoint..."
     echo "=================================="
     log "=== Starting initialization ==="
-    # Runs before the chown below, so the Studio tree it creates ends up owned by onlyoffice
-    maintain_plugins
     # app_data/log_data are shared with onlyoffice-document-server, which re-chowns its own Data dir's inode to its "ds" user on every one of its own restarts (confirmed live, not recursive - only this one entry). onlyoffice is in Docs' group (Dockerfile), so chmod g+w here survives that indefinitely; skips Docs' own wopi keys, its private signing material.
     find /app/onlyoffice/data \( -name wopi_private.key -o -name wopi_public.key \) -prune -o -exec chown -h onlyoffice:onlyoffice {} +
     chmod g+w /app/onlyoffice/data
+    # Runs after the chown above and as onlyoffice, so root never copies, removes or writes inside the data volume
+    export -f log install_plugin maintain_plugins
+    run_as_onlyoffice bash -euo pipefail -c maintain_plugins
+    export -fn log install_plugin maintain_plugins
     chown onlyoffice:onlyoffice /var/log/onlyoffice
     chmod g+w /var/log/onlyoffice
     update_nlog_level
@@ -638,14 +672,13 @@ main() {
     setup_nginx_ssl
     log "🌐 Initializing nginx..." && /nginx/docker-entrypoint.sh
 
-    # onlyoffice owns the nginx configuration and logs; the openresty binaries, its Lua libraries and the CA bundle stay with root, so nothing root runs here can be replaced from the onlyoffice account; /etc/nginx/certs is skipped because it is a read-only bind mount
-    find /etc/nginx /var/log/nginx /var/log/openresty -path /etc/nginx/certs -prune -o -exec chown -h onlyoffice:onlyoffice {} +
+    # onlyoffice owns only the nginx logs; root writes the nginx configuration, so the onlyoffice account cannot plant a symlink there that root follows on the next start; /etc/nginx/certs is skipped because it is a read-only bind mount
+    find /var/log/nginx /var/log/openresty -exec chown -h onlyoffice:onlyoffice {} +
     # Only entries that are not root-owned are changed: a blanket chown -R would copy the whole tree up into the container layer on every start
-    find /usr/local/openresty /etc/ssl/certs -path /usr/local/openresty/nginx/logs -prune -o \( ! -user root -o ! -group root \) -exec chown -h root:root {} +
+    find /etc/nginx /usr/local/openresty /etc/ssl/certs \( -path /etc/nginx/certs -o -path /usr/local/openresty/nginx/logs \) -prune -o \( ! -user root -o ! -group root \) -exec chown -h root:root {} +
     chown -h onlyoffice:onlyoffice /usr/local/openresty/nginx/logs
-
-    # The config is writable by onlyoffice, so it is never parsed by root: openresty -t runs as onlyoffice
-    run_as_onlyoffice() { setpriv --reuid=onlyoffice --regid=onlyoffice --init-groups "$@"; }
+    # The dashboards password hash is readable by the openresty workers only
+    [ ! -f /etc/nginx/.htpasswd_dashboards ] || { chgrp onlyoffice /etc/nginx/.htpasswd_dashboards && chmod 640 /etc/nginx/.htpasswd_dashboards; }
 
     # The Dockerfile already strips quic/http3 at build time when this openresty build lacks it; this is a second check in case that detection was wrong - better HTTPS without HTTP/3 than openresty crash-looping.
     if ! run_as_onlyoffice /usr/local/openresty/bin/openresty -t >/tmp/nginx-t.log 2>&1 && grep -qi 'quic\|http/3\|http3' /tmp/nginx-t.log; then
@@ -660,7 +693,9 @@ main() {
 
     log "✅ Initialization complete - starting supervisord"
     log "=================================="
-    exec supervisord -n
+    # An explicit config and cwd: supervisord would otherwise look for ./supervisord.conf first
+    cd /
+    exec supervisord -n -c /etc/supervisor/supervisord.conf
 }
 
 main

@@ -483,3 +483,16 @@ restore_docs_data_access() {
         done < "${BACKUP}"
     fi
 }
+
+# Prints a value (dot path) from the config of a Docs installed on this host before; apt-get remove leaves local.json in place, rpm -e renames it to local.json.rpmsave; node is an Apps prerequisite
+get_saved_config_value() {
+	local CONFIG_FILE SAVED_VALUE
+	for CONFIG_FILE in "/etc/${package_sysname}/documentserver/local.json" "/etc/${package_sysname}/documentserver/local.json.rpmsave"; do
+		[ -f "${CONFIG_FILE}" ] || continue
+		SAVED_VALUE=$(CONFIG_FILE="${CONFIG_FILE}" VALUE_PATH="$1" node -e 'let value = JSON.parse(require("fs").readFileSync(process.env.CONFIG_FILE, "utf8")); for (const key of process.env.VALUE_PATH.split(".")) value = value == null ? undefined : value[key]; if (typeof value === "string") process.stdout.write(value)' 2>/dev/null) || true
+		if [ -n "${SAVED_VALUE}" ]; then
+			printf '%s\n' "${SAVED_VALUE}"
+			return 0
+		fi
+	done
+}

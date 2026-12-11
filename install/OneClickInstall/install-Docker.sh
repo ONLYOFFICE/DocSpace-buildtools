@@ -311,7 +311,8 @@ uninstall() {
         [[ "${REMOVE_DATA_SERVICES,,}" =~ ^(y|yes)$ ]] && DOWN_ARGS+=(-v)
         if [ "${RESTORE_DOCS}" != true ]; then
             # A background certbot renewal check (see apps-ssl-setup) may still hold the webroot volume.
-            docker ps -aq --filter "ancestor=certbot/certbot" --filter "volume=${COMPOSE_PROJECT_NAME:-$PACKAGE_SYSNAME}_webroot_path" | xargs -r docker rm -f >/dev/null
+            # Matched by repository, not by ancestor: apps-ssl-setup pins the Certbot tag and digest, and older scripts ran certbot/certbot:latest
+            docker ps -a --filter "volume=${COMPOSE_PROJECT_NAME:-$PACKAGE_SYSNAME}_webroot_path" --format '{{.ID}} {{.Image}}' | awk '$2 ~ /^(docker\.io\/)?certbot\/certbot([:@]|$)/ {print $1}' | xargs -r docker rm -f >/dev/null
         fi
         compose_with_document_server_mounts "${COMPOSE_FILES[@]}" "${DOWN_ARGS[@]}" || {
             echo "Failed to remove ${PRODUCT_NAME}."
@@ -727,12 +728,19 @@ set_external_docs_callback_url () {
 	[[ "${PREVIOUS_APP_URL_PORTAL}" == *:8092 ]] || APP_URL_PORTAL="${PREVIOUS_APP_URL_PORTAL}"
 }
 
+# Prints the public IPv4 address of this server, looked up over HTTPS, or nothing when the answer is not an IPv4 address
+get_public_ipv4 () {
+	local PUBLIC_IP
+	PUBLIC_IP="$(curl -fsS -4 --max-time 10 https://ifconfig.me 2>/dev/null)" || return 0
+	if [[ "${PUBLIC_IP}" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then printf '%s' "${PUBLIC_IP}"; fi
+}
+
 # An external Docs calls back to this server, so an address it can reach is required; an empty one would give http://:PORT.
 set_apps_url_for_external_docs () {
 	[[ -z ${APP_URL_PORTAL} ]] || return 0
 	local PUBLIC_IP
-	PUBLIC_IP="$(curl -s -4 -m 10 ifconfig.me)"
-	[[ "${PUBLIC_IP}" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || { echo "Error: the address of this server for the Document Server callbacks cannot be detected. Pass --appshost." >&2; exit 1; }
+	PUBLIC_IP="$(get_public_ipv4)"
+	[[ -n "${PUBLIC_IP}" ]] || { echo "Error: the address of this server for the Document Server callbacks cannot be detected. Pass --appshost." >&2; exit 1; }
 	APP_URL_PORTAL="http://${PUBLIC_IP}:${EXTERNAL_PORT}"
 }
 
@@ -773,13 +781,16 @@ get_tag_from_registry () {
 	local XTRACE_STATE=""
 	[[ $- == *x* ]] && XTRACE_STATE="on"
 	set +x
+	local CREDENTIALS="" TOKEN="" AUTH_HEADER="" ARCH REGISTRY_TAGS_URL JQ_FILTER HUB_FALLBACK="false" CURL_FLAGS="-fsS"
 
 	if [[ -n ${REGISTRY_URL} ]]; then
 		if [[ -n ${USERNAME} && -n ${PASSWORD} ]]; then
-			CREDENTIALS=$(echo -n "$USERNAME:$PASSWORD" | base64)
+			CREDENTIALS=$(printf '%s:%s' "$USERNAME" "$PASSWORD" | base64 | tr -d '\n')
 		elif [[ -f "$HOME/.docker/config.json" ]]; then
 			CREDENTIALS=$(jq -r --arg registry "${REGISTRY_URL}" '.auths | to_entries[] | select(.key | contains($registry)).value.auth // empty' "$HOME/.docker/config.json")
 		fi
+		# Values written into a curl config must not carry quotes or line breaks
+		[[ ${CREDENTIALS} =~ ^[A-Za-z0-9+/=]*$ ]] || CREDENTIALS=""
 
 		AUTH_HEADER=${CREDENTIALS:+Authorization: Basic $CREDENTIALS}
 
@@ -787,11 +798,18 @@ get_tag_from_registry () {
 		JQ_FILTER='.tags | join("\n")'
 	else
 		if [[ -n ${USERNAME} && -n ${PASSWORD} ]]; then
-			# jq reads the credentials from its environment and curl from a pipe, so no process gets them as arguments
-			TOKEN=$(HUB_USERNAME="$USERNAME" HUB_PASSWORD="$PASSWORD" jq -n '{username: env.HUB_USERNAME, password: env.HUB_PASSWORD}' \
-				| curl -fsS --retry 3 -H "Content-Type: application/json" -X POST -d @- https://hub.docker.com/v2/users/login/ | jq -r '.token // empty')
-			[ -n "${TOKEN}" ] && AUTH_HEADER="Authorization: JWT $TOKEN" || echo "Warning: Docker Hub login failed for ${USERNAME}; continuing without credentials." >&2
-			sleep 1
+			# A refused Hub API falls back to the registry API below, so its error is not shown
+			HUB_FALLBACK="true"
+			CURL_FLAGS="-fs"
+			# The Hub API refuses tokens issued from an organization access token, so with one it is read anonymously (public repositories)
+			if [[ ${PASSWORD} != dckr_oat_* ]]; then
+				# /v2/auth/token takes a password or a personal access token
+				# jq reads the credentials from its environment and curl from a pipe, so no process gets them as arguments
+				TOKEN=$(HUB_USERNAME="$USERNAME" HUB_PASSWORD="$PASSWORD" jq -n '{identifier: env.HUB_USERNAME, secret: env.HUB_PASSWORD}' \
+					| curl -fsS --retry 3 --max-time 30 -H "Content-Type: application/json" -X POST -d @- https://hub.docker.com/v2/auth/token | jq -r '.access_token // empty')
+				[[ ${TOKEN} =~ ^[A-Za-z0-9._~+/=-]+$ ]] && AUTH_HEADER="Authorization: Bearer $TOKEN" || echo "Warning: Docker Hub login failed for ${USERNAME}; continuing without credentials." >&2
+				sleep 1
+			fi
 		fi
 		ARCH="$(uname -m | sed -E 's/^(x86_64|amd64)$/amd64/; s/^(aarch64|arm64)$/arm64/')"
 		REGISTRY_TAGS_URL="https://hub.docker.com/v2/repositories/${1}/tags?page_size=100"
@@ -799,14 +817,27 @@ get_tag_from_registry () {
 	fi
 
 	# Docker Hub pages its tag list through "next"; at most 10 pages (1000 tags) keep busy test repositories fast
-	local TAGS_URL="${REGISTRY_TAGS_URL}" TAGS_PAGE PAGE_COUNT=0
+	# The authorization header reaches curl as a config on stdin, so it stays off the command line
+	local TAGS_URL="${REGISTRY_TAGS_URL}" TAGS_PAGE PAGE_COUNT=0 TAGS_FAILED="false"
 	TAGS_RESP=()
 	while [ -n "${TAGS_URL}" ] && [ "${PAGE_COUNT}" -lt 10 ]; do
-		TAGS_PAGE=$(curl -fsS --retry 3 -H "${AUTH_HEADER}" -X GET "${TAGS_URL}") || break
+		TAGS_PAGE=$(curl "${CURL_FLAGS}" --retry 3 --max-time 30 -K - -X GET "${TAGS_URL}" <<< "${AUTH_HEADER:+header = \"${AUTH_HEADER}\"}") || { TAGS_FAILED="true"; break; }
 		mapfile -t -O "${#TAGS_RESP[@]}" TAGS_RESP < <(jq -r "${JQ_FILTER}" <<< "${TAGS_PAGE}" | grep -v -x "latest")
 		TAGS_URL=$(jq -r '.next // empty' <<< "${TAGS_PAGE}" 2>/dev/null)
+		# The authorization header goes along, so the next page must come from the same host
+		[[ -z ${TAGS_URL} || ${TAGS_URL} == "${REGISTRY_TAGS_URL%%/v2/*}"/* ]] || break
 		PAGE_COUNT=$((PAGE_COUNT + 1))
 	done
+
+	# The registry API takes every credential docker login does and returns the whole tag list at once, without the architectures
+	if [[ "${HUB_FALLBACK}" == "true" && "${TAGS_FAILED}" == "true" && ${#TAGS_RESP[@]} -eq 0 ]]; then
+		# The credentials reach curl as a config on a pipe; base64 output needs no escaping there
+		TOKEN=$(printf 'header = "Authorization: Basic %s"\n' "$(printf '%s:%s' "$USERNAME" "$PASSWORD" | base64 | tr -d '\n')" \
+			| curl -fsS --retry 3 --max-time 30 -K - "https://auth.docker.io/token?service=registry.docker.io&scope=repository:${1}:pull" | jq -r '.token // empty')
+		[[ ${TOKEN} =~ ^[A-Za-z0-9._~+/=-]+$ ]] && mapfile -t TAGS_RESP < <(curl -fsS --retry 3 --max-time 60 -K - "https://registry-1.docker.io/v2/${1}/tags/list" <<< "header = \"Authorization: Bearer ${TOKEN}\"" \
+			| jq -r '.tags[]? | select(test("^(?!99\\.)") and . != "latest")')
+		[ ${#TAGS_RESP[@]} -gt 0 ] || echo "Warning: neither the Docker Hub API nor the Docker registry API listed the tags of ${1} for ${USERNAME}." >&2
+	fi
 
 	if [ -n "${XTRACE_STATE}" ]; then set -x; fi
 }
@@ -1008,6 +1039,21 @@ download_files () {
 	echo "OK"
 }
 
+# An existing Let's Encrypt renewal job keeps the Certbot image it was written with until apps-ssl-setup runs again, so an update points it at the pinned one
+pin_certbot_in_renewal_job () {
+	local CERTBOT_IMAGE RENEW_FILE
+	CERTBOT_IMAGE=$(sed -n 's/^CERTBOT_IMAGE="\([^"]*\)"$/\1/p' "${BASE_DIR}/config/${PRODUCT}-ssl-setup" 2>/dev/null)
+	[ -n "${CERTBOT_IMAGE}" ] || return 0
+	# Linux keeps the job in cron.weekly, macOS next to the certificates; neither exists without Let's Encrypt
+	for RENEW_FILE in "/etc/cron.weekly/${PRODUCT}-renew-letsencrypt" "/etc/cron.weekly/${LEGACY_PRODUCT}-renew-letsencrypt" "${BASE_DIR}/certs/${PRODUCT}-renew-letsencrypt"; do
+		[ -f "${RENEW_FILE}" ] && [ ! -L "${RENEW_FILE}" ] || continue
+		grep -qE '(^|[[:space:]])certbot/certbot(:[^[:space:]]*)?[[:space:]]+renew' "${RENEW_FILE}" || continue
+		sed -i -E "s#(^|[[:space:]])certbot/certbot(:[^[:space:]]*)?([[:space:]]+renew)#\1${CERTBOT_IMAGE}\3#" "${RENEW_FILE}" \
+			&& echo "Pointed ${RENEW_FILE} at ${CERTBOT_IMAGE}" \
+			|| echo "Warning: could not update the Certbot image in ${RENEW_FILE}" >&2
+	done
+}
+
 reconfigure () {
 	local VARIABLE_NAME="$1"
 	local VARIABLE_VALUE="$2"
@@ -1020,8 +1066,9 @@ reconfigure () {
 		[ -f "${ENV_FILE}" ] || { echo "Missing ${ENV_FILE}" >&2; exit 1; }
 
 		ENV_TMP="$(mktemp "${BASE_DIR}/.env.XXXXXX")"
-		awk -v key="${VARIABLE_NAME}" -v value="${VARIABLE_VALUE}" \
-			'{ eq=index($0,"="); name=substr($0,1,eq-1); indent=name; sub(/[^ \t].*$/,"",indent); gsub(/^[ \t]+|[ \t]+$/,"",name); if (!updated && eq && name == key) { print indent key "=" value; updated=1; next } print } END { if (!updated) print key "=" value }' \
+		# The value reaches awk through the environment: it stays off the command line and its backslashes are kept as they are
+		ENV_VALUE="${VARIABLE_VALUE}" awk -v key="${VARIABLE_NAME}" \
+			'BEGIN { value=ENVIRON["ENV_VALUE"] } { eq=index($0,"="); name=substr($0,1,eq-1); indent=name; sub(/[^ \t].*$/,"",indent); gsub(/^[ \t]+|[ \t]+$/,"",name); if (!updated && eq && name == key) { print indent key "=" value; updated=1; next } print } END { if (!updated) print key "=" value }' \
 			"${ENV_FILE}" > "${ENV_TMP}" && mv -f "${ENV_TMP}" "${ENV_FILE}"
 	fi
 }
@@ -1239,6 +1286,40 @@ wait_for_migration () {
 	esac
 }
 
+# Deletes the given event bus queues of the bundled RabbitMQ and names the messages they still held; an external RabbitMQ is left to its administrator.
+# The event bus declares its queues durable and never removes them, so a queue no service reads keeps every event routed to it.
+delete_event_bus_queues () {
+	local RABBIT_CONTAINER="${PACKAGE_SYSNAME}-rabbitmq" VHOST QUEUES QUEUE MESSAGES
+	[ -z "${RABBIT_HOST}" ] && [ -n "$(docker ps -q -f "name=^${RABBIT_CONTAINER}$")" ] || return 0
+	VHOST=$(get_env_parameter "RABBIT_VIRTUAL_HOST")
+	VHOST="${VHOST:-/}"
+	QUEUES=$(docker exec "${RABBIT_CONTAINER}" rabbitmqctl list_queues -p "${VHOST}" --quiet --no-table-headers name messages 2>/dev/null) || {
+		echo "Warning: could not list the RabbitMQ queues; delete $* by hand if they exist." >&2
+		return 0
+	}
+	for QUEUE in "$@"; do
+		MESSAGES=$(awk -v queue="${QUEUE}" '$1 == queue { print $2 }' <<< "${QUEUES}")
+		[ -n "${MESSAGES}" ] || continue
+		if [ "${MESSAGES}" != "0" ]; then
+			echo "Warning: deleting the RabbitMQ queue ${QUEUE} with ${MESSAGES} unprocessed message(s)." >&2
+		fi
+		docker exec "${RABBIT_CONTAINER}" rabbitmqctl delete_queue -p "${VHOST}" "${QUEUE}" >/dev/null 2>&1 || \
+			echo "Warning: could not delete the RabbitMQ queue ${QUEUE}." >&2
+	done
+}
+
+# The stack runs every .NET service in one ASC.Monolith process, which reads all events from asc_event_bus_default_queue; the queues of
+# the per-service workers (microservices, and the stack before 4.1) would stay bound to the exchange with no consumer.
+# Only once ASC.Monolith runs: deleting a queue cancels the consumers of an older image that still reads it.
+remove_per_service_event_bus_queues () {
+	local SERVICE QUEUES=()
+	docker top "${CONTAINER_NAME}" 2>/dev/null | grep -qF "ASC.Monolith.dll" || return 0
+	for SERVICE in ai_service backup files_service notify studio_notify telegram webstudio; do
+		QUEUES+=("asc_event_bus_${SERVICE}_queue" "asc_event_bus_${SERVICE}_queue_dlx")
+	done
+	delete_event_bus_queues "${QUEUES[@]}"
+}
+
 install_product () {
 	if [ "$INSTALL_PRODUCT" == "true" ]; then
 		if [ "${UPDATE}" = "true" ]; then
@@ -1287,6 +1368,7 @@ install_product () {
 			${DOCKER_COMPOSE} -f "${BASE_DIR}/apps-stack.yml" up -d
 			${DOCKER_COMPOSE} -f "${BASE_DIR}/proxy.yml" up -d
 			wait_for_migration "${CONTAINER_NAME}"
+			remove_per_service_event_bus_queues
 		else
 			${DOCKER_COMPOSE} -f "${BASE_DIR}/migration-runner.yml" up -d
 
@@ -1303,7 +1385,8 @@ install_product () {
 			docker ps -q -f name=${PACKAGE_SYSNAME}-elasticsearch | xargs -r docker stop
 			MYSQL_TAG=$(docker images --format "{{.Tag}}" mysql | head -n1)
 			MYSQL_CONTAINER_NAME=$(get_env_parameter "MYSQL_CONTAINER_NAME" | sed "s/\${CONTAINER_PREFIX}/${PACKAGE_SYSNAME}-/g")
-			docker run --rm --network="$(get_env_parameter "NETWORK_NAME")" -e MYSQL_PWD="${MYSQL_PASSWORD}" mysql:${MYSQL_TAG:-latest} mysql -h "${MYSQL_HOST:-${MYSQL_CONTAINER_NAME}}" -P "${MYSQL_PORT:-3306}" -u "${MYSQL_USER}" "${MYSQL_DATABASE}" -e "TRUNCATE webstudio_index;"
+			# The docker client copies MYSQL_PWD from its own environment, so the password stays off the command line
+			MYSQL_PWD="${MYSQL_PASSWORD}" docker run --rm --network="$(get_env_parameter "NETWORK_NAME")" -e MYSQL_PWD mysql:${MYSQL_TAG:-latest} mysql -h "${MYSQL_HOST:-${MYSQL_CONTAINER_NAME}}" -P "${MYSQL_PORT:-3306}" -u "${MYSQL_USER}" "${MYSQL_DATABASE}" -e "TRUNCATE webstudio_index;"
 		fi
 
 		if [ ! -z "${CERTIFICATE_PATH}" ] && [[ ! -z "${APP_DOMAIN_PORTAL}" ]]; then
@@ -1402,6 +1485,12 @@ teardown_previous_deployment_mode () {
 		[ -f "${BASE_DIR}/rabbitmq.yml" ] && ${DOCKER_COMPOSE} -f "${BASE_DIR}/rabbitmq.yml" down
 		[ -f "${BASE_DIR}/fluent.yml" ] && [ -f "${BASE_DIR}/dashboards.yml" ] && \
 			${DOCKER_COMPOSE} -f "${BASE_DIR}/fluent.yml" -f "${BASE_DIR}/dashboards.yml" down
+	fi
+
+	# ASC.Monolith bound every event to asc_event_bus_default_queue; the microservices that read this queue handle only some of them and
+	# would dead-letter the rest into its _dlx queue. They declare it again with their own bindings on start.
+	if [ "${CURRENT_DEPLOYMENT_MODE}" = "stack" ] && [ "${TARGET_DEPLOYMENT_MODE}" = "microservices" ]; then
+		delete_event_bus_queues asc_event_bus_default_queue asc_event_bus_default_queue_dlx
 	fi
 
 	# The target mode writes its own renewal job if needed.
@@ -1597,7 +1686,8 @@ services_check_connection () {
 	fi
 	if [[ ! -z "$DOCUMENT_SERVER_HOST" ]]; then
 		if [ "${DOCUMENT_SERVER_ATTACHED}" = "true" ]; then
-			APP_URL_PORTAL=${APP_URL_PORTAL:-"http://$(curl -s -4 ifconfig.me):${EXTERNAL_PORT}"}
+			# Without a detected address the portal URL stays unset, so the default router address is used instead of http://:PORT
+			[[ -n ${APP_URL_PORTAL} ]] || { PUBLIC_IP="$(get_public_ipv4)"; APP_URL_PORTAL=${PUBLIC_IP:+http://${PUBLIC_IP}:${EXTERNAL_PORT}}; }
 		else
 			set_apps_url_for_external_docs
 		fi
@@ -1696,6 +1786,7 @@ start_installation () {
 	fi
 
 	download_files || exit 1
+	[ "${UPDATE}" != "true" ] || pin_certbot_in_renewal_job
 
 	check_docker_image
 

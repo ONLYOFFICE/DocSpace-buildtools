@@ -71,7 +71,17 @@ Push-Location $WorkDir
 $ErrorActionPreference = 'Continue'
 try {
   & $Bash -lc "tar -xzf '$SourceName' && cd 'openresty-$Version' && bash util/build-win32.sh"
-  if ($LASTEXITCODE -ne 0) { throw "util/build-win32.sh failed with exit code $LASTEXITCODE" }
+  $ExitCode = $LASTEXITCODE
+  if ($ExitCode -ne 0) {
+    # Relies on the step order of build-win32.sh 1.31.9.1: configure writes this Makefile and only make and make install follow it, so without it a serial make cannot help
+    if (-not (Test-Path -LiteralPath (Join-Path $WorkDir "openresty-$Version\Makefile"))) { throw "util/build-win32.sh failed with exit code $ExitCode" }
+    # build-win32.sh runs make -j12, and the parallel OpenSSL sub-makes can fail to rename their Makefile on Windows (Permission denied)
+    Write-Host "util/build-win32.sh failed with exit code $ExitCode; finishing the same tree with make -j1"
+    & $Bash -lc "cd 'openresty-$Version' && make -j1"
+    if ($LASTEXITCODE -ne 0) { throw "util/build-win32.sh failed with exit code $ExitCode, and make -j1 after it with exit code $LASTEXITCODE" }
+    & $Bash -lc "cd 'openresty-$Version' && make install"
+    if ($LASTEXITCODE -ne 0) { throw "util/build-win32.sh failed with exit code $ExitCode, and make install after make -j1 with exit code $LASTEXITCODE" }
+  }
 } finally {
   Pop-Location
   $ErrorActionPreference = 'Stop'

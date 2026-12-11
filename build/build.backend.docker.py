@@ -73,7 +73,9 @@ node_version = "dev"
 node_image_name = "onlyoffice/4testing-apps-nodejs-runtime"
 proxy_version = "dev"
 proxy_image_name = "onlyoffice/4testing-apps-proxy-runtime"
-dotnet_version = "dev"
+# The tag names the .NET major of Dockerfile.runtime (DOTNET_RUN): the image is built only when the tag is missing
+# (or with -f), so a new major needs a new tag, or an image of the old runtime is reused.
+dotnet_version = "dev-11.0"
 dotnet_image_name = "onlyoffice/4testing-apps-dotnet-runtime"
 bin_dir = "bin/Debug"
 
