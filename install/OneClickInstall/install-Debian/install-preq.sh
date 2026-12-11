@@ -68,9 +68,10 @@ if [ -f "/etc/${package_sysname}/documentserver/nginx/ds.conf.apps.bak" ] \
 	PRESERVE_DOCS=true
 	# Restrict this install only; leave holds on Docs dependencies unchanged.
 	rm -f -- /etc/apt/preferences.d/00onlyoffice-docs-*.pref
+	# nodejs is not listed: Docs does not use it, and pinning it would block the Node.js version Apps requires
 	mapfile -t DOCS_RUNTIME_PACKAGES < <(dpkg-query -W -f='${db:Status-Status}\t${binary:Package}\n' \
 		| awk '$1 == "installed" {print $2}' \
-		| grep -E "^${package_sysname}-documentserver(-de|-ee)?(:|$)|^percona-server-(server|client|common)(:|$)|^(nginx|nodejs|mysql|postgresql|redis|valkey|rabbitmq|erlang|ffmpeg)(-|:|$)")
+		| grep -E "^${package_sysname}-documentserver(-de|-ee)?(:|$)|^percona-server-(server|client|common)(:|$)|^(nginx|mysql|postgresql|redis|valkey|rabbitmq|erlang|ffmpeg)(-|:|$)")
 	if [ "${#DOCS_RUNTIME_PACKAGES[@]}" -eq 0 ]; then
 		echo "Cannot preserve Docs dependencies: no matching installed packages found. Check the saved Docs state before retrying." >&2
 		exit 1
@@ -128,21 +129,19 @@ if [ "${INSTALL_FLUENT_BIT}" == "true" ]; then
 	DASHBOARDS_VERSION="3.5.0"
 fi
 
-# Add Node.js repo.
+# Add Node.js repo, also when Docs is preserved: an installed older nodejs has to be upgraded to the version Apps requires.
 NODE_VERSION="24"
-if [ "${PRESERVE_DOCS}" = false ] || ! package_installed nodejs; then
-	NODESOURCE_DEADLINE=$((SECONDS + 300))
-	# Only an active one-line or deb822 entry counts, a commented-out line does not
-	NODESOURCE_REPO_PATTERN="^[[:space:]]*(deb|URIs:)[[:space:]].*deb\.nodesource\.com/node_${NODE_VERSION}\.x"
-	# NodeSource exits with 0 even when its apt step fails, so success is judged by the repository it writes
-	# A stalled apt mirror can hang the NodeSource script forever, so each attempt is time-limited to let the retry run
-	until grep -rEqs "$NODESOURCE_REPO_PATTERN" /etc/apt/sources.list.d/ \
-		|| { RUN_REMOTE_TIMEOUT=180 run_remote_bash "https://deb.nodesource.com/setup_${NODE_VERSION}.x" && grep -rEqs "$NODESOURCE_REPO_PATTERN" /etc/apt/sources.list.d/; }; do
-		[ "$SECONDS" -lt "$NODESOURCE_DEADLINE" ] || { echo "Failed to add the NodeSource Node.js ${NODE_VERSION} repository" >&2; exit 1; }
-		echo "The NodeSource repository was not added, retrying..."
-		sleep 15
-	done
-fi
+NODESOURCE_DEADLINE=$((SECONDS + 300))
+# Only an active one-line or deb822 entry counts, a commented-out line does not
+NODESOURCE_REPO_PATTERN="^[[:space:]]*(deb|URIs:)[[:space:]].*deb\.nodesource\.com/node_${NODE_VERSION}\.x"
+# NodeSource exits with 0 even when its apt step fails, so success is judged by the repository it writes
+# A stalled apt mirror can hang the NodeSource script forever, so each attempt is time-limited to let the retry run
+until grep -rEqs "$NODESOURCE_REPO_PATTERN" /etc/apt/sources.list.d/ \
+	|| { RUN_REMOTE_TIMEOUT=180 run_remote_bash "https://deb.nodesource.com/setup_${NODE_VERSION}.x" && grep -rEqs "$NODESOURCE_REPO_PATTERN" /etc/apt/sources.list.d/; }; do
+	[ "$SECONDS" -lt "$NODESOURCE_DEADLINE" ] || { echo "Failed to add the NodeSource Node.js ${NODE_VERSION} repository" >&2; exit 1; }
+	echo "The NodeSource repository was not added, retrying..."
+	sleep 15
+done
 
 # Add .NET repo.
 if [ "$DIST" = "ubuntu" ]; then
