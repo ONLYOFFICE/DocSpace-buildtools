@@ -161,9 +161,13 @@ fi
 # Add RabbitMQ and Erlang repos.
 if [ "$DIST" != "fedora" ] && { [ "${PRESERVE_DOCS}" = false ] || ! rpm -q rabbitmq-server >/dev/null 2>&1; }; then
 	os=${RABBIT_DIST_NAME} dist="${RABBIT_DIST_VER}" run_remote_bash "https://packagecloud.io/install/repositories/rabbitmq/rabbitmq-server/script.rpm.sh"
+	enable_rabbitmq_feature_flags
 	if [ "$ARCH" = "aarch64" ]; then
-		ERLANG_MAJOR=$(dnf repoquery -q --requires --latest-limit=1 rabbitmq-server | awk '/^erlang >= / {split($3,v,"."); print v[1]; exit}')
-		ERLANG_RPM_URL=$(curl -fsSL "https://api.github.com/repos/rabbitmq/erlang-rpm/releases?per_page=100" | grep -oP "https://github.com/rabbitmq/erlang-rpm/releases/download/v${ERLANG_MAJOR}[^\"]*/erlang-[0-9][^\"]*-1.el${REV}.${ARCH}.rpm" | head -n 1)
+		ERLANG_MAJOR=$(dnf repoquery -q --disablerepo='*' --enablerepo='rabbitmq_rabbitmq-server' --requires --latest-limit=1 rabbitmq-server | awk '/^erlang >= / {split($3,v,"."); print v[1]; exit}')
+		# An empty major would let the URL pattern below match any Erlang release
+		[ -n "${ERLANG_MAJOR}" ] || { echo "ERROR: the Erlang version required by rabbitmq-server could not be determined" >&2; exit 1; }
+		ERLANG_RELEASES=$(curl -fsSL --retry 3 --connect-timeout 30 --speed-limit 1024 --speed-time 60 "https://api.github.com/repos/rabbitmq/erlang-rpm/releases?per_page=100") || { echo "ERROR: the Erlang release list could not be downloaded from the GitHub API" >&2; exit 1; }
+		ERLANG_RPM_URL=$(grep -oP "https://github.com/rabbitmq/erlang-rpm/releases/download/v${ERLANG_MAJOR}\.[^\"]*/erlang-${ERLANG_MAJOR}\.[0-9.]+-1\.el${REV}\.${ARCH}\.rpm" <<< "${ERLANG_RELEASES}" | head -n 1)
 		[ -n "${ERLANG_RPM_URL}" ] || { echo "ERROR: erlang package not found for ${ARCH}" >&2; exit 1; }
 		${package_manager} "${DOCS_RPM_OPTIONS[@]}" -y install "${ERLANG_RPM_URL}"
 	else
