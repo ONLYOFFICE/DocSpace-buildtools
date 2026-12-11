@@ -560,8 +560,10 @@ docs_runtime_packages() {
 	if [ "${DOCS_PACKAGE_FORMAT}" = deb ]; then
 		DOCS_PACKAGE_SOURCES=$(dpkg-query -W -f='${db:Status-Status}\t${binary:Package}\t${source:Package}\n' | awk -F'\t' -v OFS='\t' '$1 == "installed" {print $2, $3}')
 	else
-		DOCS_PACKAGE_SOURCES=$(rpm -qa --qf '%{NAME}\t%{SOURCERPM}\n')
+		DOCS_PACKAGE_SOURCES=$(rpm -qa --qf '%{NAME}\t%{SOURCERPM}\n') || return 1
 	fi
+	# Without the package database every group would come out empty, so the caller has to fall back instead
+	grep -q "^${DS_PACKAGE}"$'\t' <<< "${DOCS_PACKAGE_SOURCES}" || return 1
 
 	# Direct dependencies of Docs as installed; of the alternatives (postgresql-client | mysql-client) only the first installed one counts
 	if [ "${DOCS_PACKAGE_FORMAT}" = deb ]; then
@@ -631,7 +633,7 @@ docs_runtime_packages() {
 		for PID in ${PIDS}; do
 			UNIT=$(ps -o unit= -p "${PID}" 2>/dev/null | xargs)
 			OWNERS=$(docs_file_owner "$(readlink "/proc/${PID}/exe")") || OWNERS=""
-			# The unit is the only link from beam.smp to rabbitmq-server, so a service unit without a package is not skipped either
+			# Both the program and its service unit need a package (beam.smp is erlang, the unit is rabbitmq-server), otherwise the caller falls back
 			if [ -n "${OWNERS}" ] && [[ "${UNIT}" == *.service ]]; then
 				OWNERS+=$'\n'$(docs_file_owner "$(systemctl show -p FragmentPath --value "${UNIT}" 2>/dev/null)") || OWNERS=""
 			fi
@@ -643,5 +645,5 @@ docs_runtime_packages() {
 		done
 	done
 
-	{ printf '%s\n' "${DS_PACKAGE}"; printf '%s\n' "${SERVICE_PACKAGES[@]}" | grep . | docs_source_siblings; } | sort -u
+	printf '%s\n' "${DS_PACKAGE}" "${SERVICE_PACKAGES[@]}" | grep . | docs_source_siblings | sort -u
 }
