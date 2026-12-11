@@ -352,7 +352,7 @@ replace_csp_lua() {
 	local origin = headers["Origin"] or ""
 	local referer = headers["Referer"] or ""
 
-	local is_private_link = ngx.var.uri == "/share/private" or ngx.var.uri == "/share/private/"
+	local is_private_link = ngx.var.uri:match("^/share/encrypted/?$") or ngx.var.uri:match("^/share/private/?$")
 
 	local cache_key = host .. "|" .. origin .. "|" .. referer .. (is_private_link and "|private" or "")
 
