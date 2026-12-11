@@ -796,7 +796,7 @@ function InvokeHiddenProcess {
         $Process.Kill()
         return @{ ExitCode = -1; Output = "$(Split-Path -Leaf $FileName) $($Arguments.Split(' ')[0]) did not finish in time" }
     }
-    return @{ ExitCode = $Process.ExitCode; Output = ($Stdout.Result + $Stderr.Result).Trim() }
+    return @{ ExitCode = $Process.ExitCode; Output = ($Stdout.Result + $Stderr.Result).Trim(); Errors = $Stderr.Result }
 }
 
 function InvokeRabbitMqCtl {
@@ -811,9 +811,9 @@ function InvokeRabbitMqCtl {
     $NodeName = [Environment]::GetEnvironmentVariable('RABBITMQ_NODENAME', 'Machine')
     if ($NodeName) { $Environment['RABBITMQ_NODENAME'] = $NodeName }
     $Result = InvokeHiddenProcess "$env:SystemRoot\System32\cmd.exe" "/c `"`"$Ctl`" $Arguments`"" $Environment $StdinText
-    # rabbitmqctl.bat of RabbitMQ 3.7 exits with 0 even when the command fails, so an error line counts as a failure; only the error formats of the CLI match, not names in a listing.
-    if ($Result.ExitCode -eq 0 -and $Result.Output -match '(?m)^Error( \(|:|\s*$)') {
-        $Result.ExitCode = if ($Result.Output -match 'argument validation|not enough arguments') { 64 } else { 1 }
+    # rabbitmqctl.bat of RabbitMQ 3.7 exits with 0 even when the command fails, so an error line on stderr counts as a failure; listings go to stdout and never match.
+    if ($Result.ExitCode -eq 0 -and $Result.Errors -match '(?m)^Error( \(|:|\s*$)') {
+        $Result.ExitCode = if ($Result.Errors -match 'argument validation|not enough arguments') { 64 } else { 1 }
     }
     return $Result
 }
