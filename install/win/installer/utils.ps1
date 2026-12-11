@@ -470,12 +470,16 @@ function RabbitMqConfigure {
     }
     try {
         Copy-Item -LiteralPath $Cookie -Destination (Join-Path $CtlHome '.erlang.cookie')
-        MoveRabbitMqNode $Ctl $CtlHome (-not $Update)
+        # A failure of the move is reported on its own, as the broker then keeps its node and the user can still be created.
+        try { MoveRabbitMqNode $Ctl $CtlHome (-not $Update) }
+        catch { Write-Output "Unable to move RabbitMQ to ${RabbitMqTargetNode}: $($_.Exception.Message)" }
         if ($Update -or (AI_GetMsiProperty AMQP_USER) -ne 'guest') { return }
         $User = 'onlyoffice'
         $Password = RandomString -Length 32
         $VHost = AI_GetMsiProperty AMQP_VHOST
         if (-not $VHost) { $VHost = '/' }
+        # The virtual host goes through cmd.exe, so only a name it keeps unchanged is used.
+        if ($VHost -notmatch '^[A-Za-z0-9._/@-]+$') { throw "the virtual host '$VHost' holds characters the command line of rabbitmqctl would change" }
         # The prerequisites may have started the broker moments ago, so it gets up to three minutes to come up.
         $Deadline = (Get-Date).AddMinutes(3)
         do {
@@ -488,7 +492,7 @@ function RabbitMqConfigure {
         # The password goes through stdin, so it never appears in a command line.
         $Result = InvokeRabbitMqCtl $Ctl $CtlHome "add_user $User" $Password
         if ($Result.ExitCode -ne 0) { throw "add_user failed: $($Result.Output)" }
-        $Result = InvokeRabbitMqCtl $Ctl $CtlHome "set_permissions -p `"$VHost`" $User `".*`" `".*`" `".*`"" ''
+        $Result = InvokeRabbitMqCtl $Ctl $CtlHome "set_permissions -p `"$VHost`" `"$User`" `".*`" `".*`" `".*`"" ''
         if ($Result.ExitCode -ne 0) { throw "set_permissions failed: $($Result.Output)" }
 
         AI_SetMsiProperty AMQP_USER $User
@@ -605,7 +609,9 @@ function WaitRabbitMqNode {
 
 function TestAmqpPort {
     $Client = New-Object System.Net.Sockets.TcpClient
-    try { return $Client.ConnectAsync('127.0.0.1', 5672).Wait(3000) -and $Client.Connected }
+    $Port = 5672
+    if ((AI_GetMsiProperty AMQP_PORT) -match '^\d+$') { $Port = [int](AI_GetMsiProperty AMQP_PORT) }
+    try { return $Client.ConnectAsync('127.0.0.1', $Port).Wait(3000) -and $Client.Connected }
     catch { return $false }
     finally { $Client.Close() }
 }
@@ -622,7 +628,8 @@ function StopRabbitMqService {
     $Service = Get-Service -Name RabbitMQ
     if ($Service.Status -ne 'Stopped') {
         Stop-Service -Name RabbitMQ -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue
-        $Service.WaitForStatus('Stopped', [TimeSpan]::FromMinutes(2))
+        try { $Service.WaitForStatus('Stopped', [TimeSpan]::FromMinutes(2)) }
+        catch { throw "RabbitMQ did not stop in two minutes, its status is $((Get-Service -Name RabbitMQ).Status)" }
     }
 }
 
@@ -734,16 +741,18 @@ function MoveRabbitMqNode {
         return
     }
 
-    # The database of rabbit@localhost is new or an old one, so the user of Apps and Docs gets its saved password and access in either case.
+    # A fresh move starts from a broker with guest alone, so only a renamed one loses the user of Apps and Docs, guest with a password of its own included.
     $User = AI_GetMsiProperty AMQP_USER
     $Password = AI_GetMsiProperty AMQP_PWD
     $VHost = AI_GetMsiProperty AMQP_VHOST
     if (-not $VHost) { $VHost = '/' }
+    $SetUpUser = $Renamed -and $User -and $Password -and -not ($User -eq 'guest' -and $Password -eq 'guest')
     # The user and virtual host go through cmd.exe, so only names it keeps unchanged are used.
-    if ($Renamed -and $User -and $User -ne 'guest' -and $Password -and ($User -notmatch '^[A-Za-z0-9._@-]+$' -or $VHost -notmatch '^[A-Za-z0-9._/@-]+$')) {
+    if ($SetUpUser -and ($User -notmatch '^[A-Za-z0-9._@-]+$' -or $VHost -notmatch '^[A-Za-z0-9._/@-]+$')) {
         Write-Output "The RabbitMQ user '$User' or virtual host '$VHost' holds characters the command line of rabbitmqctl would change, so set it up on $RabbitMqTargetNode by hand."
     }
-    elseif ($Renamed -and $User -and $User -ne 'guest' -and $Password) {
+    elseif ($SetUpUser) {
+        # The database of rabbit@localhost is new or an old one, so the user gets its saved password and access in either case.
         try {
             if ((GetRabbitMqListedNames $Ctl $CtlHome $RabbitMqTargetNode '-q list_vhosts name' 'name') -notcontains $VHost) {
                 $Result = InvokeRabbitMqCtl $Ctl $CtlHome "-n $RabbitMqTargetNode add_vhost `"$VHost`"" ''
@@ -801,7 +810,7 @@ function InvokeRabbitMqCtl {
     if ($NodeName) { $Environment['RABBITMQ_NODENAME'] = $NodeName }
     $Result = InvokeHiddenProcess "$env:SystemRoot\System32\cmd.exe" "/c `"`"$Ctl`" $Arguments`"" $Environment $StdinText
     # rabbitmqctl.bat of RabbitMQ 3.7 exits with 0 even when the command fails, so an error in its output counts as a failure.
-    if ($Result.ExitCode -eq 0 -and $Result.Output -match '(?m)^Error( \(|:|\s*$)') {
+    if ($Result.ExitCode -eq 0 -and $Result.Output -match '(?m)^Error\b') {
         $Result.ExitCode = if ($Result.Output -match 'argument validation|not enough arguments') { 64 } else { 1 }
     }
     return $Result
