@@ -447,16 +447,17 @@ function PostgreSqlConfigure {
     }
 }
 
-# A fresh install with the local broker gives Apps and Docs their own RabbitMQ user instead of guest.
+# A fresh install with the local broker gives Apps and Docs their own RabbitMQ user instead of guest; any install moves the broker off the computer name first.
 function RabbitMqConfigure {
-    if ((AI_GetMsiProperty OLDPRODUCTS) -or (AI_GetMsiProperty AMQP_USER) -ne 'guest' -or (AI_GetMsiProperty AMQP_HOST) -notin 'localhost', '127.0.0.1') {
+    if ((AI_GetMsiProperty AMQP_HOST) -notin 'localhost', '127.0.0.1') {
         return
     }
+    $Update = [bool](AI_GetMsiProperty OLDPRODUCTS)
     $Ctl = Get-ChildItem "$env:ProgramFiles\RabbitMQ Server\rabbitmq_server-*\sbin\rabbitmqctl.bat" -ErrorAction SilentlyContinue |
         Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
     $Cookie = "$env:SystemRoot\System32\config\systemprofile\.erlang.cookie"
     if (-not $Ctl -or -not (Test-Path -LiteralPath $Cookie)) {
-        Write-Output 'rabbitmqctl or the broker cookie is not found, Apps keeps using the guest user.'
+        Write-Output 'rabbitmqctl or the broker cookie is not found, so the RabbitMQ node and user are left as they are.'
         return
     }
 
@@ -464,11 +465,13 @@ function RabbitMqConfigure {
     # The cookie gives full control of the broker running as LocalSystem, so its folder is closed to other programs of the installing user.
     try { $CtlHome = NewRestrictedTempDir 'rabbitmqctl-' }
     catch {
-        Write-Output "Unable to create a restricted folder for the broker cookie, Apps keeps using the guest user: $($_.Exception.Message)"
+        Write-Output "Unable to create a restricted folder for the broker cookie, so the RabbitMQ node and user are left as they are: $($_.Exception.Message)"
         return
     }
     try {
         Copy-Item -LiteralPath $Cookie -Destination (Join-Path $CtlHome '.erlang.cookie')
+        MoveRabbitMqNode $Ctl $CtlHome (-not $Update)
+        if ($Update -or (AI_GetMsiProperty AMQP_USER) -ne 'guest') { return }
         $User = 'onlyoffice'
         $Password = RandomString -Length 32
         $VHost = AI_GetMsiProperty AMQP_VHOST
@@ -544,6 +547,223 @@ function ShareRabbitMqUserWithDocs {
     }
 }
 
+# The default node name holds the computer name and the broker stops starting once the computer is renamed, so it moves to this one.
+$RabbitMqTargetNode = 'rabbit@localhost'
+
+# Reads the node name and the environment that rabbitmq-service.bat gave the Erlang service.
+function GetRabbitMqServiceRegistration {
+    foreach ($View in 'Registry64', 'Registry32') {
+        $Base = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', $View)
+        try {
+            $Key = $Base.OpenSubKey('SOFTWARE\Ericsson\Erlang\ErlSrv\1.1\RabbitMQ')
+            if (-not $Key) { continue }
+            try {
+                $Environment = @{}
+                foreach ($Entry in @($Key.GetValue('Env'))) {
+                    if ("$Entry" -match '^([^=]+)=(.*)$') { $Environment[$Matches[1]] = $Matches[2].Trim('"') }
+                }
+                return @{
+                    ShortName   = [string]$Key.GetValue('SName')
+                    LongName    = [string]$Key.GetValue('Name')
+                    Environment = $Environment
+                    Machine     = [string]$Key.GetValue('Machine')
+                    WorkDir     = [string]$Key.GetValue('WorkDir')
+                }
+            }
+            finally { $Key.Close() }
+        }
+        finally { $Base.Close() }
+    }
+    return $null
+}
+
+function TestThisComputerName([string]$HostName) {
+    $Names = @('localhost', '127.0.0.1', '::1', $env:COMPUTERNAME, ([Net.Dns]::GetHostName() -split '\.')[0])
+    try { $Names += [Net.Dns]::GetHostEntry('').HostName } catch { }
+    return [bool]($Names | Where-Object { $_ -and ($_ -ieq $HostName) })
+}
+
+# The diagnostics of rabbitmqctl take many lines, the error and its reason are enough for the log.
+function GetShortCtlOutput {
+    param([string]$Output)
+    $Lines = @($Output -split "`r?`n" | Where-Object { $_ -match '^Error|^\s*\*\s+unable' } | ForEach-Object { $_.Trim() })
+    if (-not $Lines) { $Lines = @(($Output -split "`r?`n")[0]) }
+    return ($Lines | Select-Object -First 2) -join ' '
+}
+
+# Listing the virtual hosts works on every RabbitMQ version once the broker application is running.
+function WaitRabbitMqNode {
+    param ([string]$Ctl, [string]$CtlHome, [string]$Node, [int]$Seconds)
+    $Deadline = (Get-Date).AddSeconds($Seconds)
+    do {
+        $Result = InvokeRabbitMqCtl $Ctl $CtlHome "-n $Node -q list_vhosts name" ''
+        if ($Result.ExitCode -eq 0) { break }
+        Start-Sleep -Seconds 5
+    } while ((Get-Date) -lt $Deadline)
+    return $Result
+}
+
+function TestAmqpPort {
+    $Client = New-Object System.Net.Sockets.TcpClient
+    try { return $Client.ConnectAsync('127.0.0.1', 5672).Wait(3000) -and $Client.Connected }
+    catch { return $false }
+    finally { $Client.Close() }
+}
+
+# The first column of a quiet listing without its header line; the formatter option is not known to every RabbitMQ version.
+function GetRabbitMqListedNames {
+    param ([string]$Ctl, [string]$CtlHome, [string]$Node, [string]$Arguments, [string]$Header)
+    $Result = InvokeRabbitMqCtl $Ctl $CtlHome "-n $Node $Arguments" ''
+    if ($Result.ExitCode -ne 0) { throw "$Arguments failed: $($Result.Output)" }
+    return @($Result.Output -split "`r?`n" | Where-Object { $_.Trim() } | ForEach-Object { ($_ -split "`t")[0].Trim() } | Where-Object { $_ -ne $Header })
+}
+
+function StopRabbitMqService {
+    $Service = Get-Service -Name RabbitMQ
+    if ($Service.Status -ne 'Stopped') {
+        Stop-Service -Name RabbitMQ -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue
+        $Service.WaitForStatus('Stopped', [TimeSpan]::FromMinutes(2))
+    }
+}
+
+# Running rabbitmq-service.bat install on the present service only updates its parameters; the data locations stay as the service had them.
+function RegisterRabbitMqService {
+    param ($Registration, [string]$Sbin, [string]$ErlangHome, [string]$Node)
+    $Environment = @{ RABBITMQ_NODENAME = $Node; ERLANG_HOME = $ErlangHome }
+    foreach ($Name in 'APPDATA', 'RABBITMQ_BASE', 'RABBITMQ_CONFIG_FILE', 'RABBITMQ_LOG_BASE', 'RABBITMQ_MNESIA_BASE', 'ERL_MAX_ETS_TABLES', 'ERL_MAX_PORTS') {
+        if ($Registration.Environment[$Name]) { $Environment[$Name] = $Registration.Environment[$Name] }
+    }
+    # RabbitMQ 3.7 keeps no data locations in the service environment and derives them from its base folder, the working folder of the service.
+    if (-not $Environment['RABBITMQ_BASE'] -and $Registration.WorkDir) { $Environment['RABBITMQ_BASE'] = $Registration.WorkDir }
+    $Result = InvokeHiddenProcess "$env:SystemRoot\System32\cmd.exe" "/c `"`"$Sbin\rabbitmq-service.bat`" install`"" $Environment ''
+    $Registered = (GetRabbitMqServiceRegistration).ShortName
+    if ($Result.ExitCode -ne 0 -or $Registered -ne $Node) { throw "rabbitmq-service.bat install gave exit code $($Result.ExitCode) and node '$Registered': $($Result.Output)" }
+}
+
+# A fresh install moves a broker with nothing but the default user and virtual host; any install moves a broker that cannot start since the computer was renamed.
+function MoveRabbitMqNode {
+    param ([string]$Ctl, [string]$CtlHome, [bool]$Fresh)
+    $Registration = GetRabbitMqServiceRegistration
+    if (-not $Registration -or -not (Get-Service -Name RabbitMQ -ErrorAction SilentlyContinue)) { return }
+    $CurrentNode = $Registration.ShortName
+    if (-not $CurrentNode) {
+        Write-Output "RabbitMQ runs with the long node name '$($Registration.LongName)', which is left as is."
+        return
+    }
+    if ($CurrentNode -ieq $RabbitMqTargetNode) {
+        if ([Environment]::GetEnvironmentVariable('RABBITMQ_NODENAME', 'Machine') -ne $RabbitMqTargetNode) {
+            [Environment]::SetEnvironmentVariable('RABBITMQ_NODENAME', $RabbitMqTargetNode, 'Machine')
+        }
+        return
+    }
+    $NodeHost = ($CurrentNode -split '@', 2)[1]
+    $Renamed = -not (TestThisComputerName $NodeHost)
+    if (-not $Renamed -and -not $Fresh) { return }
+
+    $Sbin = Split-Path -Parent $Ctl
+    $ErlangHome = [Environment]::GetEnvironmentVariable('ERLANG_HOME', 'Machine')
+    if (-not $ErlangHome -and $Registration.Machine) { $ErlangHome = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $Registration.Machine)) }
+    if (-not $ErlangHome) {
+        Write-Output "Erlang is not found, RabbitMQ keeps the node $CurrentNode."
+        return
+    }
+
+    if ($Renamed) {
+        # The node keeps its database under the name it was created with, so it is moved only when it cannot start under that name.
+        Start-Service -Name RabbitMQ -ErrorAction SilentlyContinue
+        if ((WaitRabbitMqNode $Ctl $CtlHome $CurrentNode 60).ExitCode -eq 0 -or (TestAmqpPort)) {
+            Write-Output "RabbitMQ answers as $CurrentNode although the computer is named $env:COMPUTERNAME, so it is left as is."
+            return
+        }
+        Write-Output "The computer was renamed and RabbitMQ cannot start as $CurrentNode; it moves to $RabbitMqTargetNode with a new database, the old one stays in the data folder of $CurrentNode."
+    }
+    else {
+        # The prerequisites may have started the broker moments ago, so it gets up to three minutes to come up.
+        $Result = WaitRabbitMqNode $Ctl $CtlHome $CurrentNode 180
+        if ($Result.ExitCode -ne 0) {
+            Write-Output "RabbitMQ does not answer as $CurrentNode and keeps this node: $(GetShortCtlOutput $Result.Output)"
+            return
+        }
+        try {
+            $UserNames = GetRabbitMqListedNames $Ctl $CtlHome $CurrentNode '-q list_users' 'user'
+            $VHostNames = GetRabbitMqListedNames $Ctl $CtlHome $CurrentNode '-q list_vhosts name' 'name'
+            $QueueNames = GetRabbitMqListedNames $Ctl $CtlHome $CurrentNode '-q list_queues -p / name' 'name'
+        }
+        catch {
+            Write-Output "Unable to list the users, virtual hosts and queues of RabbitMQ, it keeps the node ${CurrentNode}: $($_.Exception.Message)"
+            return
+        }
+        # A database with only guest and its default password, only the default virtual host and no queues loses nothing when it is created anew.
+        if (($UserNames | Where-Object { $_ -ne 'guest' }) -or ($VHostNames | Where-Object { $_ -ne '/' }) -or $QueueNames -or
+            (InvokeRabbitMqCtl $Ctl $CtlHome "-n $CurrentNode authenticate_user guest guest" '').ExitCode -ne 0) {
+            Write-Output "RabbitMQ holds users, virtual hosts, queues or a guest password of its own, so it keeps the node $CurrentNode."
+            return
+        }
+        Write-Output "RabbitMQ moves from $CurrentNode to $RabbitMqTargetNode."
+    }
+
+    $PreviousMachineNode = [Environment]::GetEnvironmentVariable('RABBITMQ_NODENAME', 'Machine')
+    $Moved = $false
+    try {
+        # Set before the stop, so a stop that fails also brings the broker back.
+        $Moved = $true
+        StopRabbitMqService
+        RegisterRabbitMqService $Registration $Sbin $ErlangHome $RabbitMqTargetNode
+        [Environment]::SetEnvironmentVariable('RABBITMQ_NODENAME', $RabbitMqTargetNode, 'Machine')
+        Start-Service -Name RabbitMQ
+        $Result = WaitRabbitMqNode $Ctl $CtlHome $RabbitMqTargetNode 180
+        if ($Result.ExitCode -ne 0) { throw "$RabbitMqTargetNode did not start: $(GetShortCtlOutput $Result.Output)" }
+        Write-Output "RabbitMQ runs as $RabbitMqTargetNode."
+    }
+    catch {
+        Write-Output "Unable to move RabbitMQ to ${RabbitMqTargetNode}: $($_.Exception.Message)"
+        if ($Moved) {
+            # The broker goes back to the node it had, so a failed move leaves it as it was.
+            try {
+                StopRabbitMqService
+                RegisterRabbitMqService $Registration $Sbin $ErlangHome $CurrentNode
+                [Environment]::SetEnvironmentVariable('RABBITMQ_NODENAME', $PreviousMachineNode, 'Machine')
+                Start-Service -Name RabbitMQ -ErrorAction SilentlyContinue
+                Write-Output "RabbitMQ is back on $CurrentNode."
+            }
+            catch {
+                Write-Output "Unable to bring RabbitMQ back to ${CurrentNode}: $($_.Exception.Message)"
+                Start-Service -Name RabbitMQ -ErrorAction SilentlyContinue
+            }
+        }
+        return
+    }
+
+    # The database of rabbit@localhost is new or an old one, so the user of Apps and Docs gets its saved password and access in either case.
+    $User = AI_GetMsiProperty AMQP_USER
+    $Password = AI_GetMsiProperty AMQP_PWD
+    $VHost = AI_GetMsiProperty AMQP_VHOST
+    if (-not $VHost) { $VHost = '/' }
+    # The user and virtual host go through cmd.exe, so only names it keeps unchanged are used.
+    if ($Renamed -and $User -and $User -ne 'guest' -and $Password -and ($User -notmatch '^[A-Za-z0-9._@-]+$' -or $VHost -notmatch '^[A-Za-z0-9._/@-]+$')) {
+        Write-Output "The RabbitMQ user '$User' or virtual host '$VHost' holds characters the command line of rabbitmqctl would change, so set it up on $RabbitMqTargetNode by hand."
+    }
+    elseif ($Renamed -and $User -and $User -ne 'guest' -and $Password) {
+        try {
+            if ((GetRabbitMqListedNames $Ctl $CtlHome $RabbitMqTargetNode '-q list_vhosts name' 'name') -notcontains $VHost) {
+                $Result = InvokeRabbitMqCtl $Ctl $CtlHome "-n $RabbitMqTargetNode add_vhost `"$VHost`"" ''
+                if ($Result.ExitCode -ne 0) { throw "add_vhost failed: $($Result.Output)" }
+            }
+            $Command = if ((GetRabbitMqListedNames $Ctl $CtlHome $RabbitMqTargetNode '-q list_users' 'user') -contains $User) { 'change_password' } else { 'add_user' }
+            $Result = InvokeRabbitMqCtl $Ctl $CtlHome "-n $RabbitMqTargetNode $Command `"$User`"" $Password
+            if ($Result.ExitCode -ne 0) { throw "$Command failed: $($Result.Output)" }
+            $Result = InvokeRabbitMqCtl $Ctl $CtlHome "-n $RabbitMqTargetNode set_permissions -p `"$VHost`" `"$User`" `".*`" `".*`" `".*`"" ''
+            if ($Result.ExitCode -ne 0) { throw "set_permissions failed: $($Result.Output)" }
+            Write-Output "The RabbitMQ user '$User' is set up again on $RabbitMqTargetNode."
+        }
+        catch { Write-Output "Unable to set up the RabbitMQ user '$User' again: $($_.Exception.Message)" }
+    }
+    # Docs installed before the MSI is already connected to the old node.
+    foreach ($Service in 'DsDocServiceSvc', 'DsConverterSvc') {
+        if ((Get-Service -Name $Service -ErrorAction SilentlyContinue).Status -eq 'Running') { Restart-Service -Name $Service -Force -ErrorAction SilentlyContinue }
+    }
+}
+
 # Console tools such as rabbitmqctl read stdin when it is not a terminal, so stdin is always given and closed; a run that hangs is stopped after two minutes.
 function InvokeHiddenProcess {
     param ([string]$FileName, [string]$Arguments, [hashtable]$Environment, [string]$StdinText)
@@ -576,7 +796,15 @@ function InvokeRabbitMqCtl {
         $ErlangHome = [Environment]::GetEnvironmentVariable('ERLANG_HOME', 'Machine')
         if ($ErlangHome) { $Environment['ERLANG_HOME'] = $ErlangHome }
     }
-    return InvokeHiddenProcess "$env:SystemRoot\System32\cmd.exe" "/c `"`"$Ctl`" $Arguments`"" $Environment $StdinText
+    # The node name set for the machine by MoveRabbitMqNode, here or by Docs, is not in the environment of a setup started before.
+    $NodeName = [Environment]::GetEnvironmentVariable('RABBITMQ_NODENAME', 'Machine')
+    if ($NodeName) { $Environment['RABBITMQ_NODENAME'] = $NodeName }
+    $Result = InvokeHiddenProcess "$env:SystemRoot\System32\cmd.exe" "/c `"`"$Ctl`" $Arguments`"" $Environment $StdinText
+    # rabbitmqctl.bat of RabbitMQ 3.7 exits with 0 even when the command fails, so an error in its output counts as a failure.
+    if ($Result.ExitCode -eq 0 -and $Result.Output -match '(?m)^Error( \(|:|\s*$)') {
+        $Result.ExitCode = if ($Result.Output -match 'argument validation|not enough arguments') { 64 } else { 1 }
+    }
+    return $Result
 }
 
 # Docs EE/DE installed before its database role existed has no tables, so they are created here and Docs is restarted (CE keeps no data there).
