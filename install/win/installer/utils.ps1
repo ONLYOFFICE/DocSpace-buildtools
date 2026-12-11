@@ -609,8 +609,10 @@ function WaitRabbitMqNode {
 
 function TestAmqpPort {
     $Client = New-Object System.Net.Sockets.TcpClient
+    # A port that is missing or out of range keeps the default one.
     $Port = 5672
-    if ((AI_GetMsiProperty AMQP_PORT) -match '^\d+$') { $Port = [int](AI_GetMsiProperty AMQP_PORT) }
+    $ParsedPort = 0
+    if ([int]::TryParse((AI_GetMsiProperty AMQP_PORT), [ref]$ParsedPort) -and $ParsedPort -ge 1 -and $ParsedPort -le 65535) { $Port = $ParsedPort }
     try { return $Client.ConnectAsync('127.0.0.1', $Port).Wait(3000) -and $Client.Connected }
     catch { return $false }
     finally { $Client.Close() }
@@ -809,8 +811,8 @@ function InvokeRabbitMqCtl {
     $NodeName = [Environment]::GetEnvironmentVariable('RABBITMQ_NODENAME', 'Machine')
     if ($NodeName) { $Environment['RABBITMQ_NODENAME'] = $NodeName }
     $Result = InvokeHiddenProcess "$env:SystemRoot\System32\cmd.exe" "/c `"`"$Ctl`" $Arguments`"" $Environment $StdinText
-    # rabbitmqctl.bat of RabbitMQ 3.7 exits with 0 even when the command fails, so an error in its output counts as a failure.
-    if ($Result.ExitCode -eq 0 -and $Result.Output -match '(?m)^Error\b') {
+    # rabbitmqctl.bat of RabbitMQ 3.7 exits with 0 even when the command fails, so an error line counts as a failure; only the error formats of the CLI match, not names in a listing.
+    if ($Result.ExitCode -eq 0 -and $Result.Output -match '(?m)^Error( \(|:|\s*$)') {
         $Result.ExitCode = if ($Result.Output -match 'argument validation|not enough arguments') { 64 } else { 1 }
     }
     return $Result
