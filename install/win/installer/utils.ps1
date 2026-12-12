@@ -308,12 +308,17 @@ function MySQLConfigure {
                     $Conn = New-Object System.Data.Odbc.OdbcConnection("${RootConnection}PWD=$StoredPass;")
                     $Conn.Open()
                     # A custom database name is lost with the removed edition too, so recover only when the database is found
-                    $Cmd = $Conn.CreateCommand()
-                    $Cmd.CommandText = 'SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = ?'
-                    [void]$Cmd.Parameters.AddWithValue('schema_name', $DbName)
-                    if (-not [int]$Cmd.ExecuteScalar()) {
+                    try {
+                        $Cmd = $Conn.CreateCommand()
+                        $Cmd.CommandText = 'SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = ?'
+                        [void]$Cmd.Parameters.AddWithValue('schema_name', $DbName)
+                        if (-not [int]$Cmd.ExecuteScalar()) {
+                            throw "The database '$DbName' is not found, the connection settings are left to the wizard."
+                        }
+                    }
+                    catch {
                         $Conn.Close()
-                        throw "The database '$DbName' is not found, the connection settings are left to the wizard."
+                        throw
                     }
                     $NewPass = $null
                     Write-Output 'MySQL root is secured by an earlier installation; its stored password is kept.'

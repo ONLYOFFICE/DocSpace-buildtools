@@ -37,7 +37,7 @@ license from `Data\license.lic` in that folder.
 A new installation replaces the default MySQL `root` and PostgreSQL passwords with random ones and creates its own MySQL and
 RabbitMQ users with random passwords; passwords you enter are kept. They are saved in the registry key `HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Ascensio System SIA\ONLYOFFICE Apps`, readable
 by administrators only. Reinstalling Apps, or switching to another edition, keeps the saved MySQL `root` password and gives the
-application MySQL user a new random password.
+application MySQL user a new random password when the database is found; otherwise the wizard asks for the MySQL connection.
 
 ## Unattended installation
 
