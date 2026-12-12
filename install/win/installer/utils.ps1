@@ -734,6 +734,17 @@ function SetIdentityEncryptionSecret {
     AI_SetMsiProperty IDENTITY_SECRET_MISSING '1'
 }
 
+# OpenSearch heap as on Linux (install/common/product-configuration): half of the memory left after 1 GB for the OS, below 2 GB -> 1g, below 4 GB -> 2g, else 4g.
+function GetOpenSearchHeapSize {
+    param (
+        [long]$TotalMemoryMb
+    )
+    $SafeMemoryMb = [math]::Floor(($TotalMemoryMb - 1024) / 2)
+    if ($SafeMemoryMb -lt 2048) { return '1g' }
+    if ($SafeMemoryMb -lt 4096) { return '2g' }
+    return '4g'
+}
+
 # Function to set up OpenSearch.
 function OpenSearchSetup {
     $AppDir = AI_GetMsiProperty APPDIR
@@ -767,8 +778,15 @@ function OpenSearchSetup {
     $JvmOptionsPath = "C:\OpenSearch\config\jvm.options"
     $FileContent = Get-Content -Path $JvmOptionsPath -Raw
 
-    $FileContent = UpdateConfig $FileContent "-Xms.*" "-Xms4g"
-    $FileContent = UpdateConfig $FileContent "-Xmx.*" "-Xmx4g"
+    # Megabytes of 10^6 bytes, as free --mega reports them on Linux
+    try {
+        $HeapSize = GetOpenSearchHeapSize ([math]::Floor((Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).TotalPhysicalMemory / 1000000))
+        $CurrentHeap = [regex]::Match($FileContent, '(?m)^-Xmx(\S+)').Groups[1].Value
+        Write-Output "OpenSearch heap size: $HeapSize (was $CurrentHeap)."
+        $FileContent = UpdateConfig $FileContent "-Xms.*" "-Xms$HeapSize"
+        $FileContent = UpdateConfig $FileContent "-Xmx.*" "-Xmx$HeapSize"
+    }
+    catch { Write-Output "Unable to read the physical memory size, the OpenSearch heap is left as is: $($_.Exception.Message)" }
     $FileContent = UpdateConfig $FileContent "-Dlog4j2.formatMsgNoLookups.*" "-Dlog4j2.formatMsgNoLookups=true"
 
     Set-Content -Path $JvmOptionsPath -Value $FileContent
