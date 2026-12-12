@@ -294,13 +294,38 @@ function MySQLConfigure {
         if ($Service.Status -eq 'Running') {
             # The first installation replaces the default root password with a random one.
             if (-not (AI_GetMsiProperty OLDPRODUCTS) -and $DbPass -eq 'root') {
-                $NewPass = 'Aa1_' + (RandomString -Length 28)  # the prefix satisfies the default MySQL password policy
-                $Conn = New-Object System.Data.Odbc.OdbcConnection("DRIVER={$MySqlDriver};SERVER=127.0.0.1;PORT=$(AI_GetMsiProperty DB_PORT);USER=root;PWD=root;")
+                $RootConnection = "DRIVER={$MySqlDriver};SERVER=127.0.0.1;PORT=$(AI_GetMsiProperty DB_PORT);USER=root;"
+                $StoredPass = (AI_GetMsiProperty MYSQL_ROOT_PWD).Trim()
+                $Conn = New-Object System.Data.Odbc.OdbcConnection("${RootConnection}PWD=root;")
                 try {
                     $Conn.Open()
+                    $NewPass = 'Aa1_' + (RandomString -Length 28)  # the prefix satisfies the default MySQL password policy
+                }
+                catch {
+                    # A reinstall, also an edition change that removes the installed edition first, loses the application user but finds root secured by an earlier installation
+                    if (-not $StoredPass -or $_.Exception.Message -notmatch 'Access denied|1045') { throw }
+                    Write-Output "MySQL root rejects the default password: $($_.Exception.Message)"
+                    $Conn = New-Object System.Data.Odbc.OdbcConnection("${RootConnection}PWD=$StoredPass;")
+                    $Conn.Open()
+                    # A custom database name is lost with the removed edition too, so recover only when the database is found
                     $Cmd = $Conn.CreateCommand()
-                    $Cmd.CommandText = "ALTER USER 'root'@'localhost' IDENTIFIED BY '$NewPass'"
-                    [void]$Cmd.ExecuteNonQuery()
+                    $Cmd.CommandText = 'SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = ?'
+                    [void]$Cmd.Parameters.AddWithValue('schema_name', $DbName)
+                    if (-not [int]$Cmd.ExecuteScalar()) {
+                        $Conn.Close()
+                        throw "The database '$DbName' is not found, the connection settings are left to the wizard."
+                    }
+                    $NewPass = $null
+                    Write-Output 'MySQL root is secured by an earlier installation; its stored password is kept.'
+                }
+                try {
+                    $Cmd = $Conn.CreateCommand()
+                    if ($NewPass) {
+                        $Cmd.CommandText = "ALTER USER 'root'@'localhost' IDENTIFIED BY '$NewPass'"
+                        [void]$Cmd.ExecuteNonQuery()
+                    } else {
+                        $NewPass = $StoredPass
+                    }
                     $AppUser = CreateMySqlApplicationUser $Cmd $DbName
                 } finally {
                     $Conn.Close()
