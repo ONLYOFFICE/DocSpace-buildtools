@@ -9,7 +9,7 @@ ARG DOTNET_RUN="mcr.microsoft.com/dotnet/aspnet:11.0"
 ARG DOTNET_RUN_BASE="ubuntu:noble"
 ARG BUSYBOX_VERSION="1.37"
 ARG PYTHON_VERSION="3.12-slim"
-ARG NODE_PATCH_VERSION="26.14.0"
+ARG NODE_PATCH_VERSION="26.15.0"
 ARG NODE_VERSION="${NODE_PATCH_VERSION}-trixie-slim"
 ARG OPENRESTY_VERSION="1.31.9.1-1"
 ARG PLUGIN_NODE_TYPES_VERSION="18.19.0"
@@ -221,7 +221,7 @@ COPY --from=src ${SRC_PATH}/server/common/ASC.Socket.IO ./common/ASC.Socket.IO
 COPY --from=src ${SRC_PATH}/server/common/ASC.SsoAuth ./common/ASC.SsoAuth
 COPY --from=src ${SRC_PATH}/server/common/ASC.AI.Chat ./common/ASC.AI.Chat
 
-# Node.js 25+ images ship neither yarn nor corepack: yarn 1.22.22 is the one the Node.js 24 images had,
+# Node.js 26+ images ship no yarn (and 25+ no corepack): yarn 1.22.22 is the one the Node.js 24 and 25 images had,
 # it hands each service over to the yarn release its .yarnrc.yml names in yarnPath
 # Only production dependencies: the lockfile is checked first, then dev dependencies are dropped; AI.Chat runs its .ts sources, they stay
 RUN set -e; command -v yarn >/dev/null || { npm install -g yarn@1.22.22 && npm cache clean --force; }; \
@@ -286,7 +286,7 @@ ENV PLUGIN_NODE_TYPES_VERSION=${PLUGIN_NODE_TYPES_VERSION}
 COPY --from=src ${SRC_PATH}/plugins ${SRC_PATH}/plugins
 COPY --from=src ${SRC_PATH}/buildtools/install/common/plugins-build.sh ${SRC_PATH}/buildtools/install/common/plugins-build.sh
 WORKDIR ${SRC_PATH}/buildtools/install/common
-# plugins-build.sh runs yarn 1 (--ignore-engines, --no-cache); Node.js 25+ images no longer ship yarn
+# plugins-build.sh runs yarn 1 (--ignore-engines, --no-cache); Node.js 26+ images no longer ship yarn
 RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
     retry apt-get -y update && \
     retry apt-get install --no-install-recommends -yq unzip jq && \
