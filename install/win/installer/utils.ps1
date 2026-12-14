@@ -1003,6 +1003,61 @@ function SetIdentityEncryptionSecret {
     AI_SetMsiProperty IDENTITY_SECRET_MISSING '1'
 }
 
+# OpenSearch heap as on Linux (install/common/product-configuration): half of the memory left after 1 GB for the OS, below 2 GB -> 1g, below 4 GB -> 2g, else 4g.
+function GetOpenSearchHeapSize {
+    param (
+        [long]$TotalMemoryMb
+    )
+    $SafeMemoryMb = [math]::Floor(($TotalMemoryMb - 1024) / 2)
+    if ($SafeMemoryMb -lt 2048) { return '1g' }
+    if ($SafeMemoryMb -lt 4096) { return '2g' }
+    return '4g'
+}
+
+# Before the wizard checks OpenSearch on an update, reinstall or edition change: a local OpenSearch stopped by an oversized heap of an earlier version gets the heap for this machine and is started.
+function OpenSearchHeapFix {
+    $OpenSearchHost = AI_GetMsiProperty OPENSEARCH_HOST
+    if (@('localhost', '127.0.0.1', '::1', $env:COMPUTERNAME) -notcontains $OpenSearchHost) { return }
+    $Service = Get-Service -Name 'OpenSearch' -ErrorAction SilentlyContinue
+    $JvmOptionsPath = 'C:\OpenSearch\config\jvm.options'
+    if (-not $Service -or $Service.Status -ne 'Stopped' -or -not (Test-Path $JvmOptionsPath)) { return }
+
+    try { $HeapSize = GetOpenSearchHeapSize ([math]::Floor((Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).TotalPhysicalMemory / 1000000)) }
+    catch {
+        Write-Output "Unable to read the physical memory size, OpenSearch is left stopped: $($_.Exception.Message)"
+        return
+    }
+    $FileContent = Get-Content -Path $JvmOptionsPath -Raw
+    $CurrentHeap = [regex]::Match($FileContent, '(?m)^-Xmx(\S+)').Groups[1].Value
+    # A stopped OpenSearch whose heap already fits was stopped for another reason, the wizard asks for the connection then
+    if ($CurrentHeap -eq $HeapSize) { return }
+    $FileContent = UpdateConfig $FileContent "-Xms.*" "-Xms$HeapSize"
+    $FileContent = UpdateConfig $FileContent "-Xmx.*" "-Xmx$HeapSize"
+    Set-Content -Path $JvmOptionsPath -Value $FileContent
+    Write-Output "OpenSearch heap size: $HeapSize (was $CurrentHeap), OpenSearch is started before the connection check."
+
+    try { Start-Service -Name 'OpenSearch' -ErrorAction Stop }
+    catch {
+        Write-Output "Unable to start OpenSearch: $($_.Exception.Message)"
+        return
+    }
+    $Port = 0
+    # A blank or non-numeric port falls back to the default instead of failing the action
+    if (-not [int]::TryParse((AI_GetMsiProperty OPENSEARCH_PORT), [ref]$Port)) { $Port = 9200 }
+    $Deadline = (Get-Date).AddSeconds(120)
+    while ((Get-Date) -lt $Deadline) {
+        $Client = New-Object System.Net.Sockets.TcpClient
+        try {
+            $Client.Connect('127.0.0.1', $Port)
+            Write-Output "OpenSearch answers on port $Port."
+            return
+        }
+        catch { Start-Sleep -Seconds 3 }
+        finally { $Client.Close() }
+    }
+    Write-Output "OpenSearch does not answer on port $Port yet, the wizard asks for the connection."
+}
+
 # Function to set up OpenSearch.
 function OpenSearchSetup {
     $AppDir = AI_GetMsiProperty APPDIR
@@ -1036,8 +1091,16 @@ function OpenSearchSetup {
     $JvmOptionsPath = "C:\OpenSearch\config\jvm.options"
     $FileContent = Get-Content -Path $JvmOptionsPath -Raw
 
-    $FileContent = UpdateConfig $FileContent "-Xms.*" "-Xms4g"
-    $FileContent = UpdateConfig $FileContent "-Xmx.*" "-Xmx4g"
+    # Megabytes of 10^6 bytes, as free --mega reports them on Linux
+    $HeapSize = $null
+    try { $HeapSize = GetOpenSearchHeapSize ([math]::Floor((Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).TotalPhysicalMemory / 1000000)) }
+    catch { Write-Output "Unable to read the physical memory size, the OpenSearch heap is left as is: $($_.Exception.Message)" }
+    if ($HeapSize) {
+        $CurrentHeap = [regex]::Match($FileContent, '(?m)^-Xmx(\S+)').Groups[1].Value
+        Write-Output "OpenSearch heap size: $HeapSize (was $CurrentHeap)."
+        $FileContent = UpdateConfig $FileContent "-Xms.*" "-Xms$HeapSize"
+        $FileContent = UpdateConfig $FileContent "-Xmx.*" "-Xmx$HeapSize"
+    }
     $FileContent = UpdateConfig $FileContent "-Dlog4j2.formatMsgNoLookups.*" "-Dlog4j2.formatMsgNoLookups=true"
 
     Set-Content -Path $JvmOptionsPath -Value $FileContent
