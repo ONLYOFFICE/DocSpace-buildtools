@@ -1448,8 +1448,8 @@
     <ROW Action="LockSecrets" Condition="REMOVE &lt;&gt; &quot;ALL&quot;" Sequence="1302"/>
     <ROW Action="SecretsLockFailed" Condition="REMOVE &lt;&gt; &quot;ALL&quot; AND SECRETS_LOCK_FAILED = &quot;1&quot;" Sequence="1303"/>
     <ROW Action="IdentitySecretMissing" Condition="IDENTITY_SECRET_MISSING = &quot;1&quot;" Sequence="1113"/>
-    <ROW Action="AI_DATA_SETTER_46" Condition="( NOT Installed ) AND ( NOT OLDPRODUCTS )" Sequence="1636"/>
-    <ROW Action="RabbitMqConfigure" Condition="( NOT Installed ) AND ( NOT OLDPRODUCTS )" Sequence="1637"/>
+    <ROW Action="AI_DATA_SETTER_46" Condition="( NOT Installed )" Sequence="1636"/>
+    <ROW Action="RabbitMqConfigure" Condition="( NOT Installed )" Sequence="1637"/>
     <ROW Action="AI_DATA_SETTER_48" Sequence="6611"/>
     <ROW Action="RemoveDocsParamsFile" Sequence="6612"/>
     <ROW Action="AI_DATA_SETTER_49" Condition="REMOVE &lt;&gt; &quot;ALL&quot;" Sequence="6613"/>
