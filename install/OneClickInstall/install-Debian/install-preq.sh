@@ -130,7 +130,7 @@ if [ "${INSTALL_FLUENT_BIT}" == "true" ]; then
 fi
 
 # Add Node.js repo, also when Docs is preserved: an installed older nodejs has to be upgraded to the version Apps requires.
-NODE_VERSION="24"
+NODE_VERSION="26"
 NODESOURCE_DEADLINE=$((SECONDS + 300))
 # Only an active one-line or deb822 entry counts, a commented-out line does not
 NODESOURCE_REPO_PATTERN="^[[:space:]]*(deb|URIs:)[[:space:]].*deb\.nodesource\.com/node_${NODE_VERSION}\.x"

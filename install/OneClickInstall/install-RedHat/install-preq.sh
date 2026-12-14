@@ -180,7 +180,7 @@ if [ "$DIST" != "fedora" ] && { [ "${PRESERVE_DOCS}" = false ] || ! rpm -q rabbi
 fi
 
 # Add Node.js repo, also when Docs is preserved: an installed older nodejs has to be upgraded to the version Apps requires.
-NODE_VERSION="24"
+NODE_VERSION="26"
 run_remote_bash "https://rpm.nodesource.com/setup_${NODE_VERSION}.x"
 
 # Distro modularity exists only on EL8/EL9; on EL10 and Fedora there are no modules.
