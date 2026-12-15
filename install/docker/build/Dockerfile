@@ -834,7 +834,7 @@ RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retr
     retry apt-get update; \
     retry apt-get install -y --no-install-recommends \
         mysql-client ca-certificates wget gnupg \
-        gettext-base supervisor libcap2-bin certbot; \
+        gettext-base supervisor libcap2-bin certbot libatomic1; \
     retry curl -fsSL https://raw.githubusercontent.com/trentm/json/a8baa02b5d6fc5f0c16521372ee89674a4706d82/lib/json.js -o /usr/local/bin/json && echo "811b93d71309041da77761ffdbb7a20d4a56e6a842823d0727262252f14461fb  /usr/local/bin/json" | sha256sum -c - && chmod +x /usr/local/bin/json || exit 1; \
     retry wget -qO /tmp/openresty-pubkey.gpg https://openresty.org/package/pubkey.gpg; \
     gpg --dearmor -o /usr/share/keyrings/openresty.gpg /tmp/openresty-pubkey.gpg; \
