@@ -63,7 +63,6 @@ Requires:       %name-notify = %version-%release
 Requires:       %name-people-server = %version-%release
 Requires:       %name-proxy = %version-%release
 Requires:       %name-plugins = %version-%release
-Requires:       %name-socket = %version-%release
 Requires:       %name-ai-chat = %version-%release
 Requires:       %name-ssoauth = %version-%release
 Requires:       %name-telegram = %version-%release

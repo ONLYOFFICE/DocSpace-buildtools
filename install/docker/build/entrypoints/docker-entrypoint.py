@@ -19,10 +19,8 @@ PATH_TO_CONF = os.environ.get("PATH_TO_CONF") or "/app/" + PRODUCT + "/config"
 LOG_DIR = os.environ.get("LOG_DIR") or "/var/log/" + PRODUCT
 BUILD_PATH = os.environ.get("BUILD_PATH") or "/var/www"
 NODE_CONTAINER_NAME = os.environ.get("NODE_CONTAINER_NAME") or "onlyoffice-node-services"
-SERVICE_SOCKET_PORT = os.environ.get("SERVICE_SOCKET_PORT") or SERVICE_PORT
 SERVICE_SSOAUTH_PORT = os.environ.get("SERVICE_SSOAUTH_PORT") or SERVICE_PORT
 ROUTER_HOST = os.environ.get("ROUTER_HOST") or "onlyoffice-router"
-SOCKET_HOST = os.environ.get("NODE_CONTAINER_NAME") or os.environ.get("SOCKET_HOST") or "onlyoffice-socket"
 MCP_ENDPOINT = os.environ.get("MCP_ENDPOINT") or "http://onlyoffice-mcp:5158/mcp"
 
 MYSQL_CONTAINER_NAME = os.environ.get("MYSQL_CONTAINER_NAME") or "onlyoffice-mysql-server"
@@ -369,7 +367,6 @@ updateJsonData(jsonData,"$.core.base-domain", APP_CORE_BASE_DOMAIN)
 updateJsonData(jsonData,"$.core.machinekey", APP_CORE_MACHINEKEY)
 updateJsonData(jsonData,"$.core.products.subfolder", "server")
 updateJsonData(jsonData,"$.core.notify.postman", "services")
-updateJsonData(jsonData,"$.web.hub.internal", "http://" + SOCKET_HOST + ":" + SERVICE_SOCKET_PORT + "/")
 updateJsonData(jsonData,"$.core.oidc.disableValidateToken", DISABLE_VALIDATE_TOKEN)
 updateJsonData(jsonData,"$.core.oidc.showPII", DEBUG_INFO)
 updateJsonData(jsonData,"$.debug-info.enabled", DEBUG_INFO)
@@ -434,11 +431,6 @@ if ENV_EXTENSION != "dev":
     jsonData["elastic"]["Threads"] = ELK_THREADS
     writeJsonFile(filePath, jsonData)
 
-filePath = "/app/onlyoffice/config/socket.json"
-jsonData = openJsonFile(filePath)
-updateJsonData(jsonData,"$.socket.port", SERVICE_SOCKET_PORT)
-writeJsonFile(filePath, jsonData)
-
 filePath = "/app/onlyoffice/config/ssoauth.json"
 jsonData = openJsonFile(filePath)
 updateJsonData(jsonData,"$.ssoauth.port", SERVICE_SSOAUTH_PORT)
@@ -475,7 +467,6 @@ if os.path.isfile(filePath):
 filePath = os.path.join(BUILD_PATH, "services", "ASC.Web.HealthChecks.UI", "service", "appsettings.json")
 if os.path.isfile(filePath):
     for line in fileinput.input(filePath, inplace=True):
-        line = line.replace("localhost:9899", f"{NODE_CONTAINER_NAME}:{SERVICE_SOCKET_PORT}")
         line = line.replace("localhost:9834", f"{NODE_CONTAINER_NAME}:{SERVICE_SSOAUTH_PORT}")
         sys.stdout.write(line)
 
