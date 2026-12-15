@@ -75,6 +75,11 @@ if [ "$UPDATE" = "true" ] && [ "$DOCUMENT_SERVER_INSTALLED" = "true" ]; then
 		"${package_manager}" -y remove "${ds_pkg_installed_name}" --setopt=clean_requirements_on_remove=false
 		DOCUMENT_SERVER_INSTALLED="false" RECONFIGURE_PRODUCT="true"
 	else
+		{ ${package_manager} -q check-update "${ds_pkg_installed_name}" >/dev/null 2>&1; DS_CHECK_UPDATE=$?; } || true
+		# The large Docs package is downloaded only when an update exists and another owner holds the config directory
+		if [ "${DS_CHECK_UPDATE}" -eq "${UPDATE_AVAILABLE_CODE}" ] && [ -n "$(config_dir_holders_other_than root:root)" ]; then
+			install_over_config_dir_conflict -- "${ds_pkg_installed_name}"
+		fi
 		${package_manager} -y update "${ds_pkg_installed_name}"
 	fi
 fi
@@ -166,6 +171,7 @@ if [ "$DOCUMENT_SERVER_INSTALLED" = "false" ]; then
 
     [ "$INSTALLATION_TYPE" != "community" ] && setup_postgres_db
 
+    [ -z "$(config_dir_holders_other_than root:root)" ] || install_over_config_dir_conflict --nobest -- "${ds_pkg_name}"
     ${package_manager} -y install ${ds_pkg_name} --nobest # --nobest for rhel 8 compatibility
 
 	# nginx enables a default server on port 80.
@@ -207,13 +213,19 @@ fi
 { ${package_manager} check-update ${package}; PRODUCT_CHECK_UPDATE=$?; } || true
 if [ "$PRODUCT_INSTALLED" = "false" ]; then
 	[[ ${PRODUCT_VERSION} =~ ^[0-9]+(\.[0-9]+){3}$ ]] && PRODUCT_VERSION="${PRODUCT_VERSION%.*}-${PRODUCT_VERSION##*.}"
+	! config_dir_held_by_docs || install_over_config_dir_conflict --best --allowerasing ${TESTING_REPO:+"$TESTING_REPO"} -- "${package}-common${PRODUCT_VERSION:+-${PRODUCT_VERSION}}" "${package}-proxy${PRODUCT_VERSION:+-${PRODUCT_VERSION}}" ${TESTING_REPO:+"$TESTING_REPO"}
 	${package_manager} install -y "${package}${PRODUCT_VERSION:+-${PRODUCT_VERSION}}" --best --allowerasing $TESTING_REPO
 	"${product}"-configuration -mysqlh "${MYSQL_SERVER_HOST}" -mysqlport "${MYSQL_SERVER_PORT}" -mysqld "${MYSQL_SERVER_DB_NAME}" -mysqlu "${MYSQL_SERVER_USER}" -mysqlp "${MYSQL_ROOT_PASS}"
 elif ! rpm -q "${package}" >/dev/null 2>&1; then # (DS v4.0.0) take over an installation made before the rename to ONLYOFFICE Apps
 	[[ ${PRODUCT_VERSION} =~ ^[0-9]+(\.[0-9]+){3}$ ]] && PRODUCT_VERSION="${PRODUCT_VERSION%.*}-${PRODUCT_VERSION##*.}"
+	! config_dir_held_by_docs || install_over_config_dir_conflict --best --allowerasing ${TESTING_REPO:+"$TESTING_REPO"} -- "${package}${PRODUCT_VERSION:+-${PRODUCT_VERSION}}" ${TESTING_REPO:+"$TESTING_REPO"}
 	${package_manager} install -y "${package}${PRODUCT_VERSION:+-${PRODUCT_VERSION}}" --best --allowerasing $TESTING_REPO
 	"${product}"-configuration
 elif [[ "${PRODUCT_CHECK_UPDATE}" -eq "${UPDATE_AVAILABLE_CODE}" || "${RECONFIGURE_PRODUCT}" = "true" ]]; then
+	if [ "${PRODUCT_CHECK_UPDATE}" -eq "${UPDATE_AVAILABLE_CODE}" ] && config_dir_held_by_docs; then
+		mapfile -t PRODUCT_PACKAGES < <(installed_product_packages)
+		install_over_config_dir_conflict --best --allowerasing ${TESTING_REPO:+"$TESTING_REPO"} -- "${PRODUCT_PACKAGES[@]}" ${TESTING_REPO:+"$TESTING_REPO"}
+	fi
 	${package_manager} -y update "${package}" --best --allowerasing $TESTING_REPO
 	"${product}"-configuration
 fi

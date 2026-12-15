@@ -147,3 +147,95 @@ if { [[ "${DIST}" == "centos" && "${REV}" -lt 9 ]] || \
     echo "Please consider upgrading your operating system or using a Docker installation."
     exit 1
 fi
+
+CONFIG_DIR="/etc/${package_sysname}"
+
+# Prints the owner (user:group) a package list gives the shared config directory, read from rpm file lists on stdin
+config_dir_owner() {
+	awk -v dir="${CONFIG_DIR}" '$1 == dir { print $2; exit }'
+}
+
+# Prints the installed packages that hold the shared config directory; rpm -qf reports an unowned path on stdout with a failure status
+config_dir_holders() {
+	local holders
+	holders=$(rpm -qf --qf '%{NAME}\n' "${CONFIG_DIR}" 2>/dev/null) || return 0
+	sort -u <<< "${holders}"
+}
+
+# Prints the installed packages that declare the shared config directory with an owner other than $1
+config_dir_holders_other_than() {
+	local holder
+	for holder in $(config_dir_holders); do
+		[ "$(rpm -q --qf '[%{FILENAMES} %{FILEUSERNAME}:%{FILEGROUPNAME}\n]' "${holder}" | config_dir_owner)" = "$1" ] || echo "${holder}"
+	done
+}
+
+config_dir_held_by_docs() {
+	config_dir_holders | grep -q -- "-documentserver"
+}
+
+# Temporary until Apps 4.1 reaches master: Docs 10.0.5 owns the config directory as root:root and Apps 4.0.x as onlyoffice, so rpm needs --replacefiles
+install_over_config_dir_conflict() {
+	local manager_options=() own_files=() dependency_packages=()
+	local download_dir rpm_file package_nevra package_name new_owner holder conflict="false"
+	while [ $# -gt 0 ] && [ "$1" != "--" ]; do
+		manager_options+=("$1")
+		shift
+	done
+	shift
+	download_dir=$(mktemp -d -p /var/tmp)
+	if ! ${package_manager} -y download --resolve --arch="$(uname -m),noarch" --destdir="${download_dir}" "$@"; then
+		echo "ERROR: cannot download $* to check the owner of ${CONFIG_DIR}." >&2
+		rm -rf "${download_dir}"
+		return 1
+	fi
+	for rpm_file in "${download_dir}"/*.rpm; do
+		[ -e "${rpm_file}" ] || continue
+		package_nevra=$(rpm -qp --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}' "${rpm_file}")
+		rpm -q "${package_nevra}" >/dev/null 2>&1 && continue
+		package_name=$(rpm -qp --qf '%{NAME}' "${rpm_file}")
+		# Third-party dependencies go through the package manager, so its repository signature checks apply
+		if [[ "${package_name}" != "${package_sysname}-"* ]]; then
+			dependency_packages+=("${package_nevra}")
+			continue
+		fi
+		own_files+=("${rpm_file}")
+		new_owner=$(rpm -qp --qf '[%{FILENAMES} %{FILEUSERNAME}:%{FILEGROUPNAME}\n]' "${rpm_file}" | config_dir_owner)
+		[ -n "${new_owner}" ] || continue
+		for holder in $(config_dir_holders_other_than "${new_owner}"); do
+			[ "${holder}" = "${package_name}" ] || conflict="true"
+		done
+	done
+	if [ "${conflict}" = "true" ]; then
+		echo "Note: ${CONFIG_DIR} is declared with different owners by the installed and the new packages; installing them with --replacefiles."
+		if [ ${#dependency_packages[@]} -gt 0 ] && ! ${package_manager} -y install "${manager_options[@]}" "${dependency_packages[@]}"; then
+			echo "ERROR: cannot install the dependencies of $*." >&2
+			rm -rf "${download_dir}"
+			return 1
+		fi
+		for rpm_file in "${own_files[@]}"; do
+			if ! LC_ALL=C rpm -K "${rpm_file}" | grep -q "signatures OK"; then
+				echo "ERROR: ${rpm_file##*/} has no valid signature." >&2
+				rm -rf "${download_dir}"
+				return 1
+			fi
+		done
+		if ! rpm -Uvh --replacefiles "${own_files[@]}"; then
+			echo "ERROR: cannot install $* over ${CONFIG_DIR}." >&2
+			rm -rf "${download_dir}"
+			return 1
+		fi
+		# Apps 4.0.x installed last leaves the directory to onlyoffice; restore the Docs 10.0.5 and Apps 4.1 owner (Bug 83184)
+		if ! chown root:root "${CONFIG_DIR}" || ! chmod 755 "${CONFIG_DIR}"; then
+			echo "ERROR: cannot restore the owner of ${CONFIG_DIR}." >&2
+			rm -rf "${download_dir}"
+			return 1
+		fi
+	fi
+	rm -rf "${download_dir}"
+}
+
+# Prints the installed packages of the product, all of which are updated in one rpm transaction because they require the same common version
+installed_product_packages() {
+	rpm -qa --qf '%{NAME}\n' | grep -E "^${package}(-|$)" | sort -u
+}

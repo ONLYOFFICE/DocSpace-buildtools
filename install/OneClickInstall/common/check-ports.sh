@@ -59,6 +59,15 @@ package_installed() {
 	fi
 }
 
+# SELinux lets nginx bind only http_port_t ports, and RHEL ships 8083 as us_cli_port_t
+allow_docs_selinux_port() {
+	command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled || return 0
+	if ! command -v semanage >/dev/null 2>&1 || { ! semanage port -a -t http_port_t -p tcp "$1" >/dev/null 2>&1 && \
+		! semanage port -m -t http_port_t -p tcp "$1" >/dev/null 2>&1; }; then
+		echo "Warning: cannot allow port $1 for nginx in SELinux; allow it with semanage port -a -t http_port_t -p tcp $1." >&2
+	fi
+}
+
 for PACKAGE_NAME in "${package}" "${legacy_product}"; do
 	package_installed "${PACKAGE_NAME}" || continue
 	echo "${PACKAGE_NAME} $RES_APP_INSTALLED"
@@ -212,6 +221,7 @@ if [ "$UPDATE" != "true" ]; then
 					INHERIT_SSL_DOMAIN=""; INHERIT_SSL_CERT=""; INHERIT_SSL_KEY=""
 				else
 					{ command -v debconf-set-selections >/dev/null 2>&1 && echo "${DS_INSTALLED_PKG_NAME}" "${DS_COMMON_NAME:-onlyoffice}"/listenaddress string "127.0.0.1:${DS_NEW_PORT}" | debconf-set-selections; } || true
+					allow_docs_selinux_port "${DS_NEW_PORT}"
 					systemctl restart nginx 2>/dev/null || echo "Warning: failed to restart nginx after switching ${DS_INSTALLED_PKG_NAME} to HTTP; check its status manually." >&2
 					timeout 5 bash -c "while ss -H -lnt | awk '{print \$4}' | grep -qE ':(80|443)\$'; do sleep 0.2; done" || true
 				fi
@@ -238,6 +248,7 @@ if [ "$UPDATE" != "true" ]; then
 			sed -i -E "s/(^[[:space:]]*listen[[:space:]]+(\S*:)?)${DS_CURRENT_PORT}([[:space:];])/\1${DS_NEW_PORT}\3/" "$DS_CONF_FILE"
 			DS_NEW_LISTENADDRESS="$(grep -oP '^\s*listen\s+\K[0-9]{1,3}(\.[0-9]{1,3}){3}(?=:'"${DS_NEW_PORT}"'\b)' "$DS_CONF_FILE" | head -1)"
 			{ command -v debconf-set-selections >/dev/null 2>&1 && echo "${DS_INSTALLED_PKG_NAME}" "${DS_COMMON_NAME:-onlyoffice}"/listenaddress string "${DS_NEW_LISTENADDRESS:-0.0.0.0}:${DS_NEW_PORT}" | debconf-set-selections; } || true
+			allow_docs_selinux_port "${DS_NEW_PORT}"
 			systemctl restart nginx 2>/dev/null || echo "Warning: failed to restart nginx after moving ${DS_INSTALLED_PKG_NAME} to port ${DS_NEW_PORT}; check its status manually." >&2
 			timeout 5 bash -c "while ss -H -lnt | awk '{print \$4}' | grep -qE ':${DS_CURRENT_PORT}\$'; do sleep 0.2; done" || true
 		fi
