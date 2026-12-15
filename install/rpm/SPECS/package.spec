@@ -176,7 +176,7 @@ Provides:       %{legacy_product}-identity-authorization = %{version}-%{release}
 Obsoletes:      %{legacy_product}-identity-authorization < %{version}-%{release}
 Summary:        Identity-Authorization
 Requires:       %name-common  = %version-%release
-Requires:       java-%{java_version}-openjdk-headless
+Requires:       aspnetcore-runtime-%{dotnet_version}
 AutoReqProv:    no
 BuildArch:      noarch
 %description    identity-authorization
@@ -188,7 +188,7 @@ Provides:       %{legacy_product}-identity-api = %{version}-%{release}
 Obsoletes:      %{legacy_product}-identity-api < %{version}-%{release}
 Summary:        Identity-Api
 Requires:       %name-common  = %version-%release
-Requires:       java-%{java_version}-openjdk-headless
+Requires:       aspnetcore-runtime-%{dotnet_version}
 AutoReqProv:    no
 BuildArch:      noarch
 %description    identity-api

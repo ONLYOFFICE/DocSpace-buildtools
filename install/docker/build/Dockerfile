@@ -549,17 +549,15 @@ COPY --from=build-dotnet --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TAR
 
 ENTRYPOINT ["/bin/bash", "/usr/bin/docker-migration-entrypoint.sh"]
 
-## ASC.Identity.Authorization ##
-FROM javarun AS identity-authorization
-WORKDIR ${BUILD_PATH}/services/ASC.Identity.Authorization/
-COPY --from=build-java --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish/services/ASC.Identity.Authorization/app.jar .
-CMD ["ASC.Identity.Authorization"]
+## ASC.Identity ##
+# One .NET service under the two image names of the Java services; only the log name differs
+FROM dotnetrun AS identity-api
+WORKDIR ${BUILD_PATH}/services/ASC.Identity/
+COPY --from=build-dotnet --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Identity/service/ .
+CMD ["ASC.Identity.dll", "ASC.Identity.Registration"]
 
-## ASC.Identity.Registration ##
-FROM javarun AS identity-api
-WORKDIR ${BUILD_PATH}/services/ASC.Identity.Registration/
-COPY --from=build-java --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish/services/ASC.Identity.Registration/app.jar .
-CMD ["ASC.Identity.Registration"]
+FROM identity-api AS identity-authorization
+CMD ["ASC.Identity.dll", "ASC.Identity.Authorization"]
 
 ## image for k8s bin-share ##
 FROM busybox:${BUSYBOX_VERSION} AS bin_share
@@ -648,7 +646,7 @@ COPY --from=build-node-services --chown=onlyoffice:onlyoffice ${SRC_PATH}/server
 CMD ["supervisord", "-n"]
 
 ## Java Services ##
-FROM javarun AS java-services
+FROM dotnetrun AS java-services
 USER root
 RUN apt-get update && \
     apt-get install -y --no-install-recommends supervisor && \
@@ -656,9 +654,8 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 USER onlyoffice
 
-COPY --from=src --chown=onlyoffice:onlyoffice ${SRC_PATH}/buildtools/install/docker/build/supervisor/stack/java_services.conf /etc/supervisor/conf.d/supervisord.conf
-COPY --from=build-java --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish/services/ASC.Identity.Authorization/app.jar ${BUILD_PATH}/services/ASC.Identity.Authorization/app.jar
-COPY --from=build-java --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish/services/ASC.Identity.Registration/app.jar ${BUILD_PATH}/services/ASC.Identity.Registration/app.jar
+COPY --from=src --chown=onlyoffice:onlyoffice ${SRC_PATH}/buildtools/install/docker/build/supervisor/stack/identity_services.conf /etc/supervisor/conf.d/supervisord.conf
+COPY --from=build-dotnet --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Identity/service/ ${BUILD_PATH}/services/ASC.Identity/service/
 
 CMD ["supervisord", "-n"]
 
@@ -733,12 +730,8 @@ COPY --from=build-dotnet --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TAR
 COPY --from=build-dotnet --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Migration.Runner/service ${SRC_PATH}/publish/services/backend/
 COPY --from=build-dotnet --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Files/service/DocStore/ ${SRC_PATH}/publish/services/backend/DocStore/
 
-# java Identity (OAuth)
-ENV JAVA_HOME=/opt/java
-ENV PATH=/opt/java/bin:${PATH}
-
-COPY --from=javarun /opt/java/openjdk /opt/java
-COPY --from=build-java --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish/services/ASC.Identity.minified/app.jar ${SRC_PATH}/publish/services/ASC.Identity.minified/app.jar
+# Identity (OAuth)
+COPY --from=build-dotnet --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Identity/service/ ${SRC_PATH}/publish/services/ASC.Identity/
 
 # mcp
 COPY --from=mcp --chown=onlyoffice:onlyoffice  /srv/onlyoffice-docspace-mcp/bin ${SRC_PATH}/publish/services/onlyoffice-apps-mcp/bin

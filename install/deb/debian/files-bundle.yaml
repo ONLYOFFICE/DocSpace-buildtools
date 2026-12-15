@@ -61,11 +61,11 @@ files:
 
   - name: "{{package_name}}-identity-api.install"
     content: |
-      debian/build/publish/services/ASC.Identity.Registration/app.jar var/www/{{package_sysname}}/{{product}}/services/ASC.Identity.Registration
+      debian/build/publish/services/ASC.Identity/service/* var/www/{{package_sysname}}/{{product}}/services/ASC.Identity.Registration
 
   - name: "{{package_name}}-identity-authorization.install"
     content: |
-      debian/build/publish/services/ASC.Identity.Authorization/app.jar var/www/{{package_sysname}}/{{product}}/services/ASC.Identity.Authorization
+      debian/build/publish/services/ASC.Identity/service/* var/www/{{package_sysname}}/{{product}}/services/ASC.Identity.Authorization
 
   - name: "{{package_name}}-login.install"
     content: |

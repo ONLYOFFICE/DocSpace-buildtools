@@ -278,5 +278,5 @@ Supervisor configs baked into the images, under `build/supervisor/`:
 |------|---------|
 | `stack/dotnet_services.conf` | Supervisor daemon settings + .NET service management |
 | `stack/node_services.conf` | Node.js service management |
-| `stack/java_services.conf` | Java service management |
+| `stack/identity_services.conf` | Identity service management |
 | `standalone.conf` | Supervisor daemon + all services, for the single-container standalone image |

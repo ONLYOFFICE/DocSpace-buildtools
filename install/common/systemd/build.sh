@@ -160,15 +160,13 @@ reassign_values (){
 	;;
 	identity-api )
 		SERVICE_PORT="9090"
-		SPRING_APPLICATION_NAME="ASC.Identity.Registration"
-		WORK_DIR="${PRODUCT_DIR}/services/${SPRING_APPLICATION_NAME}/"
-		EXEC_FILE="app.jar"
+		WORK_DIR="${PRODUCT_DIR}/services/ASC.Identity.Registration/"
+		EXEC_FILE="ASC.Identity.dll"
 	;;
 	identity-authorization )
 		SERVICE_PORT="8080"
-		SPRING_APPLICATION_NAME="ASC.Identity.Authorization"
-		WORK_DIR="${PRODUCT_DIR}/services/${SPRING_APPLICATION_NAME}/"
-		EXEC_FILE="app.jar"
+		WORK_DIR="${PRODUCT_DIR}/services/ASC.Identity.Authorization/"
+		EXEC_FILE="ASC.Identity.dll"
 	;;
 	clear-events )
 		SERVICE_PORT="5027"
