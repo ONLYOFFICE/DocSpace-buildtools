@@ -224,9 +224,11 @@ COPY --from=src ${SRC_PATH}/server/common/ASC.AI.Chat ./common/ASC.AI.Chat
 # Node.js 26+ images ship no yarn (and 25+ no corepack): yarn 1.22.22 is the one the Node.js 24 and 25 images had,
 # it hands each service over to the yarn release its .yarnrc.yml names in yarnPath
 # Only production dependencies: the lockfile is checked first, then dev dependencies are dropped; AI.Chat runs its .ts sources, they stay
-RUN set -e; command -v yarn >/dev/null || { npm install -g yarn@1.22.22 && npm cache clean --force; }; \
+# Node runs under QEMU here for arm64 and Node.js 26 now and then dies there with SIGILL, so the npm and yarn installs go through retry
+RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
+    set -e; command -v yarn >/dev/null || { retry npm install -g yarn@1.22.22 && npm cache clean --force; }; \
     for svc in ASC.Socket.IO ASC.SsoAuth ASC.AI.Chat; do \
-    (cd ${SRC_PATH}/server/common/$svc && yarn install --immutable && yarn workspaces focus --production); \
+    (cd ${SRC_PATH}/server/common/$svc && retry yarn install --immutable && retry yarn workspaces focus --production) || exit; \
     done && \
     yarn cache clean --all && \
     find ${SRC_PATH}/server/common -regextype posix-extended -type f \( -regex '.*\.(js|mjs|cjs|css|ts|mts|cts)\.map' -o \( -path '*/node_modules/*' -regex '.*\.d\.[cm]?ts' \) \) -delete
@@ -302,6 +304,19 @@ ARG SRC_PATH
 
 WORKDIR ${SRC_PATH}/server/common/ASC.Identity/
 COPY --from=src ${SRC_PATH}/server/common/ASC.Identity/ .
+
+# Maven Central answers CI runners with 429 for longer than the retries wait, so Central is read through Google's mirror of it
+COPY <<'EOF' /root/.m2/settings.xml
+<settings xmlns="http://maven.apache.org/SETTINGS/1.2.0">
+  <mirrors>
+    <mirror>
+      <id>google-maven-central</id>
+      <url>https://maven-central.storage-download.googleapis.com/maven2/</url>
+      <mirrorOf>central</mirrorOf>
+    </mirror>
+  </mirrors>
+</settings>
+EOF
 
 RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
     mkdir -p ${SRC_PATH}/publish/services/ASC.Identity.Registration && \
