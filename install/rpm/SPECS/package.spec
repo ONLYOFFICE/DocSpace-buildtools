@@ -36,9 +36,9 @@ Requires:       (nodejs(engine) >= %{node_min_version} with /usr/bin/node)
 AutoReqProv:    no
 BuildArch:      noarch
 %description    node-modules
-The Node.js packages that the login, doceditor, sdk and management
-services of %{product_name} share, kept once instead of in every
-service folder.
+The Node.js packages that the login, document editor, SDK and
+management services of %{product_name} share, kept once instead of
+in every service folder.
 
 %package        files-worker
 Provides:       %{legacy_product}-files-worker = %{version}-%{release}

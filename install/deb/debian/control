@@ -72,9 +72,9 @@ Architecture: all
 Multi-Arch: foreign
 Depends: nodejs (>= {{node_min_version}}~), ${misc:Depends}, ${shlibs:Depends}
 Description: {{package_name}}-node-modules
-	The Node.js packages that the login, doceditor, sdk and management
-	services of {{product_name}} share, kept once instead of in every
-	service folder.
+	The Node.js packages that the login, document editor, SDK and
+	management services of {{product_name}} share, kept once instead of
+	in every service folder.
 
 Package: {{package_name}}-backup
 Architecture: all
