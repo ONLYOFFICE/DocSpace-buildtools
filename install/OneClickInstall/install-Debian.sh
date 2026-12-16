@@ -146,7 +146,12 @@ fi
 export DEBIAN_FRONTEND=noninteractive
 export NEEDRESTART_MODE=a
 apt-get update -y --allow-releaseinfo-change -o DPkg::Lock::Timeout=60
-apt-get install --no-upgrade -yq -o DPkg::Lock::Timeout=60 sudo curl dirmngr debian-archive-keyring
+# apt-get install also configures a package a failed installation left half-configured and stops on it again, so it runs only for missing tools and the uninstall still works
+MISSING_TOOLS=()
+for TOOL_PACKAGE in sudo curl dirmngr debian-archive-keyring; do
+    [ "$(dpkg-query -W -f='${db:Status-Status}' "${TOOL_PACKAGE}" 2>/dev/null)" = installed ] || MISSING_TOOLS+=("${TOOL_PACKAGE}")
+done
+[ "${#MISSING_TOOLS[@]}" -eq 0 ] || apt-get install --no-upgrade -yq -o DPkg::Lock::Timeout=60 "${MISSING_TOOLS[@]}"
 
 DOWNLOAD_URL_PREFIX="https://download.onlyoffice.com/${product}"
 [ -n "$GIT_BRANCH" ] && DOWNLOAD_URL_PREFIX="https://raw.githubusercontent.com/ONLYOFFICE/${legacy_product}-buildtools/${GIT_BRANCH}/install/OneClickInstall"

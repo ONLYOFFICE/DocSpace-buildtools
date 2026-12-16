@@ -12,6 +12,8 @@
 #   docker-utils.sh install-previous          — install the latest released DocSpace (env: PREVIOUS_VERSION)
 #   docker-utils.sh update-install [ARGS]     — update the installed release with install-Docker.sh from this branch
 #   docker-utils.sh verify-update             — check that no container still runs the previous release
+#   docker-utils.sh switch-mode MODE          — switch the installed deployment to MODE with install-Docker.sh from this branch
+#   docker-utils.sh verify-switch MODE        — check the mode, leftover containers of the other mode and the event bus queues
 
 set -e
 
@@ -98,6 +100,23 @@ compose_args() {
   return 0
 }
 
+# The 4testing images carry the builds of every branch, so a release or hotfix branch takes the newest build of its own version
+branch_docker_tag() {
+  local VERSION TOKEN TAG
+  VERSION=$(grep -oP '^(release|hotfix)/v\K[0-9]+\.[0-9]+\.[0-9]+' <<< "${GITHUB_REF_NAME:-}" || true)
+  [ -n "$VERSION" ] || return 0
+  # The credentials and the token reach jq and curl through the environment and pipes, so no process gets them as arguments
+  TOKEN=$(HUB_USERNAME="$DOCKERHUB_USERNAME_PAT" HUB_PASSWORD="$DOCKERHUB_TOKEN_PAT" jq -n '{username: env.HUB_USERNAME, password: env.HUB_PASSWORD}' \
+    | curl -fsS --retry 3 --max-time 30 -H "Content-Type: application/json" -X POST -d @- https://hub.docker.com/v2/users/login/ | jq -r '.token // empty' || true)
+  # Docker Hub lists ordering=last_updated newest first (unlike the DRF convention; -last_updated is oldest first), so the latest build is on the first page
+  TAG=$({ [ -z "$TOKEN" ] || printf 'Authorization: JWT %s\n' "$TOKEN"; } \
+    | curl -fsS --retry 3 --max-time 30 -H @- \
+      "https://hub.docker.com/v2/repositories/onlyoffice/4testing-apps/tags?page_size=100&ordering=last_updated&name=${VERSION}." \
+    | jq -r '.results[].name' | grep -E "^${VERSION//./\\.}\.[0-9]+$" | sort -V | tail -n 1 || true)
+  [ -n "$TAG" ] || { echo "::error::No 4testing-apps image tag for ${VERSION}." >&2; return 1; }
+  echo "$TAG"
+}
+
 run_installer() {
   local PATCHED_SCRIPT; PATCHED_SCRIPT=$(mktemp --suffix=.sh)
   cp "${GITHUB_WORKSPACE}/install/OneClickInstall/install-Docker.sh" "$PATCHED_SCRIPT"
@@ -108,6 +127,10 @@ run_installer() {
   local INSTALL_ARGS=(-skiphc true -noni true -gb "$GITHUB_REF_NAME" "${MODE_ARGS[@]}")
   [ "${IS_4TESTING:-true}" != "false" ] && \
     INSTALL_ARGS+=(-s 4testing- -un "$DOCKERHUB_USERNAME_PAT" -p "$DOCKERHUB_TOKEN_PAT")
+  if [ "${IS_4TESTING:-true}" != "false" ] && [ -z "${DOCKER_TAG:-}" ]; then
+    DOCKER_TAG=$(branch_docker_tag) || exit 1
+    [ -n "$DOCKER_TAG" ] && echo "4testing image tag of ${GITHUB_REF_NAME}: ${DOCKER_TAG}"
+  fi
   [ -n "${DOCKER_TAG:-}" ] && INSTALL_ARGS+=(-dsv "$DOCKER_TAG")
 
   sed -i "1i set -x" "$PATCHED_SCRIPT"
@@ -373,6 +396,67 @@ verify_update() {
   } | summary_append
 }
 
+switch_mode() {
+  run_installer "-dm ${1:?mode}"
+}
+
+# Event bus queues of the bundled RabbitMQ as "name messages consumers" lines
+event_bus_queues() {
+  local VHOST; VHOST=$(env_value RABBIT_VIRTUAL_HOST)
+  docker exec onlyoffice-rabbitmq rabbitmqctl list_queues -p "${VHOST:-/}" --quiet --no-table-headers name messages consumers \
+    | awk '$1 ~ /^asc_event_bus_/' | sort
+  return "${PIPESTATUS[0]}"  # a failed rabbitmqctl, not the sort after it
+}
+
+# Run after some traffic (a smoke test): a queue bound to the exchange that no service reads fills up, which is what an incomplete cleanup of a switch leaves.
+verify_switch() {
+  local MODE="${1:?mode}" ACTUAL LEFTOVERS QUEUES ORPHANS EXTRA FAILED=0
+  ACTUAL=$(detect_mode)
+  [ "$ACTUAL" = "$MODE" ] || { echo "::error::The deployment mode is ${ACTUAL}, expected ${MODE}."; return 1; }
+
+  case "$MODE" in
+    stack)
+      LEFTOVERS=$(docker ps --all --format '{{.Names}}' | grep -xE 'onlyoffice-(api|api-system|studio|studio-notify|files|files-worker|people-server|notify|backup|backup-worker|clear-events|ai|ai-worker|ai-chat|telegram|healthchecks|migration-runner|identity-api|identity-authorization|socket|ssoauth|doceditor|login|management|sdk)' || true) ;;
+    microservices)
+      LEFTOVERS=$(docker ps --all --format '{{.Names}}' | grep -xE 'onlyoffice-(dotnet|node|java)-services' || true) ;;
+    *) echo "::error::verify-switch supports stack and microservices, not ${MODE}."; return 1 ;;
+  esac
+  if [ -n "$LEFTOVERS" ]; then
+    echo "::error::Containers of the previous mode are left:"; echo "$LEFTOVERS"; FAILED=1
+  fi
+
+  QUEUES=$(event_bus_queues) || { echo "::error::Could not list the RabbitMQ queues."; return 1; }
+  [ -n "$QUEUES" ] || { echo "::error::RabbitMQ has no event bus queues."; return 1; }
+  echo "Event bus queues (name messages consumers):"; echo "$QUEUES"
+  ORPHANS=$(awk '$1 !~ /_dlx$/ && $2 > 0 && $3 == 0' <<< "$QUEUES")
+  if [ -n "$ORPHANS" ]; then
+    echo "::error::Event bus queues hold messages that no service reads:"; echo "$ORPHANS"; FAILED=1
+  fi
+  if [ "$MODE" = "stack" ]; then
+    # ASC.Monolith reads every event from the default queue; the installer deletes the per-service queues
+    EXTRA=$(awk '$1 != "asc_event_bus_default_queue" && $1 != "asc_event_bus_default_queue_dlx"' <<< "$QUEUES")
+    if [ -n "$EXTRA" ]; then
+      echo "::error::Per-service event bus queues are left in the stack:"; echo "$EXTRA"; FAILED=1
+    fi
+    awk '$1 == "asc_event_bus_default_queue" && $3 > 0 { found = 1 } END { exit !found }' <<< "$QUEUES" || \
+      { echo "::error::asc_event_bus_default_queue has no consumer in the stack."; FAILED=1; }
+  fi
+  awk '$1 ~ /_dlx$/ && $2 > 0 { printf "::warning::%s holds %d dead-lettered message(s).\n", $1, $2 }' <<< "$QUEUES"
+
+  {
+    echo "<details$([ "$FAILED" = 0 ] || echo " open")><summary><code>$(summary_title "Switch to ${MODE}") — $([ "$FAILED" = 0 ] && echo passed || echo FAILED)</code></summary>"
+    echo
+    echo '```'
+    echo "name messages consumers"
+    echo "$QUEUES"
+    echo '```'
+    echo
+    echo "</details>"
+    echo
+  } | summary_append
+  return "$FAILED"
+}
+
 case "$COMMAND" in
   test-install)     test_install "$2" ;;
   check-services)   check_services "$2" ;;
@@ -386,5 +470,7 @@ case "$COMMAND" in
   install-previous) install_previous ;;
   update-install)   update_install "$2" ;;
   verify-update)    verify_update ;;
+  switch-mode)      switch_mode "$2" ;;
+  verify-switch)    verify_switch "$2" ;;
   *)                echo "Unknown command: $COMMAND"; exit 1 ;;
 esac

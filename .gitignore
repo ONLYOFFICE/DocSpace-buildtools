@@ -2,3 +2,6 @@
 /*.log
 .claude/
 #/config/nginx/includes/onlyoffice-upstream-map.conf
+tests/vagrant/prefetch/
+__pycache__/
+*.py[cod]

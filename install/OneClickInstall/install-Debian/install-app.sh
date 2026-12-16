@@ -61,15 +61,21 @@ setup_postgres_db() {
 	if ! su - postgres -s /bin/bash -c "psql -lqt" | cut -d \| -f 1 | grep -q "${DS_DB_NAME}"; then
 		# A new Docs database gets its own password instead of the well-known default
 		DS_DB_PWD=${DS_DB_PWD:-$(cat /dev/urandom | tr -dc A-Za-z0-9 | head -c 24)}
-		su - postgres -s /bin/bash -c "psql -c \"CREATE USER ${DS_DB_USER} WITH password '${DS_DB_PWD}';\""
+		# The statement goes through stdin, so the password never appears in a command line
+		su - postgres -s /bin/bash -c "psql -v ON_ERROR_STOP=1" <<< "CREATE USER ${DS_DB_USER} WITH password '${DS_DB_PWD//"'"/"''"}';"
 		su - postgres -s /bin/bash -c "psql -c \"CREATE DATABASE ${DS_DB_NAME} OWNER ${DS_DB_USER};\""
 	elif [ -z "${DS_DB_PWD}" ]; then
-		# A kept database may hold a random password stored nowhere, so the Docs installed now sets a fresh one
-		DS_DB_PWD=$(cat /dev/urandom | tr -dc A-Za-z0-9 | head -c 24)
-		su - postgres -s /bin/bash -c "psql -c \"ALTER USER ${DS_DB_USER} WITH password '${DS_DB_PWD}';\""
+		# A kept database keeps the password of the Docs that used it, so reinstalling or switching the edition does not rotate it
+		DS_DB_PWD=$(get_saved_config_value services.CoAuthoring.sql.dbPass)
+		if [ -z "${DS_DB_PWD}" ] || ! PGPASSWORD="${DS_DB_PWD}" psql -h localhost -U "${DS_DB_USER}" -d "${DS_DB_NAME}" -w -c ';' >/dev/null 2>&1; then
+			# Nothing else knows the password of a kept database without a working config, so the Docs installed now sets a fresh one
+			DS_DB_PWD=$(cat /dev/urandom | tr -dc A-Za-z0-9 | head -c 24)
+			su - postgres -s /bin/bash -c "psql -v ON_ERROR_STOP=1" <<< "ALTER USER ${DS_DB_USER} WITH password '${DS_DB_PWD}';"
+		fi
 	fi
 
-	echo "${ds_pkg_name}" "$DS_COMMON_NAME"/db-pwd select "$DS_DB_PWD" | debconf-set-selections
+	# The password type keeps a secret preseeded before the templates exist in the root-only passwords.dat, not in the world-readable config.dat
+	echo "${ds_pkg_name}" "$DS_COMMON_NAME"/db-pwd password "$DS_DB_PWD" | debconf-set-selections
 	echo "${ds_pkg_name}" "$DS_COMMON_NAME"/db-user select "$DS_DB_USER" | debconf-set-selections
 	echo "${ds_pkg_name}" "$DS_COMMON_NAME"/db-name select "$DS_DB_NAME" | debconf-set-selections
 }
@@ -111,7 +117,7 @@ if [ "${MYSQL_FIRST_TIME_INSTALL}" != "true" ] && [ "$PRODUCT_INSTALLED" = "fals
 	# The password reaches the client through the environment, so it never appears in a command line; an empty one is not set at all, as before
 	if ! { if [ -n "${MYSQL_SERVER_PASS}" ]; then MYSQL_PWD="${MYSQL_SERVER_PASS}" mysql "${MYSQL_ARGS[@]}" -e ";"; else mysql "${MYSQL_ARGS[@]}" -e ";"; fi; } >/dev/null 2>&1; then
 		echo "ERROR: cannot connect to MySQL at ${MYSQL_PROBE_HOST}:${MYSQL_SERVER_PORT} as '${MYSQL_SERVER_USER}'." >&2
-		echo "Pass a working password in the MYSQL_SERVER_PASS environment variable, or remove MySQL and run the installer again." >&2
+		echo "Pass a working password in the MYSQL_SERVER_PASS environment variable, or remove MySQL together with /var/lib/mysql and run the installer again." >&2
 		echo "Note: a '${MYSQL_SERVER_USER}' user authenticated by unix socket cannot be used, the product connects over TCP." >&2
 		exit 1
 	fi
@@ -120,12 +126,15 @@ fi
 if [ "$DOCUMENT_SERVER_INSTALLED" = "false" ]; then
 	DS_PORT=${DS_PORT:-8083}
 	DS_JWT_ENABLED=${DS_JWT_ENABLED:-true}
+	# Reinstalling or switching the edition keeps the JWT secret and header of the Docs installed before, so Apps keeps talking to it
+	DS_JWT_SECRET=${DS_JWT_SECRET:-$(get_saved_config_value services.CoAuthoring.secret.inbox.string)}
 	DS_JWT_SECRET=${DS_JWT_SECRET:-$(cat /dev/urandom | tr -dc A-Za-z0-9 | head -c 32)}
+	DS_JWT_HEADER=${DS_JWT_HEADER:-$(get_saved_config_value services.CoAuthoring.token.inbox.header)}
 	DS_JWT_HEADER=${DS_JWT_HEADER:-AuthorizationJwt}
 
 	echo "${ds_pkg_name}" "$DS_COMMON_NAME"/listenaddress string "127.0.0.1:${DS_PORT}" | debconf-set-selections
 	echo "${ds_pkg_name}" "$DS_COMMON_NAME"/jwt-enabled select "${DS_JWT_ENABLED}" | debconf-set-selections
-	echo "${ds_pkg_name}" "$DS_COMMON_NAME"/jwt-secret select "${DS_JWT_SECRET}" | debconf-set-selections
+	echo "${ds_pkg_name}" "$DS_COMMON_NAME"/jwt-secret password "${DS_JWT_SECRET}" | debconf-set-selections
 	echo "${ds_pkg_name}" "$DS_COMMON_NAME"/jwt-header select "${DS_JWT_HEADER}" | debconf-set-selections
 
 	[ "$INSTALLATION_TYPE" != "community" ] && setup_postgres_db
@@ -150,14 +159,16 @@ if [ "$PRODUCT_INSTALLED" = "false" ]; then
 	echo "${package}" "${package}"/db-port select "$MYSQL_SERVER_PORT" | debconf-set-selections
 	echo "${package}" "${package}"/db-name select "$MYSQL_SERVER_DB_NAME" | debconf-set-selections
 	echo "${package}" "${package}"/db-user select "$MYSQL_SERVER_USER" | debconf-set-selections
-	echo "${package}" "${package}"/db-pwd select "$MYSQL_SERVER_PASS" | debconf-set-selections
+	echo "${package}" "${package}"/db-pwd password "$MYSQL_SERVER_PASS" | debconf-set-selections
 
-	if apt-get "${DOCS_APT_OPTIONS[@]}" install -y "${package}${PRODUCT_VERSION:+*=${PRODUCT_VERSION}}"; then
-		# Clear the password in debconf for a successful update when using external MySQL
-		if [ "$(echo "GET ${package}/db-pwd" | debconf-communicate "${package}" | awk '{print $2}')" = "$MYSQL_SERVER_PASS" ]; then
-			printf "SET ${package}/db-host\nSET ${package}/db-name\nSET ${package}/db-user\nSET ${package}/db-pwd\nSET ${package}/db-port\n" | debconf-communicate "${package}" >/dev/null
-		fi
-	else
+	APP_INSTALL_STATUS=0
+	apt-get "${DOCS_APT_OPTIONS[@]}" install -y "${package}${PRODUCT_VERSION:+*=${PRODUCT_VERSION}}" || APP_INSTALL_STATUS=$?
+	# Upgrades read the database settings from the configuration files, so the administrative credentials are dropped whatever the result
+	# The second pass rewrites config.dat once more, so its config.dat-old backup no longer holds a value preseeded by an earlier run
+	DEBCONF_CLEAR_COMMANDS="SET ${package}/db-host\nSET ${package}/db-name\nSET ${package}/db-user\nSET ${package}/db-pwd\nSET ${package}/db-port\n"
+	printf "${DEBCONF_CLEAR_COMMANDS}" | debconf-communicate "${package}" >/dev/null || true
+	printf "${DEBCONF_CLEAR_COMMANDS}" | debconf-communicate "${package}" >/dev/null || true
+	if [ "${APP_INSTALL_STATUS}" -ne 0 ]; then
 		echo "Error: installation of ${package} failed."
 		exit 1
 	fi

@@ -14,10 +14,6 @@ on:
          type: boolean
          description: 'CentOS 10S'
          default: true
-      debian11:
-         type: boolean
-         description: 'Debian 11'
-         default: true
       debian12:
          type: boolean
          description: 'Debian 12'
@@ -38,6 +34,10 @@ on:
          type: boolean
          description: 'Ubuntu 26.04'
          default: true
+      testing_docs:
+         type: boolean
+         description: 'Use 4testing Docs packages'
+         default: true
 
 permissions:
   contents: read
@@ -48,10 +48,18 @@ jobs:
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
       docs_version: ${{ steps.get-docs-version.outputs.version }}
+      apps_version: ${{ steps.get-apps-version.outputs.version }}
     steps:
+
+      # The 4testing repositories hold the builds of every branch, so release and hotfix branches install only builds of their own version
+      - name: Get the Apps version of the branch
+        id: get-apps-version
+        run: echo "version=$(grep -oP '^(release|hotfix)/v\K[0-9]+\.[0-9]+\.[0-9]+' <<< "${GITHUB_REF_NAME}" || true)" >> "$GITHUB_OUTPUT"
 
       - name: Get latest Docs test repo version
         id: get-docs-version
+        # Skipped with 4testing-docs off: an empty version keeps the Docs dev repository out and the released Docs is installed
+        if: github.event.inputs.testing_docs != 'false'
         env:
           GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
         run: |
@@ -69,7 +77,6 @@ jobs:
             "include": [
               {"execute": '${{ github.event.inputs.centos9s   || true }}', "name": "CentOS 9S",    "os": "centos9s",   "distr": "onlyoffice"},
               {"execute": '${{ github.event.inputs.centos10   || true }}', "name": "CentOS 10S",   "os": "centos10",   "distr": "onlyoffice"},
-              {"execute": '${{ github.event.inputs.debian11   || true }}', "name": "Debian 11",    "os": "debian11",   "distr": "onlyoffice"},
               {"execute": '${{ github.event.inputs.debian12   || true }}', "name": "Debian 12",    "os": "debian12",   "distr": "onlyoffice"},
               {"execute": '${{ github.event.inputs.debian13   || true }}', "name": "Debian 13",    "os": "debian13",   "distr": "onlyoffice"},
               {"execute": '${{ github.event.inputs.ubuntu2204 || true }}', "name": "Ubuntu 22.04", "os": "ubuntu2204", "distr": "onlyoffice"},
@@ -88,36 +95,35 @@ jobs:
       matrix: ${{fromJSON(needs.prepare.outputs.matrix)}}
 
     steps:
-      - name: Free Disk Space
-        run: |
-          curl -fsSL "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/refs/heads/${GITHUB_REF_NAME}/.github/scripts/free-disk-space-linux.sh" | sudo VBOX_SAFE=1 bash
-
       - name: Checkout code
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      # The checked-out copy runs as root, not the branch tip fetched from GitHub
+      - name: Free Disk Space
+        run: sudo VBOX_SAFE=1 bash .github/scripts/free-disk-space-linux.sh
 
       - name: Install tools
         run: |
           set -eux
-          # Setup VirtualBox repository
-          curl -fsSL https://www.virtualbox.org/download/oracle_vbox_2016.asc | sudo gpg --dearmor -o /usr/share/keyrings/virtualbox.gpg
-          echo "deb [arch=amd64 signed-by=/usr/share/keyrings/virtualbox.gpg] https://download.virtualbox.org/virtualbox/debian $(lsb_release -cs) contrib" | sudo tee /etc/apt/sources.list.d/virtualbox.list
+          # virtualbox.org and hashicorp.com answer 504 or stall now and then: retry, and fetch to a file so gpg never reads a half-written body
+          fetch() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 --speed-limit 10240 --speed-time 60 "$@"; }
 
           # Setup Vagrant repository
-          curl -fsSL https://apt.releases.hashicorp.com/gpg | sudo gpg --dearmor -o /usr/share/keyrings/hashicorp.gpg
+          fetch --max-time 120 https://apt.releases.hashicorp.com/gpg -o /tmp/hashicorp.asc
+          sudo gpg --dearmor -o /usr/share/keyrings/hashicorp.gpg /tmp/hashicorp.asc
           echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/hashicorp.gpg] https://apt.releases.hashicorp.com $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/hashicorp.list
 
           # Install tools
-          sudo apt-get update -y
+          sudo apt-get -o Acquire::Retries=5 update -y
           sudo apt-get install -y vagrant shellcheck aria2
 
-          # Install specific VirtualBox version
-          curl -fsSL "https://download.virtualbox.org/virtualbox/7.1.12/virtualbox-7.1_7.1.12-169651~Ubuntu~jammy_amd64.deb" -o /tmp/vbox.deb
-          sudo apt-get install -y /tmp/vbox.deb
+          # The newest VirtualBox from Oracle's repository that this Vagrant supports
+          bash .github/scripts/install-virtualbox.sh
 
       - name: "Boot VM for ${{matrix.name}}"
         id: boot
         continue-on-error: true
-        timeout-minutes: 45
+        timeout-minutes: 55
         env:
           DISTR: ${{ matrix.distr }}
           OS: docspace-${{ matrix.os }}
@@ -136,7 +142,7 @@ jobs:
 
           # Prefetch the box with multi-connection aria2 — vagrant's own downloader is single-stream (falls back to it below if aria2 fails, e.g. a CDN rate-limit near completion on large boxes)
           box_name="${DISTR}/${OS}"
-          box_url=$(curl -fsSL "https://vagrantcloud.com/api/v2/vagrant/${box_name}" \
+          box_url=$(curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 --max-time 60 "https://vagrantcloud.com/api/v2/vagrant/${box_name}" \
             | jq -r '[.versions[0].providers[] | select(.name == "virtualbox" and (.architecture // "amd64") == "amd64")][0].url // empty' || true)
           if [ -n "$box_url" ]; then
             aria2_opts=(-x16 -s16 -k4M --max-tries=5 --retry-wait=3 --file-allocation=none --console-log-level=warn --summary-interval=30 -d /tmp -o vagrant.box)
@@ -153,14 +159,20 @@ jobs:
             echo "--- host diagnostics ---"
             VBoxManage list hostinfo || true
             dmesg 2>/dev/null | tail -50 || true
+            # power off first: the VBoxHeadless command line carries the VM name vagrant_*, so pkill below would kill it uncleanly
+            for vm_id in $(timeout 60 VBoxManage list runningvms 2>/dev/null | awk -F'"' '$2 ~ /^vagrant_/ {print $2}'); do
+              timeout 60 VBoxManage controlvm "$vm_id" poweroff 2>/dev/null || true
+            done
             pkill -TERM -f '[v]agrant|[r]uby.*vagrant' || true
             sleep 5
             pkill -KILL -f '[v]agrant|[r]uby.*vagrant' || true
-            # a hung/timed-out VM can survive the killed vagrant/ruby wrapper and keep the forwarded port bound
-            for vm_id in $(VBoxManage list runningvms 2>/dev/null | awk -F'"' '{print $2}'); do
-              VBoxManage controlvm "$vm_id" poweroff 2>/dev/null || true
-            done
-            vagrant destroy --force || true
+            timeout --kill-after=30s 120 vagrant destroy --force || {
+              # a destroy cut short leaves the VM registered and .vagrant pointing at it, so the retry would reuse it
+              for vm_id in $(timeout 60 VBoxManage list vms 2>/dev/null | awk -F'"' '$2 ~ /^vagrant_/ {print $2}'); do
+                timeout 60 VBoxManage unregistervm "$vm_id" --delete 2>/dev/null || true
+              done
+              rm -rf .vagrant || true
+            }
             timeout --kill-after=60s 20m vagrant up --no-provision --provider=virtualbox
           }
 
@@ -168,19 +180,29 @@ jobs:
         if: steps.boot.outcome == 'failure'
         run: echo "::warning::VM boot failed on ${{ matrix.name }} — runner infrastructure flake, update test skipped"
 
+      # The ~540 MB Docs DEB took over 50 minutes as one stream inside the VM; aria2 on the runner fetches it in seconds
+      - name: Prefetch Docs package
+        if: steps.boot.outcome == 'success' && github.ref_name != 'master' && needs.prepare.outputs.docs_version != '' && (contains(matrix.os, 'ubuntu') || contains(matrix.os, 'debian'))
+        continue-on-error: true
+        timeout-minutes: 15
+        run: bash tests/vagrant/prefetch-docs.sh "${{ needs.prepare.outputs.docs_version }}" tests/vagrant/prefetch
+
       - name: "Update on ${{matrix.name}}"
         if: steps.boot.outcome == 'success'
-        timeout-minutes: 75
+        timeout-minutes: 90
         env:
           TEST_CASE: --local-install
           DISTR: ${{ matrix.distr }}
           OS: docspace-${{ matrix.os }}
           RAM: 8192
           CPU: 3
+          # Ubuntu guests time out on archive.ubuntu.com from the runners; the runner image itself uses this mirror
+          APT_MIRROR: http://azure.archive.ubuntu.com/ubuntu
           DOWNLOAD_SCRIPT: '-ds false'
           TEST_REPO: "${{ github.ref_name == 'master' && '-tr false' || '-tr true' }}"
-          VER: "-v ${{ needs.prepare.outputs.docs_version }}"
+          VER: "${{ needs.prepare.outputs.docs_version && format('-v {0}', needs.prepare.outputs.docs_version) || '' }}"
           ARGUMENTS: "-arg '--skiphardwarecheck true --makeswap false --localscripts true --update true'"
+          PIN_VERSION: ${{ needs.prepare.outputs.apps_version }}
         run: |
           set -eux
           cd tests/vagrant

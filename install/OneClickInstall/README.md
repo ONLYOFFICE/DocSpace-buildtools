@@ -103,7 +103,7 @@ sudo bash <script-name> package -h
 
 `--deployment-mode` selects how ONLYOFFICE Apps is deployed via Docker:
 - `microservices` — modular multi-container deployment, one container per service.
-- `stack` — services grouped into fewer containers sharing a common runtime.
+- `stack` — one container per platform (.NET, Node.js, Java) with Redis and RabbitMQ as separate containers; the .NET container runs every .NET service in one `ASC.Monolith` process, as `standalone` does.
 - `standalone` — a single all-in-one `onlyoffice-apps` container (plus MySQL, OpenSearch and
   Document Server, each replaceable by an external one). Runs as a single node: cache and queues
   are in-process, so it cannot be scaled out horizontally.
@@ -181,6 +181,7 @@ are ignored, since that topology has no separate Redis/RabbitMQ containers).
 |-------------------------|-----------------------------|----------------------|------------------------------|
 | `--letsencryptdomain`   | `<DOMAIN>`                  | -                    | Domain for Let's Encrypt     |
 | `--letsencryptmail`     | `<MAIL>`                    | -                    | Admin email                  |
+| `--certdomain`          | `<DOMAIN>`                  | -                    | Domain for own certificate   |
 | `--certfile`            | `<FILE>`                    | -                    | Path to existing certificate |
 | `--certkeyfile`         | `<FILE>`                    | -                    | Path to existing key         |
 
@@ -263,6 +264,7 @@ sudo bash apps-install.sh \
 10. Bring your own certificate
 ```bash
 sudo bash apps-install.sh \
+  --certdomain yourdomain.com \
   --certfile /path/fullchain.pem \
   --certkeyfile /path/privkey.pem
 ```
@@ -401,9 +403,7 @@ The installation scripts support the following operating systems, which are **re
 - RHEL 9
 - CentOS 9S (x86_64, ARM64)
 - CentOS 10S (x86_64, ARM64)
-- Fedora 43
 - Fedora 44
-- Debian 11 (x86_64, ARM64)
 - Debian 12 (x86_64, ARM64)
 - Debian 13 (x86_64, ARM64)
 - Ubuntu 22.04 (x86_64, ARM64)

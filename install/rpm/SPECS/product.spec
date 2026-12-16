@@ -35,12 +35,14 @@ Source6:        https://codeload.github.com/ONLYOFFICE/%{legacy_product}-plugins
 Source7:        https://codeload.github.com/ONLYOFFICE/document-formats/tar.gz/master#/document-formats.tar.gz
 Source8:        https://codeload.github.com/ONLYOFFICE/%{legacy_product}-mcp/tar.gz/main#/mcp.tar.gz
 
-BuildRequires:  nodejs >= %{node_version}.0
+BuildRequires:  (nodejs(engine) >= %{node_version}.0 with /usr/bin/node)
 BuildRequires:  yarn
 BuildRequires:  dotnet-sdk-%{dotnet_version}
 BuildRequires:  unzip
 BuildRequires:  java-%{java_version}-openjdk-headless
 BuildRequires:  maven
+BuildRequires:  python3
+BuildRequires:  rsync
 
 Requires:       %name-ai = %version-%release
 Requires:       %name-ai-worker = %version-%release
@@ -70,6 +72,8 @@ Requires:       %name-identity-api = %version-%release
 Requires:       %name-studio = %version-%release
 Requires:       %name-studio-notify = %version-%release
 Requires:       %name-sdk = %version-%release
+Requires:       %name-dotnet-store = %version-%release
+Requires:       %name-node-modules = %version-%release
 Requires:       openssl
 
 Conflicts:      %name-radicale

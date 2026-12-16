@@ -4,6 +4,7 @@ Obsoletes:      %{legacy_product}-backup < %{version}-%{release}
 Summary:        Backup
 Requires:       %name-common  = %version-%release 
 Requires:       aspnetcore-runtime-%{dotnet_version}
+Requires:       %name-dotnet-store = %version-%release
 AutoReqProv:    no
 BuildArch:      noarch
 %description    backup
@@ -19,12 +20,33 @@ BuildArch:      noarch
 %description    common
 A package containing configs and scripts.
 
+%package        dotnet-store
+Summary:        Dotnet-store
+Requires:       aspnetcore-runtime-%{dotnet_version}
+AutoReqProv:    no
+BuildArch:      noarch
+%description    dotnet-store
+The NuGet packages that several .NET services of %{product_name} use,
+kept once instead of in every service folder.
+
+%package        node-modules
+Summary:        Node-modules
+# nodejs(engine) has no epoch (plain nodejs >= X passes NodeSource 2:22); "with" keeps it on the package that owns /usr/bin/node, unlike EL10 nodejs26
+Requires:       (nodejs(engine) >= %{node_min_version} with /usr/bin/node)
+AutoReqProv:    no
+BuildArch:      noarch
+%description    node-modules
+The Node.js packages that the login, doceditor, sdk and management
+services of %{product_name} share, kept once instead of in every
+service folder.
+
 %package        files-worker
 Provides:       %{legacy_product}-files-worker = %{version}-%{release}
 Obsoletes:      %{legacy_product}-files-worker < %{version}-%{release}
 Summary:        Files-worker
 Requires:       %name-common  = %version-%release
 Requires:       aspnetcore-runtime-%{dotnet_version}
+Requires:       %name-dotnet-store = %version-%release
 Requires:       /usr/bin/ffmpeg
 AutoReqProv:    no
 BuildArch:      noarch
@@ -43,6 +65,7 @@ Obsoletes:      %{legacy_product}-notify < %{version}-%{release}
 Summary:        Notify
 Requires:       %name-common  = %version-%release
 Requires:       aspnetcore-runtime-%{dotnet_version}
+Requires:       %name-dotnet-store = %version-%release
 AutoReqProv:    no
 BuildArch:      noarch
 %description    notify
@@ -56,6 +79,7 @@ Obsoletes:      %{legacy_product}-files < %{version}-%{release}
 Summary:        Files
 Requires:       %name-common  = %version-%release
 Requires:       aspnetcore-runtime-%{dotnet_version}
+Requires:       %name-dotnet-store = %version-%release
 AutoReqProv:    no
 BuildArch:      noarch
 %description    files
@@ -67,7 +91,7 @@ Provides:       %{legacy_product}-proxy = %{version}-%{release}
 Obsoletes:      %{legacy_product}-proxy < %{version}-%{release}
 Summary:        Proxy
 Requires:       %name-common  = %version-%release
-Requires:       openresty
+Requires:       openresty >= %{openresty_min_version}
 Requires:       mysql-community-client >= 5.7.0
 AutoReqProv:    no
 BuildArch:      noarch
@@ -82,6 +106,7 @@ Obsoletes:      %{legacy_product}-studio-notify < %{version}-%{release}
 Summary:        Studio-notify
 Requires:       %name-common  = %version-%release
 Requires:       aspnetcore-runtime-%{dotnet_version}
+Requires:       %name-dotnet-store = %version-%release
 AutoReqProv:    no
 BuildArch:      noarch
 %description    studio-notify
@@ -94,6 +119,7 @@ Obsoletes:      %{legacy_product}-people-server < %{version}-%{release}
 Summary:        People-server
 Requires:       %name-common  = %version-%release
 Requires:       aspnetcore-runtime-%{dotnet_version}
+Requires:       %name-dotnet-store = %version-%release
 AutoReqProv:    no
 BuildArch:      noarch
 %description    people-server
@@ -104,7 +130,7 @@ Provides:       %{legacy_product}-socket = %{version}-%{release}
 Obsoletes:      %{legacy_product}-socket < %{version}-%{release}
 Summary:        Socket
 Requires:       %name-common  = %version-%release
-Requires:       nodejs >= %{node_min_version}
+Requires:       (nodejs(engine) >= %{node_min_version} with /usr/bin/node)
 AutoReqProv:    no
 BuildArch:      noarch
 %description    socket
@@ -116,7 +142,7 @@ Provides:       %{legacy_product}-ai-chat = %{version}-%{release}
 Obsoletes:      %{legacy_product}-ai-chat < %{version}-%{release}
 Summary:        AI Chat
 Requires:       %name-common  = %version-%release
-Requires:       nodejs >= %{node_min_version}
+Requires:       (nodejs(engine) >= %{node_min_version} with /usr/bin/node)
 AutoReqProv:    no
 BuildArch:      noarch
 %description    ai-chat
@@ -128,6 +154,7 @@ Obsoletes:      %{legacy_product}-studio < %{version}-%{release}
 Summary:        Studio
 Requires:       %name-common  = %version-%release
 Requires:       aspnetcore-runtime-%{dotnet_version}
+Requires:       %name-dotnet-store = %version-%release
 AutoReqProv:    no
 BuildArch:      noarch
 %description    studio
@@ -139,6 +166,7 @@ Obsoletes:      %{legacy_product}-api < %{version}-%{release}
 Summary:        Api
 Requires:       %name-common  = %version-%release
 Requires:       aspnetcore-runtime-%{dotnet_version}
+Requires:       %name-dotnet-store = %version-%release
 AutoReqProv:    no
 BuildArch:      noarch
 %description    api
@@ -152,6 +180,7 @@ Obsoletes:      %{legacy_product}-api-system < %{version}-%{release}
 Summary:        Api-system
 Requires:       %name-common  = %version-%release
 Requires:       aspnetcore-runtime-%{dotnet_version}
+Requires:       %name-dotnet-store = %version-%release
 AutoReqProv:    no
 BuildArch:      noarch
 %description    api-system
@@ -163,7 +192,7 @@ Provides:       %{legacy_product}-ssoauth = %{version}-%{release}
 Obsoletes:      %{legacy_product}-ssoauth < %{version}-%{release}
 Summary:        Ssoauth
 Requires:       %name-common  = %version-%release
-Requires:       nodejs >= %{node_min_version}
+Requires:       (nodejs(engine) >= %{node_min_version} with /usr/bin/node)
 AutoReqProv:    no
 BuildArch:      noarch
 %description    ssoauth
@@ -201,6 +230,7 @@ Obsoletes:      %{legacy_product}-clear-events < %{version}-%{release}
 Summary:        Clear-events
 Requires:       %name-common  = %version-%release
 Requires:       aspnetcore-runtime-%{dotnet_version}
+Requires:       %name-dotnet-store = %version-%release
 AutoReqProv:    no
 BuildArch:      noarch
 %description    clear-events
@@ -214,6 +244,7 @@ Obsoletes:      %{legacy_product}-backup-worker < %{version}-%{release}
 Summary:        Backup-worker
 Requires:       %name-common  = %version-%release
 Requires:       aspnetcore-runtime-%{dotnet_version}
+Requires:       %name-dotnet-store = %version-%release
 AutoReqProv:    no
 BuildArch:      noarch
 %description    backup-worker
@@ -229,7 +260,8 @@ Provides:       %{legacy_product}-doceditor = %{version}-%{release}
 Obsoletes:      %{legacy_product}-doceditor < %{version}-%{release}
 Summary:        Doceditor
 Requires:       %name-common  = %version-%release
-Requires:       nodejs >= %{node_min_version}
+Requires:       %name-node-modules = %version-%release
+Requires:       (nodejs(engine) >= %{node_min_version} with /usr/bin/node)
 AutoReqProv:    no
 BuildArch:      noarch
 %description    doceditor
@@ -241,6 +273,7 @@ Obsoletes:      %{legacy_product}-migration-runner < %{version}-%{release}
 Summary:        Migration-runner
 Requires:       %name-common  = %version-%release
 Requires:       aspnetcore-runtime-%{dotnet_version}
+Requires:       %name-dotnet-store = %version-%release
 AutoReqProv:    no
 BuildArch:      noarch
 %description    migration-runner
@@ -253,7 +286,8 @@ Provides:       %{legacy_product}-login = %{version}-%{release}
 Obsoletes:      %{legacy_product}-login < %{version}-%{release}
 Summary:        Login
 Requires:       %name-common  = %version-%release
-Requires:       nodejs >= %{node_min_version}
+Requires:       %name-node-modules = %version-%release
+Requires:       (nodejs(engine) >= %{node_min_version} with /usr/bin/node)
 AutoReqProv:    no
 BuildArch:      noarch
 %description    login
@@ -265,6 +299,7 @@ Obsoletes:      %{legacy_product}-healthchecks < %{version}-%{release}
 Summary:        Healthchecks
 Requires:       %name-common  = %version-%release
 Requires:       aspnetcore-runtime-%{dotnet_version}
+Requires:       %name-dotnet-store = %version-%release
 AutoReqProv:    no
 BuildArch:      noarch
 %description    healthchecks
@@ -285,7 +320,8 @@ Provides:       %{legacy_product}-sdk = %{version}-%{release}
 Obsoletes:      %{legacy_product}-sdk < %{version}-%{release}
 Summary:        Sdk
 Requires:       %name-common = %version-%release
-Requires:       nodejs >= %{node_min_version}
+Requires:       %name-node-modules = %version-%release
+Requires:       (nodejs(engine) >= %{node_min_version} with /usr/bin/node)
 AutoReqProv:    no
 BuildArch:      noarch
 %description sdk
@@ -297,7 +333,8 @@ Provides:       %{legacy_product}-management = %{version}-%{release}
 Obsoletes:      %{legacy_product}-management < %{version}-%{release}
 Summary:        Management
 Requires:       %name-common  = %version-%release
-Requires:       nodejs >= %{node_min_version}
+Requires:       %name-node-modules = %version-%release
+Requires:       (nodejs(engine) >= %{node_min_version} with /usr/bin/node)
 AutoReqProv:    no
 BuildArch:      noarch
 %description    management
@@ -309,6 +346,7 @@ Obsoletes:      %{legacy_product}-telegram < %{version}-%{release}
 Summary:        Telegram
 Requires:       %name-common  = %version-%release
 Requires:       aspnetcore-runtime-%{dotnet_version}
+Requires:       %name-dotnet-store = %version-%release
 AutoReqProv:    no
 BuildArch:      noarch
 %description    telegram
@@ -321,6 +359,7 @@ Obsoletes:      %{legacy_product}-ai < %{version}-%{release}
 Summary:        AI
 Requires:       %name-common  = %version-%release
 Requires:       aspnetcore-runtime-%{dotnet_version}
+Requires:       %name-dotnet-store = %version-%release
 AutoReqProv:    no
 BuildArch:      noarch
 %description    ai
@@ -333,6 +372,7 @@ Obsoletes:      %{legacy_product}-ai-worker < %{version}-%{release}
 Summary:        AI-Worker
 Requires:       %name-common  = %version-%release
 Requires:       aspnetcore-runtime-%{dotnet_version}
+Requires:       %name-dotnet-store = %version-%release
 AutoReqProv:    no
 BuildArch:      noarch
 %description    ai-worker
@@ -345,7 +385,7 @@ Provides:       %{legacy_product}-mcp = %{version}-%{release}
 Obsoletes:      %{legacy_product}-mcp < %{version}-%{release}
 Summary:        MCP
 Requires:       %name-common  = %version-%release
-Requires:       nodejs >= %{node_min_version}
+Requires:       (nodejs(engine) >= %{node_min_version} with /usr/bin/node)
 AutoReqProv:    no
 BuildArch:      noarch
 %description    mcp

@@ -8,7 +8,9 @@ while [ "$1" != "" ]; do
     -ds  | --download-scripts  ) [ -n "$2" ] && DOWNLOAD_SCRIPTS="$2"      && shift ;;
     -arg | --arguments         ) [ -n "$2" ] && ARGUMENTS="$2"             && shift ;;
     -tr  | --test-repo         ) [ -n "$2" ] && TEST_REPO_ENABLE="$2"      && shift ;;
+    -pv  | --pin-version       ) [ -n "$2" ] && PIN_VERSION="$2"           && shift ;;
     -v   | --version           ) [ -n "$2" ] && VER="$2"                  && shift ;;
+    -am  | --apt-mirror        ) [ -n "$2" ] && APT_MIRROR="$2"           && shift ;;
   esac
   shift
 done
@@ -33,6 +35,15 @@ add-repo-deb() {
   gpg --batch --yes --dearmor -o /usr/share/keyrings/onlyoffice.gpg
 }
 
+# The 4testing repositories hold the builds of every branch; with a pinned version only builds of that version are installed
+pin-apps-deb() {
+  printf 'Package: onlyoffice-apps*\nPin: version %s.*\nPin-Priority: 1001\n' "${PIN_VERSION}" > /etc/apt/preferences.d/onlyoffice-apps-4testing
+}
+
+pin-apps-rpm() {
+  echo "includepkgs=onlyoffice-apps*-${PIN_VERSION}-* docspace*" >> /etc/yum.repos.d/onlyoffice4testing.repo
+}
+
 add-repo-rpm() {
   cat > /etc/yum.repos.d/onlyoffice4testing.repo <<END
 [onlyoffice4testing]
@@ -49,23 +60,35 @@ add-repo-deb-docs() {
   tee /etc/apt/sources.list.d/onlyoffice-dev.list
 }
 
+use-apt-mirror() {
+  # The default Ubuntu archive is often slow from CI runners; the runner passes a closer mirror
+  local SOURCES
+  for SOURCES in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+    [ -f "$SOURCES" ] || continue
+    sed -Ei "s#https?://(([a-z]{2}\.)?archive|security)\.ubuntu\.com/ubuntu/?#${APT_MIRROR%/}/#g" "$SOURCES"
+  done
+  echo "${COLOR_GREEN}[OK] PREPARE_VM: Ubuntu packages come from ${APT_MIRROR}${COLOR_RESET}"
+}
+
+seed-docs-deb() {
+  # A Docs package the runner prefetched spares a slow download in the VM; apt checks its hash and downloads it again on a mismatch
+  local PACKAGE
+  for PACKAGE in /vagrant/prefetch/onlyoffice-documentserver_*.deb; do
+    [ -f "$PACKAGE" ] || continue
+    if cp -f "$PACKAGE" /var/cache/apt/archives/; then
+      echo "${COLOR_GREEN}[OK] PREPARE_VM: $(basename "$PACKAGE") put into the apt cache${COLOR_RESET}"
+    else
+      echo "${COLOR_YELLOW}PREPARE_VM: could not copy $(basename "$PACKAGE"), apt downloads it${COLOR_RESET}"
+    fi
+  done
+}
+
 add-repo-rpm-docs() {
   curl -fsSL "https://s3.eu-west-1.amazonaws.com/repo-doc-onlyoffice-com/repo/centos/onlyoffice-dev-${VER}.repo" \
     -o "/etc/yum.repos.d/onlyoffice-dev-${VER}.repo"
 }
 
 prepare_vm() {
-  # Debian 11 reached EOL on 2026-08-31 - repoint apt to the archive mirrors
-  if grep -q '^VERSION_CODENAME=bullseye$' /etc/os-release 2>/dev/null; then
-    sed -Ei \
-      -e 's#https?://(security|deb)\.debian\.org/debian-security#https://archive.debian.org/debian-security#g' \
-      -e 's#https?://deb\.debian\.org/debian#https://archive.debian.org/debian#g' \
-      -e '/archive\.debian\.org\/debian/ { / contrib/! s/$/ contrib/; }' \
-      -e '/archive\.debian\.org\/debian/ { /check-valid-until=no/! s|^(deb(-src)?) \[|\1 [check-valid-until=no |; }' \
-      -e '/archive\.debian\.org\/debian/ { /check-valid-until=no/! s|^(deb(-src)?) |\1 [check-valid-until=no] |; }' \
-      /etc/apt/sources.list
-  fi
-
   # Ensure curl and gpg are installed
   if ! command -v curl >/dev/null 2>&1; then
     (command -v apt-get >/dev/null 2>&1 && apt-get update -y && apt-get install -y curl) || (command -v dnf >/dev/null 2>&1 && dnf install -y curl)
@@ -78,11 +101,15 @@ prepare_vm() {
     source /etc/os-release
 case $ID in
   ubuntu|debian)
+      [[ "$ID" == "ubuntu" && -n "${APT_MIRROR}" ]] && use-apt-mirror
       if [[ "${TEST_REPO_ENABLE}" == 'true' ]]; then
         add-repo-deb
-        add-repo-deb-docs
+        if [ -n "${PIN_VERSION}" ]; then pin-apps-deb; else rm -f /etc/apt/preferences.d/onlyoffice-apps-4testing; fi
+        # Without a Docs version the Docs dev repository stays out and the released Docs is installed
+        if [ -n "${VER}" ]; then add-repo-deb-docs; else rm -f /etc/apt/sources.list.d/onlyoffice-dev.list; fi
+        seed-docs-deb
       else
-        rm -f /etc/apt/sources.list.d/onlyoffice4testing.list
+        rm -f /etc/apt/sources.list.d/onlyoffice4testing.list /etc/apt/preferences.d/onlyoffice-apps-4testing
         rm -f /etc/apt/sources.list.d/onlyoffice-dev.list
       fi
       ;;
@@ -90,7 +117,8 @@ case $ID in
   centos|fedora|rhel)
       if [[ "${TEST_REPO_ENABLE}" == 'true' ]]; then
         add-repo-rpm
-        add-repo-rpm-docs
+        if [ -n "${PIN_VERSION}" ]; then pin-apps-rpm; fi
+        if [ -n "${VER}" ]; then add-repo-rpm-docs; else rm -f /etc/yum.repos.d/onlyoffice-dev-*.repo; fi
       else
         rm -f /etc/yum.repos.d/onlyoffice4testing.repo
         rm -f /etc/yum.repos.d/onlyoffice-dev-*.repo
