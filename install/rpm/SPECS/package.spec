@@ -139,7 +139,9 @@ The service which provides AI chat features and MCP tool integrations.
 %package        studio
 Provides:       %{legacy_product}-studio = %{version}-%{release}
 Obsoletes:      %{legacy_product}-studio < %{version}-%{release}
+Provides:       %{name}-socket = %{version}-%{release}
 Obsoletes:      %{name}-socket < %{version}-%{release}
+Provides:       %{legacy_product}-socket = %{version}-%{release}
 Obsoletes:      %{legacy_product}-socket < %{version}-%{release}
 Summary:        Studio
 Requires:       %name-common  = %version-%release
