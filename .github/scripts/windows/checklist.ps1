@@ -101,6 +101,9 @@ function Get-RabbitMqUsers {
         $startInfo.EnvironmentVariables['HOMEDRIVE'] = Split-Path -Qualifier $ctlHome
         $startInfo.EnvironmentVariables['HOMEPATH'] = Split-Path -NoQualifier $ctlHome
         if (-not $env:ERLANG_HOME) { $startInfo.EnvironmentVariables['ERLANG_HOME'] = [Environment]::GetEnvironmentVariable('ERLANG_HOME', 'Machine') }
+        # A fresh install may move the broker to rabbit@localhost and set the node name for the machine only, which this job does not inherit
+        $nodeName = [Environment]::GetEnvironmentVariable('RABBITMQ_NODENAME', 'Machine')
+        if ($nodeName) { $startInfo.EnvironmentVariables['RABBITMQ_NODENAME'] = $nodeName }
         $process = [System.Diagnostics.Process]::Start($startInfo)
         $stdout = $process.StandardOutput.ReadToEndAsync()
         $stderr = $process.StandardError.ReadToEndAsync()
@@ -417,7 +420,9 @@ if ($hardening -and $Mode -eq 'Fresh') {
     $brokerUsers = Get-RabbitMqUsers
     $listed = "$brokerUsers" -match "(^|\s)$([regex]::Escape($hardening.rabbitMqUser))(\s|$)"
     $ok = $amqpUser -eq $hardening.rabbitMqUser -and $amqpPassword -and $listed
-    Add-Result '16' "RabbitMQ user '$($hardening.rabbitMqUser)' for Apps" $(if ($ok) { 'PASS' } else { 'FAIL' }) "AMQP_USER=$amqpUser, password length $($amqpPassword.Length), rabbitmqctl list_users: $(("$brokerUsers" -replace '\s+', ' ').Trim())"
+    $brokerNode = [Environment]::GetEnvironmentVariable('RABBITMQ_NODENAME', 'Machine')
+    if (-not $brokerNode) { $brokerNode = 'default' }
+    Add-Result '16' "RabbitMQ user '$($hardening.rabbitMqUser)' for Apps" $(if ($ok) { 'PASS' } else { 'FAIL' }) "AMQP_USER=$amqpUser, password length $($amqpPassword.Length), node $brokerNode, rabbitmqctl list_users: $(("$brokerUsers" -replace '\s+', ' ').Trim())"
 } else {
     $query = Invoke-MySqlQuery $dbUser $dbPassword 'SELECT 1' $dbPort
     Add-Result '16' "MySQL DB_USER ($dbUser) with DB_PWD" $(if ($query.Code -eq 0) { 'PASS' } else { 'FAIL' }) "exit $($query.Code)"
