@@ -38,6 +38,17 @@
 # Sourced by install-Docker.sh. Uses installer configuration and shared helpers.
 # Contains Docs adoption, mount preservation, rollback and HTTPS handoff.
 
+# Docs saves its open documents on a stop, which takes longer than Docker's default 10 s (as stop_grace_period in ds.yml).
+DS_STOP_TIMEOUT=60
+
+# Stop timeout for the original Docs container: its own one when that is longer.
+document_server_stop_timeout () {
+	local OWN_TIMEOUT
+	OWN_TIMEOUT=$(jq -r '.[0].Config.StopTimeout // 0' <<<"${DS_CONTAINER_INSPECT}" 2>/dev/null)
+	[[ "${OWN_TIMEOUT}" =~ ^[0-9]+$ ]] && (( OWN_TIMEOUT > DS_STOP_TIMEOUT )) || OWN_TIMEOUT=${DS_STOP_TIMEOUT}
+	echo "${OWN_TIMEOUT}"
+}
+
 # Keep this outside config: configuration refreshes must not replace the return
 # point. The original container holds settings and certificates in its writable
 # layer as well as references to its anonymous volumes.
@@ -362,7 +373,7 @@ detect_existing_document_server () {
 
 	if [ "${PORT_CONFLICT}" = "true" ]; then
 		echo "Stopping ${CONTAINER} to release its published ports; keeping it for rollback."
-		docker stop "${DS_ORIGINAL_ID}" >/dev/null || return 1
+		docker stop -t "$(document_server_stop_timeout)" "${DS_ORIGINAL_ID}" >/dev/null || return 1
 	fi
 
 	DOCUMENT_SERVER_HOST="${DS_ORIGINAL_NAME}"
@@ -635,7 +646,7 @@ migrate_document_server_data () {
 			esac || { echo "Saved Apps data is missing: ${SAVED_PATH}" >&2; return 1; }
 		done < <(jq -r '.paths[]' "${STORAGE}")
 		echo "Reusing saved Apps data; the original Docs data will not be copied again."
-		docker stop "${DS_ORIGINAL_ID}" >/dev/null || return 1
+		docker stop -t "$(document_server_stop_timeout)" "${DS_ORIGINAL_ID}" >/dev/null || return 1
 	else
 		# Driver-backed volumes may unmount when Docs stops. Do not mistake their
 		# empty host mountpoint for the data to copy. Additional mounts can reuse
@@ -648,7 +659,7 @@ migrate_document_server_data () {
 				return 1
 			}
 		done < <(jq -r '.[] | select(.managed != null and .type == "volume") | .source' <<<"${DS_MOUNT_PLAN}")
-		docker stop "${DS_ORIGINAL_ID}" >/dev/null || return 1
+		docker stop -t "$(document_server_stop_timeout)" "${DS_ORIGINAL_ID}" >/dev/null || return 1
 
 		local MOUNT TYPE SRC SUBPATH NAME DEST_SUBDIR SOURCE_PATH TARGET_PATH STORAGE_TMP
 		local COPIED_PATHS=()
