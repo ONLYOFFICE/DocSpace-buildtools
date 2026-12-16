@@ -1,0 +1,10 @@
+<service>
+  <id>OnlyofficeIdentity</id>
+  <name>ONLYOFFICE Identity</name>
+  <startmode>manual</startmode>
+  <executable>%BASE%\..\..\server\common\services\ASC.Identity\bin\Debug\ASC.Identity.exe</executable>
+  <arguments>urls=http://0.0.0.0:8080;http://0.0.0.0:9090 $STORAGE_ROOT=%BASE%\..\..\Data log:dir=%BASE%\..\..\Logs log:name=identity pathToConf=%BASE%\..\config core:products:folder=%BASE%\..\..\server\products</arguments>
+  <log mode="none"/>
+  <delayedAutoStart>true</delayedAutoStart>
+  <onfailure action="restart" delay="5 sec" />
+</service>

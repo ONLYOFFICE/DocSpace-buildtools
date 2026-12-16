@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.onlyoffice.identity</string>
+
+    <key>WorkingDirectory</key>
+    <string>${APPS_ROOT}</string>
+   
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/local/share/dotnet/dotnet</string>
+        <string>server/common/services/ASC.Identity/bin/Debug/ASC.Identity.dll</string>
+        <string>urls=http://0.0.0.0:8080;http://0.0.0.0:9090</string>
+        <string>$STORAGE_ROOT=${APPS_ROOT}/Data</string>
+        <string>log:dir=${APPS_ROOT}/Logs</string>
+        <string>log:name=identity</string>
+        <string>pathToConf=${APPS_ROOT}/buildtools/config</string>
+        <string>core:products:folder=${APPS_ROOT}/server/products</string>
+    </array>
+
+    <key>RunAtLoad</key>
+    <false/>
+
+    <!--<key>StandardErrorPath</key>
+    <string>${APPS_ROOT}/Logs/com.onlyoffice.identity.err</string>-->
+
+    <!--<key>StandardOutPath</key>
+    <string>${APPS_ROOT}/Logs/com.onlyoffice.identity.log</string>-->
+
+    <key>KeepAlive</key>
+    <true/>
+
+</dict>
+</plist>
