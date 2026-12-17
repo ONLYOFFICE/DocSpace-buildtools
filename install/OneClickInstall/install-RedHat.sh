@@ -60,7 +60,8 @@ require_value() {
 while [ "$1" != "" ]; do
     case "$1" in
         -h | '-?' | --help ) ;;
-        -* ) require_value "$1" "$2" ;;
+        # Only whether a value is present goes to the check, a secret value would show in the xtrace output
+        -* ) require_value "$1" "${2:+set}" ;;
     esac
 
 	case $1 in
