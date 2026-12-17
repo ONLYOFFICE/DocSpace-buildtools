@@ -299,6 +299,8 @@ RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retr
     rm -rf ${SRC_PATH}/buildtools
 
 # java build
+# Not used since ASC.Identity moved to .NET: no target depends on build-java or javarun, so BuildKit skips them.
+# Both stages and docker-identity-entrypoint.sh are removed in the next release.
 FROM --platform=$BUILDPLATFORM maven:${MAVEN_VERSION} AS build-java
 ARG SRC_PATH
 

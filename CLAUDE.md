@@ -77,7 +77,7 @@ install/
         apps.profiles.yml     — Profile-based configs (local dev)
         apps.overcome.yml     — Local dev overrides
         dnsmasq.yml           — DNS for local dev
-        build-identity.yml    — ASC.Identity (Java) build
+        identity.dev.yml      — ASC.Identity from the local build (-i)
       supervisor/           — Supervisor configs baked into images:
         stack/                — apps-stack.yml services (dotnet/node/java; dotnet runs the one ASC.Monolith process, port SERVICE_MONOLITH_PORT); start-after-migration.py starts
                                 ASC.Migration.Runner once MySQL is reachable, then the other services

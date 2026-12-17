@@ -48,7 +48,7 @@ install/docker/
 │   │   ├── apps.profiles.yml     #   local-dev application stack
 │   │   ├── apps.overcome.yml     #   local-dev overrides
 │   │   ├── dnsmasq.yml           #   local DNS for development
-│   │   └── build-identity.yml    #   ASC.Identity (Java) build
+│   │   └── identity.dev.yml      #   ASC.Identity from the local build
 │   └── supervisor/            #   supervisor configs baked into images
 │       ├── stack/                 #   apps-stack.yml services (dotnet/node/java)
 │       └── standalone.conf        #   standalone image

@@ -260,6 +260,7 @@ if skip_build == False:
         "common/services/ASC.ClearEvents",
         "common/services/ASC.ApiSystem",
         "common/services/ASC.TelegramService",
+        "common/services/ASC.Identity",
     ]
 
     for service in BACKEND_DOTNETCORE_SERVICES:
@@ -352,8 +353,8 @@ subprocess.run(["docker", "compose", "--env-file", os.path.join(dockerDir, ".env
 
 if identity:
     print("Run identity")
-    subprocess.run(["docker-compose", "--env-file", os.path.join(dockerDir, ".env"), "-f",
-                   os.path.join(dockerDir, "build", "dev", "build-identity.yml"), "up", "-d"])
+    subprocess.run(["docker", "compose", "--env-file", os.path.join(dockerDir, ".env"), "-f",
+                   os.path.join(dockerDir, "build", "dev", "identity.dev.yml"), "up", "-d"])
 
 if opensearch:
     print("Run opensearch")
