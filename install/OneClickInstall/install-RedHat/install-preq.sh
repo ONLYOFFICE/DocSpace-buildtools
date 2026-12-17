@@ -99,22 +99,28 @@ if [ -f "/etc/${package_sysname}/documentserver/nginx/ds.conf.apps.bak" ] \
 	|| [ -f "/etc/${package_sysname}/documentserver/nginx/ds.conf.ssl.bak" ]; then
 	PRESERVE_DOCS=true
 	APPS_ERASING_OPTIONS=()
-	# nodejs is not listed: Docs does not use it, and excluding it would block the Node.js version Apps requires
-	mapfile -t DOCS_RUNTIME_PACKAGES < <(rpm -qa --qf '%{NAME}\n' \
-		| grep -E "^${package_sysname}-documentserver(-de|-ee)?$|^(nginx|mysql|postgresql|redis|valkey|rabbitmq|erlang|ffmpeg)(-|$)")
-	if [ "${#DOCS_RUNTIME_PACKAGES[@]}" -eq 0 ]; then
-		echo "Cannot preserve Docs dependencies: no matching installed packages found. Check the saved Docs state before retrying." >&2
-		exit 1
-	fi
-	# DNF 4 and 5 use different options for resolving installed dependencies.
-	if dnf repoquery --help | grep -q -- --providers-of; then
-		DOCS_RUNTIME_DEPENDENCIES=$(dnf -q --disablerepo='*' repoquery --installed \
-			--providers-of=requires --recursive --qf '%{name}' "${DOCS_RUNTIME_PACKAGES[@]}")
+	# Only what Docs runs on now is excluded, so packages Apps installed itself (Node.js, MySQL, ffmpeg) are still upgraded
+	if DOCS_RUNTIME_LIST=$(docs_runtime_packages) && [ -n "${DOCS_RUNTIME_LIST}" ]; then
+		mapfile -t DOCS_RUNTIME_PACKAGES <<< "${DOCS_RUNTIME_LIST}"
 	else
-		DOCS_RUNTIME_DEPENDENCIES=$(dnf -q --disablerepo='*' repoquery --installed \
-			--requires --resolve --recursive --qf '%{name}' "${DOCS_RUNTIME_PACKAGES[@]}")
+		echo "Warning: the packages Docs runs on could not be determined, so every installed Docs-related server and its dependencies are kept." >&2
+		mapfile -t DOCS_RUNTIME_PACKAGES < <(rpm -qa --qf '%{NAME}\n' \
+			| grep -E "^${package_sysname}-documentserver(-de|-ee)?$|^(nginx|mysql|postgresql|redis|valkey|rabbitmq|erlang)(-|$)")
+		if [ "${#DOCS_RUNTIME_PACKAGES[@]}" -eq 0 ]; then
+			echo "Cannot preserve Docs dependencies: no matching installed packages found. Check the saved Docs state before retrying." >&2
+			exit 1
+		fi
+		# DNF 4 and 5 use different options for resolving installed dependencies.
+		if dnf repoquery --help | grep -q -- --providers-of; then
+			DOCS_RUNTIME_DEPENDENCIES=$(dnf -q --disablerepo='*' repoquery --installed \
+				--providers-of=requires --recursive --qf '%{name}' "${DOCS_RUNTIME_PACKAGES[@]}")
+		else
+			DOCS_RUNTIME_DEPENDENCIES=$(dnf -q --disablerepo='*' repoquery --installed \
+				--requires --resolve --recursive --qf '%{name}' "${DOCS_RUNTIME_PACKAGES[@]}")
+		fi
+		mapfile -t DOCS_RUNTIME_PACKAGES < <(printf '%s\n' "${DOCS_RUNTIME_PACKAGES[@]}" "${DOCS_RUNTIME_DEPENDENCIES}" | awk 'NF' | sort -u)
 	fi
-	mapfile -t DOCS_RUNTIME_PACKAGES < <(printf '%s\n' "${DOCS_RUNTIME_PACKAGES[@]}" "${DOCS_RUNTIME_DEPENDENCIES}" | awk 'NF' | sort -u)
+	echo "Docs packages kept at their installed versions: ${DOCS_RUNTIME_PACKAGES[*]}"
 	for PACKAGE_NAME in "${DOCS_RUNTIME_PACKAGES[@]}"; do
 		DOCS_RPM_OPTIONS+=("--exclude=${PACKAGE_NAME}")
 	done
