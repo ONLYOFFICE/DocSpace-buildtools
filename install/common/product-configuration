@@ -326,11 +326,6 @@ establish_mysql_conn(){
 	json_configuration "${APP_DIR}/apisystem.${ENVIRONMENT}.json" "ConnectionStrings.default.connectionString" "${CONNECTION_STRING}"
 	json_configuration "${USER_CONF}" "migration.enabled" "true"
 
-	env_configuration "$APP_DIR/systemd.env" JDBC_URL "${DB_HOST}:${DB_PORT}"
-	env_configuration "$APP_DIR/systemd.env" JDBC_DATABASE "$DB_NAME"
-	env_configuration "$APP_DIR/systemd.env" JDBC_USER_NAME "$DB_USER"
-	env_configuration "$APP_DIR/systemd.env" JDBC_PASSWORD "$DB_PWD"
-
 	# Every ConnectionString of the runner settings gets the value through the environment, so the password never appears in a command line
 	RUNNER_CONNECTION_STRING="${CONNECTION_STRING}" ${JSON} "$PRODUCT_DIR/services/ASC.Migration.Runner/appsettings.runner.json" -e \
 	"(function set(o){for(var k in o){if(k==='ConnectionString')o[k]=process.env.RUNNER_CONNECTION_STRING;else if(o[k]&&typeof o[k]==='object')set(o[k]);}})(this)" >/dev/null 2>&1
@@ -894,9 +889,10 @@ product_configuration(){
 
 	[ -f "$APP_DIR/systemd.env" ] || touch "$APP_DIR/systemd.env"
 	chmod o-rwx "$APP_DIR/systemd.env"
+	# The Java identity service read these; an update drops them, the database password among them
+	sed -i -E '/^(JDBC_(URL|DATABASE|USER_NAME|PASSWORD)|SPRING_PROFILES_ACTIVE|SPRING_APPLICATION_SIGNATURE_SECRET)=/d' "$APP_DIR/systemd.env"
 
 	env_configuration "$APP_DIR/systemd.env" ENVIRONMENT "${ENVIRONMENT}"
-	env_configuration "$APP_DIR/systemd.env" SPRING_PROFILES_ACTIVE "prod,server"
 	env_configuration "$APP_DIR/systemd.env" API_HOST "http://127.0.0.1:8092"
 	env_configuration "$APP_DIR/systemd.env" AI_SERVICE_URL "http://127.0.0.1:5157"
 	env_configuration "$APP_DIR/systemd.env" DOCSPACE_INTERNAL "true"
@@ -913,7 +909,6 @@ product_configuration(){
 	json_configuration "${USER_CONF}" "core.base-domain" "${APP_HOST}"
 	json_configuration "${APP_DIR}/apisystem.${ENVIRONMENT}.json" "core.base-domain" "${APP_HOST}"
 
-	env_configuration "$APP_DIR/systemd.env" SPRING_APPLICATION_SIGNATURE_SECRET "${CORE_MACHINEKEY}"
 	env_configuration "$APP_DIR/systemd.env" SPRING_APPLICATION_ENCRYPTION_SECRET "${ENCRYPTION_SECRET:-$(generate_key "encryption")}"
 
 	echo "OK"

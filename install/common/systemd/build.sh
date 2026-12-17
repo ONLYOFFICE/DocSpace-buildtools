@@ -49,7 +49,6 @@ STORAGE_ROOT="/var/www/${PACKAGE_SYSNAME}/Data"
 LOG_DIR="/var/log/${PACKAGE_SYSNAME}/${PRODUCT}"
 DOTNET_RUN="/usr/bin/dotnet"
 NODE_RUN="/usr/bin/node"
-JAVA_RUN="/usr/bin/java -jar"
 APP_URLS="http://127.0.0.1"
 SYSTEMD_ENVIRONMENT_FILE="${PATH_TO_CONF}/systemd.env"
 CORE=" --core:products:folder=${PRODUCT_DIR}/products --core:products:subfolder=server"
@@ -246,10 +245,6 @@ reassign_values (){
   elif [[ "${EXEC_FILE}" == *".js" ]]; then
 	SERVICE_TYPE="simple"
 	EXEC_START="${NODE_RUN} ${WORK_DIR}${EXEC_FILE} --app.hostname=127.0.0.1 --app.port=${SERVICE_PORT} --app.appsettings=${PATH_TO_CONF} --app.environment=\${ENVIRONMENT}"
-  elif [[ "${EXEC_FILE}" == *".jar" ]]; then
-	SYSTEMD_ENVIRONMENT="SPRING_APPLICATION_NAME=${SPRING_APPLICATION_NAME} SERVER_ADDRESS=127.0.0.1 SERVER_PORT=${SERVICE_PORT} GRPC_SERVER_ADDRESS=127.0.0.1 LOG_FILE_PATH=${LOG_DIR}/${SERVICE_NAME}.log"
-	SERVICE_TYPE="notify"
-	EXEC_START="${JAVA_RUN} ${WORK_DIR}${EXEC_FILE}"
   elif [[ "${SERVICE_NAME}" = "migration-runner" ]]; then
 	SERVICE_TYPE="simple"
 	RESTART="on-failure"
