@@ -1265,6 +1265,35 @@ install_fluent_bit () {
 	fi
 }
 
+# Creates the index pattern of the Fluent Bit logs on @timestamp, so Discover shows them without Dashboards Management; an existing one is kept
+setup_dashboards_index_pattern () {
+	local CONTAINER INDEX="${OPENSEARCH_INDEX:-"${PACKAGE_SYSNAME}-fluent-bit"}" URL="http://localhost:5601/dashboards" STATUS DEADLINE=$((SECONDS + 300))
+	CONTAINER=$(get_env_parameter "DASHBOARDS_CONTAINER_NAME" | sed "s/\${CONTAINER_PREFIX}/${PACKAGE_SYSNAME}-/g")
+	echo -n "Creating the ${INDEX} index pattern in Dashboards... "
+
+	# The Dashboards image ships curl for its health check
+	until docker exec "${CONTAINER}" curl -sf -o /dev/null --max-time 10 "${URL}/api/status" >/dev/null 2>&1; do
+		[ "${SECONDS}" -lt "${DEADLINE}" ] || { echo "skipped, Dashboards does not answer; create it in Dashboards Management"; return 0; }
+		sleep 10
+	done
+
+	# A pattern made by hand in Dashboards Management has a random id, so it is found by its title
+	if docker exec "${CONTAINER}" curl -sf --max-time 30 "${URL}/api/saved_objects/_find?type=index-pattern&fields=title&per_page=10000" 2>/dev/null \
+		| tr -d ' \n' | grep -qF "\"title\":\"${INDEX}\""; then
+		echo "already exists"
+		return 0
+	fi
+
+	STATUS=$(docker exec "${CONTAINER}" curl -s -o /dev/null -w '%{http_code}' --max-time 30 -X POST "${URL}/api/saved_objects/index-pattern/${INDEX}" \
+		-H 'osd-xsrf: true' -H 'Content-Type: application/json' \
+		-d "{\"attributes\":{\"title\":\"${INDEX}\",\"timeFieldName\":\"@timestamp\"}}")
+	case "${STATUS}" in
+		200) echo "OK" ;;
+		409) echo "already exists" ;;
+		*) echo "skipped, HTTP ${STATUS:-none}; create it in Dashboards Management" ;;
+	esac
+}
+
 # Waits for the container that runs ASC.Migration.Runner (healthy for standalone/stack, exit code 0 for migration-runner): a restart mid-migration breaks the schema for good.
 wait_for_migration () {
 	local CONTAINER="$1" STATE RESULT RUNNER_SEEN="" DEADLINE=$((SECONDS + 1800))
@@ -1811,6 +1840,10 @@ start_installation () {
 		install_document_server
 
 		install_product
+
+		if [ "$INSTALL_FLUENT_BIT" == "true" ]; then
+			setup_dashboards_index_pattern
+		fi
 	fi
 
 	# Also clear this when a resumed installation is detected as an update.

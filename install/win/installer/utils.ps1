@@ -1695,6 +1695,73 @@ function ResetPrerequisiteServicePriority {
     }
 }
 
+# Sends a request to the local OpenSearch Dashboards, bypassing any proxy; returns the HTTP status code (0 when nothing answers) and the response body.
+function InvokeDashboardsRequest {
+    param ([string]$Path, [string]$Method = 'GET', [string]$Body)
+    $Result = [pscustomobject]@{ Status = 0; Content = '' }
+    try {
+        $Request = [System.Net.HttpWebRequest]::Create("http://127.0.0.1:5601/dashboards$Path")
+        $Request.Method = $Method
+        $Request.Proxy = $null
+        $Request.Timeout = 30000
+        # Dashboards refuses API writes without its XSRF header
+        $Request.Headers.Add('osd-xsrf', 'true')
+        if ($Body) {
+            $Bytes = [Text.Encoding]::UTF8.GetBytes($Body)
+            $Request.ContentType = 'application/json'
+            $Stream = $Request.GetRequestStream()
+            try { $Stream.Write($Bytes, 0, $Bytes.Length) } finally { $Stream.Close() }
+        }
+        $Response = $Request.GetResponse()
+    }
+    catch [System.Net.WebException] { $Response = $_.Exception.Response }
+    catch { $Response = $null }
+    if ($Response) {
+        try {
+            $Result.Status = [int]$Response.StatusCode
+            $Reader = New-Object System.IO.StreamReader($Response.GetResponseStream())
+            try { $Result.Content = $Reader.ReadToEnd() } finally { $Reader.Close() }
+        }
+        catch { }
+        finally { $Response.Close() }
+    }
+    $Result
+}
+
+# Creates the index pattern of the Fluent Bit logs on @timestamp, so Discover shows them without Dashboards Management; an existing one is kept.
+function CreateDashboardsIndexPattern {
+    $Index = "$(AI_GetMsiProperty OPENSEARCH_INDEX)".Trim()
+    if (-not $Index) { $Index = 'onlyoffice-fluent-bit' }
+    $Service = Get-Service -Name 'OpenSearchDashboards' -ErrorAction SilentlyContinue
+    if (-not $Service -or $Service.Status -ne 'Running') {
+        Write-Output "The OpenSearchDashboards service is not running, the $Index index pattern is not created; create it in Dashboards Management."
+        return
+    }
+    $Deadline = (Get-Date).AddMinutes(5)
+    while ((InvokeDashboardsRequest '/api/status').Status -ne 200) {
+        if ((Get-Date) -gt $Deadline) {
+            Write-Output "OpenSearch Dashboards does not answer, the $Index index pattern is not created; create it in Dashboards Management."
+            return
+        }
+        Start-Sleep -Seconds 10
+    }
+    # A pattern made by hand in Dashboards Management has a random id, so it is found by its title
+    $Existing = InvokeDashboardsRequest '/api/saved_objects/_find?type=index-pattern&fields=title&per_page=10000'
+    if ($Existing.Status -eq 200) {
+        $Titles = @(($Existing.Content | ConvertFrom-Json).saved_objects | ForEach-Object { $_.attributes.title })
+        if ($Titles -contains $Index) {
+            Write-Output "The $Index index pattern already exists in OpenSearch Dashboards."
+            return
+        }
+    }
+    $Body = @{ attributes = @{ title = $Index; timeFieldName = '@timestamp' } } | ConvertTo-Json -Compress
+    $Status = (InvokeDashboardsRequest "/api/saved_objects/index-pattern/$Index" 'POST' $Body).Status
+    switch ($Status) {
+        200 { Write-Output "The $Index index pattern is created in OpenSearch Dashboards." }
+        409 { Write-Output "The $Index index pattern already exists in OpenSearch Dashboards." }
+        default { Write-Output "Unable to create the $Index index pattern in OpenSearch Dashboards (HTTP $Status); create it in Dashboards Management." }
+    }
+}
 
 if (Get-Command -Name $FunctionName -CommandType Function -ErrorAction SilentlyContinue) {
     # Call the function dynamically
