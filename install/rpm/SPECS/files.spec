@@ -78,12 +78,6 @@
 %dir %{buildpath}/products/
 %dir %{buildpath}/products/ASC.People/
 
-%files socket
-%defattr(-, %{package_sysname}, %{package_sysname}, -)
-%{buildpath}/services/ASC.Socket.IO/
-%attr(644, root, root) /usr/lib/systemd/system/%{product}-socket.service
-%dir %{buildpath}/services/
-
 %files ai-chat
 %defattr(-, %{package_sysname}, %{package_sysname}, -)
 %{buildpath}/services/ASC.AI.Chat/

@@ -49,7 +49,7 @@ config/                     — Application configuration (~30 JSON + nginx)
   autofac*.json             — DI container (base, consumers, products)
   storage.json              — Storage backend
   externalresources*.json   — CDN/external URLs (base, developer, enterprise)
-  redis.json / rabbitmq.json / elastic.json / socket.json / notify.json
+  redis.json / rabbitmq.json / elastic.json / notify.json
   nlog.config               — Structured logging (NLog)
   dnsmasq.conf              — DNS for local dev
   nginx/                    — Nginx configs + includes/ + sites-enabled/
@@ -119,7 +119,7 @@ install/
 
 run/                        — Per-service dev launchers (~25 services, .bat + WinSW .xml; macos/ launchd .plist)
                               WebApi, Files, People, Notify, Backup, AI, Identity, etc.
-scripts/                    — Service startup: aichat, identity, socketio, ssoauth, webdav (.sh + .bat)
+scripts/                    — Service startup: aichat, identity, ssoauth, webdav (.sh + .bat)
 start/                      — Dev lifecycle: start/stop/restart (.sh + .bat + .py)
 build/                      — Build and deploy scripts: build*.sh/.bat, build.backend.docker.py, buildAndDeploy, publish
 migrations/                 — runMigrations*.sh/.bat, createMigrations.bat

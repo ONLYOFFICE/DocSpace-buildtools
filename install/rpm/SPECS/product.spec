@@ -63,7 +63,6 @@ Requires:       %name-notify = %version-%release
 Requires:       %name-people-server = %version-%release
 Requires:       %name-proxy = %version-%release
 Requires:       %name-plugins = %version-%release
-Requires:       %name-socket = %version-%release
 Requires:       %name-ai-chat = %version-%release
 Requires:       %name-ssoauth = %version-%release
 Requires:       %name-telegram = %version-%release
@@ -112,6 +111,8 @@ cp -rf %{SOURCE0} .
 
 if [ "$1" -eq 2 ]; then
     systemctl stop '%{product}-*.service' >/dev/null 2>&1 || true
+    # (DS v4.1.0) Socket.IO moved into the studio service: the obsoleted socket package leaves its unit enabled
+    systemctl disable %{product}-socket.service >/dev/null 2>&1 || true
     systemctl daemon-reload >/dev/null 2>&1 || true
 fi
 

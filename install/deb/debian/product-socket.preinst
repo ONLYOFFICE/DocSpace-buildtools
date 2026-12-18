@@ -1,0 +1,14 @@
+#!/bin/bash
+#
+# see: dh_installdeb(1)
+
+set -e
+
+# (DS v4.1.0) Socket.IO moved into the studio service: an upgrade does not stop the old service by itself
+if [ "$1" = "upgrade" ]; then
+    systemctl disable --now {{product}}-socket.service >/dev/null 2>&1 || true
+fi
+
+#DEBHELPER#
+
+exit 0

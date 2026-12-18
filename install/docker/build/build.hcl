@@ -53,13 +53,6 @@ target "onlyoffice-people-server" {
   tags       = ["${REPO}/${DOCKER_IMAGE_PREFIX}-people-server:${DOCKER_TAG}"]
 }
 
-target "onlyoffice-socket" {
-  context    = "build"
-  dockerfile = "${DOCKERFILE}"
-  target     = "socket"
-  tags       = ["${REPO}/${DOCKER_IMAGE_PREFIX}-socket:${DOCKER_TAG}"]
-}
-
 target "onlyoffice-ai-chat" {
   context    = "build"
   dockerfile = "${DOCKERFILE}"
@@ -264,7 +257,6 @@ group "default" {
     "onlyoffice-people-server",
     "onlyoffice-router",
     "onlyoffice-sdk",
-    "onlyoffice-socket",
     "onlyoffice-ai-chat",
     "onlyoffice-ssoauth",
     "onlyoffice-studio",
@@ -307,7 +299,6 @@ group "node-services" {
     "onlyoffice-doceditor",
     "onlyoffice-login",
     "onlyoffice-router",
-    "onlyoffice-socket",
     "onlyoffice-ai-chat",
     "onlyoffice-ssoauth",
   ]

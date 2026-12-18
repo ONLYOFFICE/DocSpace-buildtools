@@ -217,7 +217,6 @@ RUN SERVICES="${SRC_PATH}/publish-${TARGETARCH}/services" && \
 FROM node:${NODE_VERSION} AS build-node-services
 ARG SRC_PATH
 WORKDIR ${SRC_PATH}/server
-COPY --from=src ${SRC_PATH}/server/common/ASC.Socket.IO ./common/ASC.Socket.IO
 COPY --from=src ${SRC_PATH}/server/common/ASC.SsoAuth ./common/ASC.SsoAuth
 COPY --from=src ${SRC_PATH}/server/common/ASC.AI.Chat ./common/ASC.AI.Chat
 
@@ -227,7 +226,7 @@ COPY --from=src ${SRC_PATH}/server/common/ASC.AI.Chat ./common/ASC.AI.Chat
 # Node runs under QEMU here for arm64 and Node.js 26 now and then dies there with SIGILL, so the npm and yarn installs go through retry
 RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
     set -e; command -v yarn >/dev/null || { retry npm install -g yarn@1.22.22 && npm cache clean --force; }; \
-    for svc in ASC.Socket.IO ASC.SsoAuth ASC.AI.Chat; do \
+    for svc in ASC.SsoAuth ASC.AI.Chat; do \
     (cd ${SRC_PATH}/server/common/$svc && retry yarn install --immutable && retry yarn workspaces focus --production) || exit; \
     done && \
     yarn cache clean --all && \
@@ -508,7 +507,6 @@ RUN sed -i 's/127.0.0.1:5010/$service_api_system/' /etc/nginx/conf.d/onlyoffice.
     sed -i 's/127.0.0.1:5000/$service_api/' /etc/nginx/conf.d/onlyoffice.conf && \
     sed -i 's/127.0.0.1:5003/$service_studio/' /etc/nginx/conf.d/onlyoffice.conf && \
     sed -i 's/127.0.0.1:5157/$service_ai/' /etc/nginx/conf.d/onlyoffice.conf && \
-    sed -i 's/127.0.0.1:9899/$service_socket/' /etc/nginx/conf.d/onlyoffice.conf && \
     sed -i 's/127.0.0.1:9837/$service_ai_chat/' /etc/nginx/conf.d/onlyoffice.conf && \
     sed -i 's/127.0.0.1:9834/$service_sso/' /etc/nginx/conf.d/onlyoffice.conf && \
     sed -i 's/127.0.0.1:5013/$service_doceditor/' /etc/nginx/conf.d/onlyoffice.conf && \
@@ -643,13 +641,6 @@ WORKDIR ${BUILD_PATH}/products/ASC.AI/service/
 COPY --from=build-dotnet-store --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.AI.Worker/service/ .
 
 CMD ["ASC.AI.Worker.dll", "ASC.AI.Worker", "core:eventBus:subscriptionClientName=asc_event_bus_ai_service_queue"] 
-
-## ASC.Socket.IO ##
-FROM noderun AS socket
-WORKDIR ${BUILD_PATH}/services/ASC.Socket.IO/
-COPY --from=build-node-services --chown=onlyoffice:onlyoffice ${SRC_PATH}/server/common/ASC.Socket.IO .
-
-CMD  ["server.js", "ASC.Socket.IO"]
 
 ## ASC.AI.Chat ##
 FROM noderun AS ai-chat
@@ -807,7 +798,6 @@ COPY --from=build-node-shared --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish/
 COPY --from=build-node-shared --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish/web/management/ ${BUILD_PATH}/products/ASC.Management/management/
 COPY --from=build-node-shared --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish/web/sdk/ ${BUILD_PATH}/products/ASC.Sdk/sdk/
 COPY --from=build-node-shared --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish/web/node_modules/ ${BUILD_PATH}/node_modules/
-COPY --from=build-node-services --chown=onlyoffice:onlyoffice ${SRC_PATH}/server/common/ASC.Socket.IO ${BUILD_PATH}/services/ASC.Socket.IO/
 COPY --from=build-node-services --chown=onlyoffice:onlyoffice ${SRC_PATH}/server/common/ASC.AI.Chat ${BUILD_PATH}/services/ASC.AI.Chat/
 COPY --from=build-node-services --chown=onlyoffice:onlyoffice ${SRC_PATH}/server/common/ASC.SsoAuth ${BUILD_PATH}/services/ASC.SsoAuth/
 
@@ -896,7 +886,6 @@ COPY --from=src ${SRC_PATH}/buildtools/install/docker/config/nginx/proxy/letsenc
 COPY --from=node-bin /usr/local/bin/node /usr/local/bin/node
 COPY --from=build-node --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish/web/ ${BUILD_PATH}/
 COPY --from=build-node --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish/static ${BUILD_PATH}/build
-COPY --from=build-node-services --chown=onlyoffice:onlyoffice ${SRC_PATH}/server/common/ASC.Socket.IO ${SRC_PATH}/publish/services/ASC.Socket.IO
 COPY --from=build-node-services --chown=onlyoffice:onlyoffice ${SRC_PATH}/server/common/ASC.SsoAuth ${SRC_PATH}/publish/services/ASC.SsoAuth
 COPY --from=build-node-services --chown=onlyoffice:onlyoffice ${SRC_PATH}/server/common/ASC.AI.Chat ${SRC_PATH}/publish/services/ASC.AI.Chat
 # Release plugins stay outside the app_data volume; the entrypoint syncs them into it

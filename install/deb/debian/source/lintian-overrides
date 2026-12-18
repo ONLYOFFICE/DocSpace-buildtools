@@ -3,6 +3,8 @@
 embedded-javascript-library * [var/www/{{package_sysname}}/{{product}}/*/node_modules/*]
 unusual-interpreter */node_modules/*
 statically-linked-binary [var/www/{{package_sysname}}/{{product}}/*/node_modules/*]
+# Test fixtures of bundled modules (express-handlebars spec/fixtures/*-latin1.handlebars) are latin1 on purpose
+national-encoding [var/www/{{package_sysname}}/{{product}}/*/node_modules/*]
 
 # The use of the /var/www directory is caused by its past history as the default document root
 dir-or-file-in-var-www
