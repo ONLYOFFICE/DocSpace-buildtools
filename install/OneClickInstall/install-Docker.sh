@@ -1630,8 +1630,10 @@ dependency_installation() {
 		install_package jq
 	fi
 
-	if ! is_command_exists docker || [ "$(docker --version | awk -F'[ ,.]' '{print $3}')" -lt 18 ]; then
-		[ "${OFFLINE_INSTALLATION}" = "false" ] && install_docker || { echo "docker not installed or outdated version"; exit 1; }
+	# The images ship zstd-compressed layers, which Docker pulls since 23; the Readme asks for 24
+	if ! is_command_exists docker || [ "$(docker --version | awk -F'[ ,.]' '{print $3}')" -lt 24 ]; then
+		is_command_exists docker && echo "Docker $(docker --version | awk -F'[ ,]' '{print $3}') is older than 24, which the zstd-compressed images need"
+		[ "${OFFLINE_INSTALLATION}" = "false" ] && install_docker || { echo "docker not installed or older than 24"; exit 1; }
 	else
 		systemctl start docker
 	fi

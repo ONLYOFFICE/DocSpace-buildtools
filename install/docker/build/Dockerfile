@@ -179,7 +179,11 @@ RUN set -eux; \
     for ARCH in amd64 arm64; do \
         [ -n "$(ls -A "${SRC_PATH}/publish-${ARCH}/services/ASC.Monolith/service/DocStore" 2>/dev/null)" ] || \
             { echo "DocStore is missing from the ${ARCH} Monolith publish output" >&2; exit 1; }; \
-    done
+    done; \
+    # librdkafka builds that never load on Ubuntu (the per-service images keep them, dotnetstore checks every asset of deps.json): the Alpine one, and on x64 librdkafka.so,
+    # which needs the RHEL name libsasl2.so.3, so Confluent.Kafka falls back to centos8-librdkafka.so there; arm64 has no centos8 build and keeps librdkafka.so
+    find "${SRC_PATH}"/publish-*/services -type f -name 'alpine-librdkafka.so' -delete; \
+    find "${SRC_PATH}"/publish-*/services -type f -name 'centos8-librdkafka.so' -execdir rm -f librdkafka.so \;
 
 # ASC.Site.Core build
 FROM build-dotnet-base AS build-site-core
@@ -230,7 +234,10 @@ RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retr
     (cd ${SRC_PATH}/server/common/$svc && retry yarn install --immutable && retry yarn workspaces focus --production) || exit; \
     done && \
     yarn cache clean --all && \
-    find ${SRC_PATH}/server/common -regextype posix-extended -type f \( -regex '.*\.(js|mjs|cjs|css|ts|mts|cts)\.map' -o \( -path '*/node_modules/*' -regex '.*\.d\.[cm]?ts' \) \) -delete
+    find ${SRC_PATH}/server/common -regextype posix-extended -type f \( -regex '.*\.(js|mjs|cjs|css|ts|mts|cts)\.map' -o \( -path '*/node_modules/*' -regex '.*\.d\.[cm]?ts' \) \) -delete && \
+    # The yarn release and install state (.yarn) and the AI.Chat package tarball are needed only by the install; .yarnrc.yml installs esbuild for both CPUs (Bug 84155), the image keeps its own
+    rm -rf ${SRC_PATH}/server/common/*/.yarn ${SRC_PATH}/server/common/*/*.tgz \
+        "${SRC_PATH}/server/common/ASC.AI.Chat/node_modules/@esbuild/linux-$([ "$(dpkg --print-architecture)" = amd64 ] && echo arm64 || echo x64)"
 
 # build frondend from client
 FROM --platform=$BUILDPLATFORM node:${NODE_VERSION} AS build-node
@@ -253,6 +260,9 @@ RUN (command -v corepack >/dev/null || npm install -g corepack) && \
     # Source maps, type declarations inside node_modules and translation tool metadata (locales/.meta) are not needed at runtime
     find ${SRC_PATH}/publish/web -regextype posix-extended -type f \( -regex '.*\.(js|mjs|cjs|css|ts|mts|cts)\.map' -o \( -path '*/node_modules/*' -regex '.*\.d\.[cm]?ts' \) \) -delete && \
     find ${SRC_PATH}/publish/web -type d -path '*/locales/.meta' -prune -exec rm -rf {} + && \
+    # File-trace manifests (.nft.json) and the build tools the trace pulls in (bundlers, Sass, the React compiler, sharp: image optimization is off or unused) are not loaded at runtime
+    find ${SRC_PATH}/publish/web -type f -name '*.nft.json' -delete && \
+    find ${SRC_PATH}/publish/web -type d -path '*/node_modules/.pnpm' -prune -exec sh -c 'cd "$1" && rm -rf @img+sharp* sharp@* @esbuild+* esbuild@* webpack@* sass@* babel-plugin-react-compiler@* terser@* minimizer-webpack-plugin@*' _ {} \; && \
     rm -rf "$(pnpm store path)" /root/.cache ${SRC_PATH}/client ${SRC_PATH}/buildtools
 
 RUN find "${SRC_PATH}/publish/web" -mindepth 4 -maxdepth 4 -name ".next" -type d | \
@@ -276,6 +286,20 @@ RUN set -eux; \
         if diff -rq --no-dereference "${WEB}/${APP}/node_modules" "${WEB}/node_modules" | grep -v "^Only in ${WEB}/node_modules"; then exit 1; fi; \
         rm -rf "${WEB}/${APP}/node_modules"; \
         ln -s "${BUILD_PATH}/node_modules" "${WEB}/${APP}/node_modules"; \
+    done
+
+# The standalone image (deploy:preview) runs nginx and the Next.js apps together: nginx serves /var/www/build/<app>/static and the apps reach the same files through a symlink
+FROM build-node AS build-node-standalone
+ARG SRC_PATH
+ARG BUILD_PATH
+RUN set -eux; \
+    for NEXT_STATIC in "${SRC_PATH}"/publish/web/apps/packages/*/.next/static; do \
+        APP_NAME=$(basename "$(dirname "$(dirname "$NEXT_STATIC")")"); \
+        # The build manifests under static/<buildId> are served by Next.js only, the build copy gets them so that the symlink resolves them too
+        cp -a --update=none "${NEXT_STATIC}/." "${SRC_PATH}/publish/static/${APP_NAME}/static/"; \
+        diff -r "${NEXT_STATIC}" "${SRC_PATH}/publish/static/${APP_NAME}/static"; \
+        rm -rf "${NEXT_STATIC}"; \
+        ln -s "${BUILD_PATH}/build/${APP_NAME}/static" "${NEXT_STATIC}"; \
     done
 
 # build plugins
@@ -352,7 +376,7 @@ RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retr
     retry apt-get install --no-install-recommends -yq ca-certificates libgcc-s1 libicu74 libssl3t64 libstdc++6 tzdata tzdata-legacy && \
     ln -s /usr/share/dotnet/dotnet /usr/bin/dotnet && \
     dotnet --list-runtimes && \
-    retry apt-get install --no-install-recommends -yq adduser nano curl libgdiplus iproute2 python3-requests python3-netaddr python3-jsonpath-ng && \
+    retry apt-get install --no-install-recommends -yq adduser nano curl libgdiplus iproute2 python3-requests python3-jsonpath-ng && \
     addgroup --system --gid 107 onlyoffice && \
     adduser -uid 104 --quiet --home /var/www/onlyoffice --system --gid 107 onlyoffice && \
     mkdir -p /var/log/onlyoffice /app/onlyoffice/data && \
@@ -383,7 +407,7 @@ ENV APP_STORAGE_ROOT=/app/onlyoffice/data/ \
 
 RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
     retry apt-get -y update && \
-    retry apt-get install --no-install-recommends -yq adduser nano curl iproute2 python3-requests python3-netaddr python3-jsonpath-ng && \
+    retry apt-get install --no-install-recommends -yq adduser nano curl iproute2 python3-requests python3-jsonpath-ng && \
     addgroup --system --gid 107 onlyoffice && \
     adduser -uid 104 --quiet --home /var/www/onlyoffice --system --gid 107 onlyoffice && \
     mkdir -p /var/log/onlyoffice /app/onlyoffice/data /var/www /run && \
@@ -820,6 +844,19 @@ COPY --from=build-java --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish/service
 CMD ["supervisord", "-n"]
 
 FROM node:${NODE_PATCH_VERSION}-bookworm-slim AS node-bin
+# The symbol table is for debuggers only; the dynamic symbols native addons link against stay
+RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
+    set -eux; \
+    retry apt-get update; \
+    retry apt-get install -y --no-install-recommends binutils; \
+    strip --strip-unneeded /usr/local/bin/node; \
+    # Node runs under QEMU here for arm64 and now and then dies there with SIGILL
+    retry node --version
+
+# The CDS archives for heaps without compressed oops and for compact object headers serve JVM flags the Identity service does not use
+FROM eclipse-temurin:${JAVA_RUN_VERSION} AS jre-standalone
+RUN rm -f /opt/java/openjdk/lib/server/classes_coh.jsa /opt/java/openjdk/lib/server/classes_nocoops.jsa /opt/java/openjdk/lib/server/classes_nocoops_coh.jsa && \
+    test -f /opt/java/openjdk/lib/server/classes.jsa
 
 FROM ${MCP_IMAGE} AS mcp
 
@@ -847,6 +884,10 @@ RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retr
     echo "deb [arch=$TARGETARCH signed-by=/usr/share/keyrings/openresty.gpg] https://openresty.org/package/$([ "$TARGETARCH" = arm64 ] && echo arm64/)ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") main" > /etc/apt/sources.list.d/openresty.list; \
     retry apt-get update; \
     retry apt-get install -y --no-install-recommends openresty; \
+    # gnupg and wget were needed for the OpenResty key only; of the MySQL client tools the entrypoint runs just mysql
+    apt-get purge -y --auto-remove gnupg wget; \
+    find /usr/bin -maxdepth 1 \( -name 'mysql?*' -o -name 'myisam*' \) -delete; \
+    mysql --version; \
     # let the unprivileged onlyoffice user bind :80, then prepare nginx dirs
     setcap 'cap_net_bind_service=+ep' /usr/local/openresty/nginx/sbin/nginx; \
     mkdir -p /var/log/nginx /var/log/openresty /var/log/supervisor /etc/nginx/conf.d /etc/nginx/includes /etc/nginx/templates /etc/letsencrypt /letsencrypt; \
@@ -884,8 +925,8 @@ COPY --from=src ${SRC_PATH}/buildtools/install/docker/config/nginx/proxy/letsenc
 
 # nodejs static and dynamic files
 COPY --from=node-bin /usr/local/bin/node /usr/local/bin/node
-COPY --from=build-node --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish/web/ ${BUILD_PATH}/
-COPY --from=build-node --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish/static ${BUILD_PATH}/build
+COPY --from=build-node-standalone --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish/web/ ${BUILD_PATH}/
+COPY --from=build-node-standalone --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish/static ${BUILD_PATH}/build
 COPY --from=build-node-services --chown=onlyoffice:onlyoffice ${SRC_PATH}/server/common/ASC.SsoAuth ${SRC_PATH}/publish/services/ASC.SsoAuth
 COPY --from=build-node-services --chown=onlyoffice:onlyoffice ${SRC_PATH}/server/common/ASC.AI.Chat ${SRC_PATH}/publish/services/ASC.AI.Chat
 # Release plugins stay outside the app_data volume; the entrypoint syncs them into it
@@ -899,7 +940,7 @@ COPY --from=build-dotnet-standalone ${SRC_PATH}/publish-${TARGETARCH}/services/A
 ENV JAVA_HOME=/opt/java
 ENV PATH=/opt/java/bin:${PATH}
 
-COPY --from=javarun /opt/java/openjdk /opt/java
+COPY --from=jre-standalone /opt/java/openjdk /opt/java
 COPY --from=build-java --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish/services/ASC.Identity.minified/app.jar ${SRC_PATH}/publish/services/ASC.Identity.minified/app.jar
 
 # mcp

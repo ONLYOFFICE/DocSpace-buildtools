@@ -1,6 +1,6 @@
 import json, sys, os, re, time, requests, threading, shutil, fileinput, subprocess, signal
 from jsonpath_ng.ext import parse
-from netaddr import IPNetwork
+import ipaddress
 
 def require_env(name):
     return os.environ.get(name) or (_ for _ in ()).throw(RuntimeError(f"{name} must be set"))
@@ -377,7 +377,7 @@ if MCP_ENDPOINT:
 
 _ip_match = re.search(r'inet (\S+)', subprocess.check_output(['ip', '-4', '-o', 'addr', 'show', 'scope', 'global'], text=True))
 iface_cidr = _ip_match.group(1) if _ip_match else "127.0.0.1/8"
-knownNetwork = [str(IPNetwork(iface_cidr).cidr)]
+knownNetwork = [str(ipaddress.ip_interface(iface_cidr).network)]
 knownProxies = ["127.0.0.1"]
 
 if APP_KNOWN_NETWORKS:
