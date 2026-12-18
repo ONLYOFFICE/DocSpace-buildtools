@@ -672,6 +672,9 @@ setup_dashboards() {
 		/usr/share/opensearch-dashboards/bin/opensearch-dashboards-plugin remove securityDashboards --allow-root > /dev/null 2>&1
 	fi
 
+	# Bind to IPv4 loopback: the default localhost may resolve to ::1 only, while the proxy connects to 127.0.0.1:5601
+	sed 's_.*\(server.host:\).*_\1 "127.0.0.1"_' -i ${DASHBOARDS_CONF_PATH}
+
 	# set basePath variable to get access to Dashboards from a remote host
 	sed 's_.*\(server.basePath:\).*_\1 "/dashboards"_' -i ${DASHBOARDS_CONF_PATH}
 	sed 's_.*\(server.rewriteBasePath:\).*_\1 "true"_' -i ${DASHBOARDS_CONF_PATH}
