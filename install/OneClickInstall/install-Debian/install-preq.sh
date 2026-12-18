@@ -148,6 +148,8 @@ if [ "$DIST" = "ubuntu" ]; then
 	install -m 644 "${REDIS_KEY_TMP}" /usr/share/keyrings/redis.gpg
 	rm -f "${REDIS_KEY_TMP}"
 	echo "deb [signed-by=/usr/share/keyrings/redis.gpg] https://packages.redis.io/deb ${DISTRIB_CODENAME} main" | tee /etc/apt/sources.list.d/redis.list
+	# The re-signed repository also changed its Origin, which a later plain apt-get update refuses; accept it for this repository only
+	apt-get -o DPkg::Lock::Timeout=60 -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/redis.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 --allow-releaseinfo-change -y update
 fi
 
 curl -fsSL https://openresty.org/package/pubkey.gpg | gpg --batch --yes --dearmor -o /usr/share/keyrings/openresty.gpg
