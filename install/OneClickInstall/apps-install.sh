@@ -61,7 +61,8 @@ done
 while [ "$1" != "" ]; do
     case "$1" in
         -h | '-?' | --help | docker | package ) ;;
-        -* ) require_value "$1" "$2" ;;
+        # Only whether a value is present goes to the check, a secret value would show in the xtrace output
+        -* ) require_value "$1" "${2:+set}" ;;
     esac
 
 	case $1 in
