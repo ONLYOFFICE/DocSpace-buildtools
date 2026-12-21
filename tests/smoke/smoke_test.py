@@ -34,6 +34,8 @@ DEPLOYMENT_MODE = os.environ.get('DEPLOYMENT_MODE', '')
 STATE_FILE = os.environ.get('SMOKE_STATE_FILE')
 DASHBOARDS_USERNAME = os.environ.get('DASHBOARDS_USERNAME')
 DASHBOARDS_PASSWORD = os.environ.get('DASHBOARDS_PASSWORD')
+# Index Fluent Bit ships the Apps logs to (OPENSEARCH_INDEX of the installers)
+FLUENT_BIT_INDEX = os.environ.get('OPENSEARCH_INDEX', 'onlyoffice-fluent-bit')
 
 # tests of the Docker deployments only; package installs run this file without DEPLOYMENT_MODE
 docker_only = pytest.mark.skipif(not DEPLOYMENT_MODE, reason='runs on Docker deployments only')
@@ -278,9 +280,9 @@ def authenticate():
     assert status == 200 and body.get('response', {}).get('token'), f"authentication failed: HTTP {status}"
     state['token'] = body['response']['token']
 
-def http_request(url, headers=None, timeout=60, method='GET'):
+def http_request(url, headers=None, timeout=60, method='GET', data=None):
     """Fetch any URL; returns (status, body bytes) and does not raise on HTTP errors."""
-    request = urllib.request.Request(url, headers=headers or {}, method=method)
+    request = urllib.request.Request(url, headers=headers or {}, method=method, data=data)
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return response.status, response.read()
@@ -860,10 +862,36 @@ def test_oauth_clients():
     assert delete_status in (200, 204), f"client deletion failed: HTTP {delete_status}"
     done(f"HTTP {delete_status}")
 
+def dashboards_api(path, method='GET', data=None):
+    """Call the OpenSearch Dashboards API through the proxy with basic auth; returns (status, parsed json or {})."""
+    credentials = base64.b64encode(f"{DASHBOARDS_USERNAME}:{DASHBOARDS_PASSWORD}".encode()).decode()
+    # Dashboards refuses API writes without its XSRF header
+    headers = {'Authorization': f"Basic {credentials}", 'osd-xsrf': 'true', 'Content-Type': 'application/json'}
+    body = json.dumps(data).encode() if data is not None else None
+    try:
+        status, content = http_request(f"{SERVER_URL}/dashboards{path}", headers, method=method, data=body)
+    except OSError as error:
+        # A refused or timed out connection while the services start is retried by the callers like an HTTP error
+        return 0, {'error': str(error)}
+    try:
+        return status, json.loads(content or b'{}')
+    except json.JSONDecodeError:
+        return status, {'raw': content[:200]}
+
+def fluent_bit_log_state():
+    """Fields of the Fluent Bit index and its newest document of the last 15 minutes, as the index pattern wizard and Discover see them."""
+    index = urllib.parse.quote(FLUENT_BIT_INDEX)
+    fields_status, fields_body = dashboards_api(f"/api/index_patterns/_fields_for_wildcard?pattern={index}&meta_fields=_source&meta_fields=_id")
+    # OpenSearch evaluates now-15m itself, so a clock difference between this host and the server does not matter
+    query = {'size': 1, 'track_total_hits': True, 'sort': [{'@timestamp': 'desc'}],
+             'query': {'range': {'@timestamp': {'gte': 'now-15m'}}}}
+    search_status, search_body = dashboards_api(f"/api/console/proxy?path={index}%2F_search&method=POST", 'POST', query)
+    return fields_status, fields_body, search_status, search_body
+
 def test_dashboards():
-    """OpenSearch Dashboards must sit behind basic auth and answer with the right credentials."""
+    """OpenSearch Dashboards must sit behind basic auth, and the Fluent Bit index must hold fresh Apps logs for an index pattern on @timestamp."""
     step('Dashboards')
-    if DEPLOYMENT_MODE not in ('stack', 'microservices') or not DASHBOARDS_PASSWORD:
+    if DEPLOYMENT_MODE == 'standalone' or not DASHBOARDS_PASSWORD:
         skip_test('not deployed in this mode or no credentials given')
     done('deployed')
 
@@ -873,10 +901,49 @@ def test_dashboards():
     done('refused with HTTP 401')
 
     step('Reading the Dashboards status with credentials')
-    credentials = base64.b64encode(f"{DASHBOARDS_USERNAME}:{DASHBOARDS_PASSWORD}".encode()).decode()
-    status, content = http_request(f"{SERVER_URL}/dashboards/api/status", {'Authorization': f"Basic {credentials}"})
-    assert status == 200, f"Dashboards status failed: HTTP {status}, {content[:200]!r}"
+    # Dashboards answers 503 until it has connected to OpenSearch, which takes a while after a service start
+    deadline = time.time() + 180
+    while True:
+        status, body = dashboards_api('/api/status')
+        if status in (200, 401) or time.time() > deadline:
+            break
+        time.sleep(10)
+    assert status == 200, f"Dashboards status failed: HTTP {status}, {str(body)[:200]}"
     done('HTTP 200')
+
+    step(f"Waiting for fresh logs in the {FLUENT_BIT_INDEX} index")
+    # Fluent Bit picks up new log files once a minute and the earlier tests have just written to the logs
+    deadline = time.time() + 300
+    while True:
+        fields_status, fields_body, search_status, search_body = fluent_bit_log_state()
+        hits = search_body.get('hits', {}) if search_status == 200 else {}
+        total = hits.get('total', {}).get('value', 0)
+        if (fields_status == 200 and total) or time.time() > deadline:
+            break
+        time.sleep(15)
+    assert fields_status == 200, (f"index {FLUENT_BIT_INDEX} is not found, the index pattern wizard would list no index: "
+                                  f"HTTP {fields_status}, {str(fields_body)[:200]}")
+    timestamp_types = {field.get('type') for field in fields_body.get('fields', []) if field.get('name') == '@timestamp'}
+    assert timestamp_types == {'date'}, f"@timestamp is not a date field of {FLUENT_BIT_INDEX}, it cannot be the time field: {timestamp_types or 'missing'}"
+    assert search_status == 200, f"searching {FLUENT_BIT_INDEX} failed: HTTP {search_status}, {str(search_body)[:200]}"
+    assert total, f"{FLUENT_BIT_INDEX} has no log documents of the last 15 minutes, Fluent Bit does not ship the logs"
+    newest = hits['hits'][0]['_source']
+    done(f"{total} documents, newest {newest.get('@timestamp')} from {newest.get('filename')}")
+
+    step('Creating an index pattern on @timestamp')
+    pattern_id = f"smoke-{uuid.uuid4().hex[:8]}"
+    status, body = dashboards_api(f"/api/saved_objects/index-pattern/{pattern_id}", 'POST',
+                                  {'attributes': {'title': FLUENT_BIT_INDEX, 'timeFieldName': '@timestamp'}})
+    try:
+        assert status == 200, f"index pattern creation failed: HTTP {status}, {str(body)[:200]}"
+        status, body = dashboards_api(f"/api/saved_objects/index-pattern/{pattern_id}")
+        attributes = body.get('attributes', {})
+        assert status == 200 and attributes.get('timeFieldName') == '@timestamp', \
+            f"the created index pattern does not read back: HTTP {status}, {str(body)[:200]}"
+        done(f"{attributes.get('title')} on {attributes.get('timeFieldName')}")
+    finally:
+        # The test leaves no saved object behind
+        dashboards_api(f"/api/saved_objects/index-pattern/{pattern_id}", 'DELETE')
 
 def test_healthchecks():
     """The health checks service must answer through the proxy."""

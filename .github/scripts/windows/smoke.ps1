@@ -16,6 +16,20 @@ $KnownFailures = @{ 'test_editor' = "Typed text not found in the document \(text
 $expectation = Get-Content -Path $Expected -Raw | ConvertFrom-Json
 $env:SERVER_URL = if ($expectation.appPort -eq '80') { 'http://localhost' } else { "http://localhost:$($expectation.appPort)" }
 $env:SMOKE_STATE_FILE = $StateFile
+# Basic auth of /dashboards/ for test_dashboards: Apps.aip writes the user onlyoffice with DASHBOARDS_PWD; a blank value skips the test
+$registry = Get-ItemProperty (Resolve-AppsRegistryKey $expectation.registryKey) -ErrorAction SilentlyContinue
+$dashboardsPassword = if ($registry) { "$($registry.DASHBOARDS_PWD)".Trim() } else { '' }
+$dashboardsService = Get-Service -Name 'OpenSearchDashboards' -ErrorAction SilentlyContinue
+if ($dashboardsPassword -and (-not $dashboardsService -or $dashboardsService.Status -ne 'Running')) {
+    # The checklist only warns about a stopped Dashboards (servicesMayStop), so the smoke test skips it the same way
+    Write-CiAnnotation warning "Smoke: the OpenSearchDashboards service is not running, test_dashboards is skipped"
+    $dashboardsPassword = ''
+}
+if ($dashboardsPassword) {
+    Register-CiSecretMask @($dashboardsPassword)
+    $env:DASHBOARDS_USERNAME = 'onlyoffice'
+    $env:DASHBOARDS_PASSWORD = $dashboardsPassword
+}
 if ($env:GITHUB_STEP_SUMMARY) { $env:SMOKE_SUMMARY_FILE = $env:GITHUB_STEP_SUMMARY }
 # Prefer the chromedriver of the runner image that matches its Chrome
 if ($env:CHROMEWEBDRIVER) {

@@ -1205,6 +1205,8 @@
     <ROW Action="AI_DATA_SETTER_48" Type="51" Source="CustomActionData" Target="AEQAaQBnAGkAdABhAGwAbAB5AFMAaQBnAG4AUwBjAHIAaQBwAHQAAgAxAAEARgBsAGEAZwBzAAIAMwABAEwAYQB1AG4AYwBoAEQAaQByAAIAAQBQAGEAcgBhAG0AcwACAFIAZQBtAG8AdgBlAEQAbwBjAHMAUABhAHIAYQBtAHMARgBpAGwAZQABAFMAYwByAGkAcAB0AFMAcgBjAEIAaQBuAGEAcgB5AFIAbwB3AEkAZAACAHUAdABpAGwAcwAuAHAAcwAxAF8AMQ=="/>
     <ROW Action="GrantWritableDirsAfterInstall" Type="1" Source="PowerShellScriptLauncher.dll" Target="RunPowerShellFileScript" Options="134217729" AdditionalSeq="AI_DATA_SETTER_49"/>
     <ROW Action="AI_DATA_SETTER_49" Type="51" Source="CustomActionData" Target="AEQAaQBnAGkAdABhAGwAbAB5AFMAaQBnAG4AUwBjAHIAaQBwAHQAAgAxAAEARgBsAGEAZwBzAAIAMwABAEwAYQB1AG4AYwBoAEQAaQByAAIAAQBQAGEAcgBhAG0AcwACAEcAcgBhAG4AdABXAHIAaQB0AGEAYgBsAGUARABpAHIAcwBBAGYAdABlAHIASQBuAHMAdABhAGwAbAABAFMAYwByAGkAcAB0AFMAcgBjAEIAaQBuAGEAcgB5AFIAbwB3AEkAZAACAHUAdABpAGwAcwAuAHAAcwAxAF8AMQ=="/>
+    <ROW Action="CreateDashboardsIndexPattern" Type="1" Source="PowerShellScriptLauncher.dll" Target="RunPowerShellFileScript" Options="134217729" AdditionalSeq="AI_DATA_SETTER_52"/>
+    <ROW Action="AI_DATA_SETTER_52" Type="51" Source="CustomActionData" Target="AEQAaQBnAGkAdABhAGwAbAB5AFMAaQBnAG4AUwBjAHIAaQBwAHQAAgAxAAEARgBsAGEAZwBzAAIAMwABAEwAYQB1AG4AYwBoAEQAaQByAAIAAQBQAGEAcgBhAG0AcwACAEMAcgBlAGEAdABlAEQAYQBzAGgAYgBvAGEAcgBkAHMASQBuAGQAZQB4AFAAYQB0AHQAZQByAG4AAQBTAGMAcgBpAHAAdABTAHIAYwBCAGkAbgBhAHIAeQBSAG8AdwBJAGQAAgB1AHQAaQBsAHMALgBwAHMAMQBfADE="/>
     <ROW Action="SecretsLockFailed" Type="19" Target="Setup cannot restrict access to the settings key or the install directory, so it stops before any password or key is written. See the setup log for details."/>
     <ROW Action="IdentitySecretMissing" Type="19" Target="The Identity encryption key of the installed version was not found. Setup stops so that the Identity data stays readable. Restore the IDENTITY_ENCRYPTION_SECRET registry value or pass IDENTITY_ENCRYPTION_SECRET on the command line."/>
   </COMPONENT>
@@ -1434,6 +1436,8 @@
     <ROW Action="RemoveDocsParamsFile" Sequence="6612"/>
     <ROW Action="AI_DATA_SETTER_49" Condition="REMOVE &lt;&gt; &quot;ALL&quot;" Sequence="6613"/>
     <ROW Action="GrantWritableDirsAfterInstall" Condition="REMOVE &lt;&gt; &quot;ALL&quot;" Sequence="6614"/>
+    <ROW Action="AI_DATA_SETTER_52" Condition="REMOVE &lt;&gt; &quot;ALL&quot;" Sequence="6615"/>
+    <ROW Action="CreateDashboardsIndexPattern" Condition="REMOVE &lt;&gt; &quot;ALL&quot;" Sequence="6616"/>
   </COMPONENT>
   <COMPONENT cid="caphyon.advinst.msicomp.MsiInstallUISequenceComponent">
     <ROW Action="AI_DATA_SETTER_42" Condition="REMOVE &lt;&gt; &quot;ALL&quot;" Sequence="97"/>
