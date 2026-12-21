@@ -183,47 +183,46 @@ import_pinned_rpm_key () {
 	return "${EXIT_CODE}"
 }
 
-# Adds the RabbitMQ repository with pinned keys: packagecloud's setup script trusts every key added to the packagecloud repository, and two unknown keys added on 2026-12-18 broke the install
+# Adds the RabbitMQ repository of the official RabbitMQ mirrors, which replace packagecloud: it stopped at RabbitMQ 3.13 and Erlang 26.2.5.4, and from 2026-12-18 its setup script listed two unknown keys
 add_rabbitmq_repo () {
-	local REPO_VERSION="$1" KEY_DIR="/etc/pki/rpm-gpg" KEY_PACKAGE
-	# The repository file of packagecloud's script lists the unknown keys, so it goes before anything else can fail
-	rm -f /etc/yum.repos.d/rabbitmq_rabbitmq-server.repo
-	# packagecloud's script imported these two unknown keys into the rpm database from 2026-12-18 on, where they would vouch for packages of any repository; removed before the pinned keys are fetched
+	local KEY_PACKAGE
+	# The old packagecloud files may list the unknown keys, so they go before anything else can fail
+	rm -f /etc/yum.repos.d/rabbitmq_rabbitmq-server.repo /etc/yum.repos.d/rabbitmq_erlang.repo
+	# packagecloud's script imported these two unknown keys into the rpm database from 2026-12-18 on, where they would vouch for packages of any repository
 	for KEY_PACKAGE in gpg-pubkey-d12966c7 gpg-pubkey-12c9394a; do
 		! rpm -q "${KEY_PACKAGE}" >/dev/null 2>&1 || rpm -e --allmatches "${KEY_PACKAGE}" || { echo "Error: the unknown key ${KEY_PACKAGE} could not be removed from the rpm database" >&2; return 1; }
 	done
-	# The packages of RabbitMQ and Erlang are signed with the RabbitMQ release key
-	save_pinned_key "https://github.com/rabbitmq/signing-keys/releases/download/3.0/rabbitmq-release-signing-key.asc" \
-		"0A9AF2115F4687BD29803A206B73A36E6026DFCA" "${KEY_DIR}/RPM-GPG-KEY-rabbitmq-release" || return 1
-	# With the release key already in the rpm database, dnf does not add the packagecloud keys there when it installs a package
-	rpm --import "${KEY_DIR}/RPM-GPG-KEY-rabbitmq-release" || return 1
-	add_packagecloud_repo rabbitmq-server "${REPO_VERSION}" "8C695B0219AFDEB04A058ED8F4E789204D206F89"
+	# The mirrors also hold RabbitMQ 4, which needs Erlang 27 or later: RabbitMQ stays on 3.x, and its Erlang major in add_erlang_repo moves with it
+	add_rabbitmq_mirror_repo rabbitmq-server "rabbitmq/el/$1/noarch" "rabbitmq-server-3.*" \
+		"cloudsmith.rabbitmq-server.9F4587F226208342.key" "C072C9604725BAA218E1F2479F4587F226208342"
 }
 
-# Adds the Erlang repository after add_rabbitmq_repo: packagecloud's setup script leaves its package signatures unchecked, although the packages carry the RabbitMQ release key
+# Adds the Erlang repository of the official RabbitMQ mirrors after add_rabbitmq_repo, limited to the Erlang major that RabbitMQ 3.13 supports
 add_erlang_repo () {
-	add_packagecloud_repo erlang "$1" "2EBDE413D3CE5D35BCD15B7C71C63471DF309A0B"
+	add_rabbitmq_mirror_repo erlang "erlang/el/$1/\$basearch" "erlang-26.*" \
+		"cloudsmith.rabbitmq-erlang.E495BB49CC4BBE5B.key" "A16A42516F6A691BC1FF5621E495BB49CC4BBE5B"
 }
 
-# Adds a RabbitMQ repository of packagecloud whose metadata is checked with its pinned packagecloud key and whose packages with the RabbitMQ release key
-add_packagecloud_repo () {
-	local REPO_NAME="$1" REPO_VERSION="$2" KEY_FINGERPRINT="$3" KEY_DIR="/etc/pki/rpm-gpg"
-	# A repository file of packagecloud's script may list unknown keys, so it goes before anything else can fail
-	rm -f "/etc/yum.repos.d/rabbitmq_${REPO_NAME}.repo"
-	save_pinned_key "https://packagecloud.io/rabbitmq/${REPO_NAME}/gpgkey" "${KEY_FINGERPRINT}" "${KEY_DIR}/RPM-GPG-KEY-packagecloud-${REPO_NAME}" || return 1
+# Adds a repository of the official RabbitMQ mirrors whose metadata and packages are checked with its pinned key; the repository ids of packagecloud are kept, so hosts that installed from packagecloud see the same repository
+add_rabbitmq_mirror_repo () {
+	local REPO_NAME="$1" REPO_PATH="$2" REPO_PACKAGES="$3" KEY_NAME="$4" KEY_FINGERPRINT="$5" KEY_PATH="/etc/pki/rpm-gpg/RPM-GPG-KEY-rabbitmq_${1}"
+	save_pinned_key "https://github.com/rabbitmq/signing-keys/releases/download/3.0/${KEY_NAME}" "${KEY_FINGERPRINT}" "${KEY_PATH}" || return 1
+	rpm --import "${KEY_PATH}" || return 1
 	cat > "/etc/yum.repos.d/rabbitmq_${REPO_NAME}.repo" <<EOF || return 1
 [rabbitmq_${REPO_NAME}]
 name=rabbitmq_${REPO_NAME}
-baseurl=https://packagecloud.io/rabbitmq/${REPO_NAME}/el/${REPO_VERSION}/\$basearch
+baseurl=https://yum1.rabbitmq.com/${REPO_PATH}
+        https://yum2.rabbitmq.com/${REPO_PATH}
+includepkgs=${REPO_PACKAGES}
 repo_gpgcheck=1
 gpgcheck=1
 enabled=1
-gpgkey=file://${KEY_DIR}/RPM-GPG-KEY-packagecloud-${REPO_NAME} file://${KEY_DIR}/RPM-GPG-KEY-rabbitmq-release
+gpgkey=file://${KEY_PATH}
 sslverify=1
 sslcacert=/etc/pki/tls/certs/ca-bundle.crt
 metadata_expire=300
 EOF
-	# The keyring of the repository may still hold the unknown keys from packagecloud's file, so it is built again from the pinned keys
+	# The keyring of the repository may still hold the packagecloud keys and the unknown ones, so it is built again from the pinned key
 	rm -rf "/var/cache/dnf/rabbitmq_${REPO_NAME}-"*/pubring
 	# Imports the metadata key into the keyring of the repository, as later queries run without -y
 	dnf -q makecache -y --disablerepo='*' --enablerepo="rabbitmq_${REPO_NAME}"
