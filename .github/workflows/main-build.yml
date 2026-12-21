@@ -55,6 +55,9 @@ jobs:
     outputs:
       branches: ${{ steps.compute.outputs.branches }}
       builds: ${{ steps.compute.outputs.builds }}
+      # The commits of every branch are resolved once, so the four image groups are built from the same sources;
+      # they are recorded in the image labels, Release Docker Images saves them for the secure rebuild
+      sources: ${{ steps.resolve.outputs.sources }}
       # The with block of a reusable workflow call cannot read env, so the image names reach trivy-scan through here.
       repo: ${{ env.REPO }}
       image_prefix: ${{ env.DOCKER_IMAGE_PREFIX }}
@@ -90,15 +93,35 @@ jobs:
           echo "branches=${BRANCHES}" >> "$GITHUB_OUTPUT"
           echo "builds=${BUILDS}" >> "$GITHUB_OUTPUT"
 
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Resolve source commits
+        id: resolve
+        env:
+          BRANCHES: ${{ steps.compute.outputs.branches }}
+          BRANCH_BUILDTOOLS: ${{ inputs.branch-buildtools }}
+          BRANCH_SERVER: ${{ inputs.branch-server }}
+          BRANCH_CLIENT: ${{ inputs.branch-client }}
+        run: |
+          set -euo pipefail
+          SOURCES='{}'
+          while IFS= read -r BRANCH; do
+            BRANCH_SOURCES=$(bash .github/scripts/secure-rebuild.sh resolve-sources "$BRANCH" "$BRANCH_BUILDTOOLS" "$BRANCH_SERVER" "$BRANCH_CLIENT")
+            SOURCES=$(jq -c --arg branch "$BRANCH" --argjson sources "$BRANCH_SOURCES" '.[$branch] = $sources' <<< "$SOURCES")
+          done < <(jq -r '.[]' <<< "$BRANCHES")
+          jq . <<< "$SOURCES"
+          echo "sources=${SOURCES}" >> "$GITHUB_OUTPUT"
+
   build:
     name: ${{ matrix.service }} (${{ matrix.branch }})
     needs: prepare
     runs-on: ubuntu-latest
     env:
       BASE_BRANCH: ${{ matrix.branch }}
-      BUILDTOOLS_BRANCH: ${{ inputs.branch-buildtools || matrix.branch }}
-      SERVER_BRANCH: ${{ inputs.branch-server }}
-      CLIENT_BRANCH: ${{ inputs.branch-client }}
+      SOURCES: ${{ toJSON(fromJSON(needs.prepare.outputs.sources)[matrix.branch]) }}
       DOCKER_TAG: ${{ fromJson(needs.prepare.outputs.builds)[matrix.branch].tag }}
       PRODUCT_VERSION: ${{ fromJson(needs.prepare.outputs.builds)[matrix.branch].version }}
     strategy:
@@ -108,22 +131,19 @@ jobs:
         branch: ${{ fromJson(needs.prepare.outputs.branches) }}
         service: [dotnet, node, java, standalone]
     steps:
+      # The build commands come from the built buildtools commit (.github/scripts/docker-build.sh),
+      # so DocSpace Secure Rebuild later builds a release exactly as it was built here
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ env.BUILDTOOLS_BRANCH }}
+          ref: ${{ fromJSON(needs.prepare.outputs.sources)[matrix.branch].buildtools.commit }}
+          persist-credentials: false
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
 
       - name: Setup BuildKit with /mnt support
-        run: |
-          docker rm -f buildkitd || true
-          mountpoint -q /mnt && { sudo mkdir -p /mnt/buildkit; sudo chmod 700 /mnt/buildkit; STORAGE_ARGS="-v /mnt/buildkit:/var/lib/buildkit"; } || STORAGE_ARGS=""
-          # Rootful buildkitd needs --privileged; it listens on loopback only, where the remote driver below connects
-          docker run -d --name buildkitd --privileged --network host ${STORAGE_ARGS} moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c --addr tcp://127.0.0.1:1234 --allow-insecure-entitlement security.insecure --allow-insecure-entitlement network.host
-          docker buildx create --name builder --driver remote tcp://127.0.0.1:1234 --use
-          docker buildx inspect --bootstrap
+        run: bash .github/scripts/docker-build.sh setup
 
       - name: Login to DockerHub
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
@@ -135,22 +155,11 @@ jobs:
         timeout-minutes: 90
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          GIT_BRANCH: ${{ matrix.branch }}
+          BUILD_NUMBER: ${{ github.run_number }}
         run: |
-          cd .${DOCKER_PATH}
-          # Layers go out as zstd, base image layers included (force-compression): about 80 MiB less than gzip for the standalone image.
-          # BuildKit maps level 19 to its best zstd mode; pulling needs Docker 23+ / containerd 1.5+, install-Docker.sh asks for 24
-          docker buildx bake -f build/build.hcl ${{ matrix.service }}-services \
-            --set "*.args.GIT_BRANCH=${BASE_BRANCH}" \
-            --set "*.args.BUILDTOOLS_BRANCH=${BUILDTOOLS_BRANCH}" \
-            --set "*.args.SERVER_BRANCH=${SERVER_BRANCH}" \
-            --set "*.args.CLIENT_BRANCH=${CLIENT_BRANCH}" \
-            --set "*.args.PRODUCT_VERSION=${PRODUCT_VERSION}" \
-            --set "*.args.BUILD_NUMBER=${{ github.run_number }}" \
-            --set "*.platform=linux/amd64,linux/arm64" \
-            --set "*.secrets=id=github_token,env=GITHUB_TOKEN" \
-            --set "*.output=type=registry,oci-mediatypes=true,compression=zstd,compression-level=19,force-compression=true" \
-            --sbom=true --provenance=mode=max
-          
+          bash .github/scripts/docker-build.sh bake ${{ matrix.service }}-services
+
           # Clean up disk space after build
           printf '%.0s=' {1..80}; echo -e "\nDISK SPACE AFTER BUILD $(echo ${{ matrix.service }} | tr '[:lower:]' '[:upper:]')"; df -h; docker system df; printf '%.0s=' {1..80}; echo
           docker buildx prune -a -f; docker system prune -a -f --volumes

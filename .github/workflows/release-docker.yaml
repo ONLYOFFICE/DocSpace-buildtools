@@ -73,6 +73,133 @@ jobs:
         chmod +x ${GITHUB_WORKSPACE}/.github/scripts/release-docker.sh
         ${GITHUB_WORKSPACE}/.github/scripts/release-docker.sh
 
+  secure-rebuild-config:
+    name: "Record the release for the secure rebuild"
+    needs: docker-release
+    if: ${{ needs.docker-release.result == 'success' }}
+    runs-on: ubuntu-latest
+    env:
+      # GitHub mirrors the Gitea repository, so the record goes into master through a Gitea pull request
+      # (the same way as in Docker-DocumentServer); the mirror then brings it to GitHub, where the
+      # scheduled Secure Rebuild reads it
+      GITEA_URL: https://git.onlyoffice.com
+      GITEA_REPO: ONLYOFFICE/DocSpace-buildtools
+      BASE_BRANCH: master
+      WORK_DIR: ${{ github.workspace }}/gitea-repo
+      # A rejected token fails the clone or push instead of waiting for a password prompt
+      GIT_TERMINAL_PROMPT: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      # GITEA_TOKEN: a Gitea access token with write access to DocSpace-buildtools. Git gets it as
+      # x-token:<token> basic authentication through GIT_CONFIG_* (the same credentials as an
+      # https://x-token:<token>@... URL), so it never appears on a command line or in .git/config.
+      # From Gitea, not from the mirror: the mirror may lag behind a record merged a moment ago.
+      - name: Clone the Gitea master
+        env:
+          GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GITEA_TOKEN}" ]; then
+            echo "::error::GITEA_TOKEN is empty: the record goes into ${BASE_BRANCH} through a Gitea pull request"
+            exit 1
+          fi
+          AUTH=$(printf 'x-token:%s' "$GITEA_TOKEN" | base64 -w0)
+          echo "::add-mask::${AUTH}"
+          {
+            echo "GIT_CONFIG_COUNT=1"
+            echo "GIT_CONFIG_KEY_0=http.${GITEA_URL}/.extraHeader"
+            echo "GIT_CONFIG_VALUE_0=Authorization: Basic ${AUTH}"
+          } >> "$GITHUB_ENV"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.${GITEA_URL}/.extraHeader" GIT_CONFIG_VALUE_0="Authorization: Basic ${AUTH}"
+          git clone -q --depth 1 --single-branch --branch "${BASE_BRANCH}" "${GITEA_URL}/${GITEA_REPO}.git" "${WORK_DIR}"
+
+      - name: Login to DockerHub
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # The record holds the released services (the same targets the release took) and the commits of their build
+      - name: Record the released services and their sources
+        id: record
+        env:
+          CONFIG: ${{ github.workspace }}/gitea-repo/.github/secure-rebuild.json
+          REPO: ${{ github.event.inputs.repo }}
+          DOCKER_IMAGE_PREFIX: 4testing-apps
+          DOCKER_TAG: ${{ github.event.inputs.source_version }}
+          RELEASE_VERSION: ${{ github.event.inputs.release_version }}
+          SERVICES_FILTER: ${{ github.event.inputs.services_filter }}
+        run: |
+          set -euo pipefail
+          FILTER_TARGETS=()
+          [ -z "$SERVICES_FILTER" ] || read -ra FILTER_TARGETS <<< "$SERVICES_FILTER"
+          BAKE_PRINT=$(cd install/docker && docker buildx bake -f build/build.hcl --print "${FILTER_TARGETS[@]}" 2>/dev/null)
+          bash .github/scripts/secure-rebuild.sh record-release "$RELEASE_VERSION" "$BAKE_PRINT"
+          jq -e . "$CONFIG" >/dev/null
+          git -C "$WORK_DIR" add .github/secure-rebuild.json
+          if git -C "$WORK_DIR" diff --cached --quiet; then
+            echo "${RELEASE_VERSION} is already recorded"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Push the branch and open a pull request in Gitea
+        if: ${{ steps.record.outputs.changed == 'true' }}
+        env:
+          GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
+          RELEASE_VERSION: ${{ github.event.inputs.release_version }}
+          SOURCE_VERSION: ${{ github.event.inputs.source_version }}
+          SERVICES_FILTER: ${{ github.event.inputs.services_filter }}
+        run: |
+          set -euo pipefail
+          BRANCH="secure-rebuild-config/${RELEASE_VERSION}"
+          TITLE="chore: update secure-rebuild config for ${RELEASE_VERSION}"
+          BODY="Auto-generated after release of ${RELEASE_VERSION} from source image tag ${SOURCE_VERSION}${SERVICES_FILTER:+ (services: ${SERVICES_FILTER})}. After the merge and the mirror sync to GitHub, DocSpace Secure Rebuild rebuilds these services from the recorded commits."
+          API_URL="${GITEA_URL}/api/v1/repos/${GITEA_REPO}/pulls"
+          RESPONSE_FILE=$(mktemp)
+          HEADER_FILE=$(mktemp)
+          trap 'rm -f "$RESPONSE_FILE" "$HEADER_FILE"' EXIT
+          # curl reads the token from a file, not from its arguments
+          printf 'Authorization: token %s\n' "$GITEA_TOKEN" > "$HEADER_FILE"
+
+          cd "$WORK_DIR"
+          git switch -q -C "$BRANCH"
+          git -c user.name="github-actions[bot]" -c user.email="github-actions[bot]@users.noreply.github.com" commit -q -m "$TITLE"
+          git push -q --force origin "HEAD:refs/heads/${BRANCH}"
+
+          HTTP_CODE=$(curl --silent --show-error --output "$RESPONSE_FILE" --write-out '%{http_code}' \
+            --get "$API_URL" --header 'Accept: application/json' --header @"$HEADER_FILE" \
+            --data-urlencode state=open --data-urlencode limit=50)
+          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+            echo "::error::Failed to query existing pull requests. HTTP status: ${HTTP_CODE}"
+            jq . "$RESPONSE_FILE" >&2 || cat "$RESPONSE_FILE" >&2
+            exit 1
+          fi
+          EXISTING_PR_URL=$(jq -r --arg branch "$BRANCH" --arg base "$BASE_BRANCH" \
+            'map(select(.head.ref == $branch and .base.ref == $base)) | first | .html_url // empty' "$RESPONSE_FILE")
+          if [ -n "$EXISTING_PR_URL" ]; then
+            echo "Pull request already exists: ${EXISTING_PR_URL}"
+            exit 0
+          fi
+
+          PAYLOAD=$(jq -n --arg title "$TITLE" --arg head "$BRANCH" --arg base "$BASE_BRANCH" --arg body "$BODY" \
+            '{title: $title, head: $head, base: $base, body: $body}')
+          HTTP_CODE=$(curl --silent --show-error --output "$RESPONSE_FILE" --write-out '%{http_code}' \
+            --request POST "$API_URL" --header 'Accept: application/json' --header 'Content-Type: application/json' \
+            --header @"$HEADER_FILE" --data "$PAYLOAD")
+          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+            echo "::error::Failed to create pull request. HTTP status: ${HTTP_CODE}"
+            jq . "$RESPONSE_FILE" >&2 || cat "$RESPONSE_FILE" >&2
+            exit 1
+          fi
+          PR_URL=$(jq -r '.html_url // empty' "$RESPONSE_FILE")
+          echo "Pull request created: #$(jq -r '.number // empty' "$RESPONSE_FILE") ${PR_URL}"
+          echo "Record of ${RELEASE_VERSION}: ${PR_URL}" >> "$GITHUB_STEP_SUMMARY"
+
   trigger-offline-release:
     needs: docker-release
     if: ${{ needs.docker-release.result == 'success' && github.event.inputs.trigger_offline_release == 'true' }}

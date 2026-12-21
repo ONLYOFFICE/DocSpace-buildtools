@@ -124,7 +124,8 @@ run_installer() {
   # compose prints every layer of a pull as a separate line when the output is not a terminal, and sudo drops the variable without env
   # The mode arguments are split on whitespace only, so nothing in them is ever evaluated by the shell
   local MODE_ARGS; read -r -a MODE_ARGS <<< "$*"
-  local INSTALL_ARGS=(-skiphc true -noni true -gb "$GITHUB_REF_NAME" "${MODE_ARGS[@]}")
+  # GIT_REF: the commit under test when the workflow branch is not it (Secure Rebuild)
+  local INSTALL_ARGS=(-skiphc true -noni true -gb "${GIT_REF:-$GITHUB_REF_NAME}" "${MODE_ARGS[@]}")
   [ "${IS_4TESTING:-true}" != "false" ] && \
     INSTALL_ARGS+=(-s 4testing- -un "$DOCKERHUB_USERNAME_PAT" -p "$DOCKERHUB_TOKEN_PAT")
   if [ "${IS_4TESTING:-true}" != "false" ] && [ -z "${DOCKER_TAG:-}" ]; then
