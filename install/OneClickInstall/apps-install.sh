@@ -1,7 +1,7 @@
 #!/bin/bash
 
  #
- # Copyright (C) Ascensio System SIA, 2009-2026
+ # Copyright (C) Ascensio System SIA, 2009-2027
  #
  # This program is a free software product. You can redistribute it and/or
  # modify it under the terms of the GNU Affero General Public License (AGPL)
@@ -61,7 +61,8 @@ done
 while [ "$1" != "" ]; do
     case "$1" in
         -h | '-?' | --help | docker | package ) ;;
-        -* ) require_value "$1" "$2" ;;
+        # Only whether a value is present goes to the check, a secret value would show in the xtrace output
+        -* ) require_value "$1" "${2:+set}" ;;
     esac
 
 	case $1 in

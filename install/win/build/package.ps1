@@ -78,7 +78,7 @@ function Initialize-Files {
         "$Out\OpenResty\tools"       = @('OpenResty')
         "$Out\OpenSearch\tools"      = @('OpenSearch')
         "$Out\OpenSearchStack\tools" = @('OpenSearchDashboards')
-        "$Files\tools"               = @('Socket.IO', 'AI.Chat', 'SsoAuth', 'DocEditor', 'Login', 'Sdk', 'MCP', 'Management', 'Identity.Authorization', 'Identity.Registration')
+        "$Files\tools"               = @('AI.Chat', 'SsoAuth', 'DocEditor', 'Login', 'Sdk', 'MCP', 'Management', 'Identity.Authorization', 'Identity.Registration')
     }
     foreach ($folder in $wrappers.Keys) {
         foreach ($service in $wrappers[$folder]) {

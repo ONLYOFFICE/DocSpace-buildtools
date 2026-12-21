@@ -1,7 +1,7 @@
 #!/bin/bash
 
  #
- # Copyright (C) Ascensio System SIA, 2009-2026
+ # Copyright (C) Ascensio System SIA, 2009-2027
  #
  # This program is a free software product. You can redistribute it and/or
  # modify it under the terms of the GNU Affero General Public License (AGPL)
@@ -255,9 +255,18 @@ else
 	fi
 fi
 
-if [ "$DIST" = "ubuntu" ] && { [ "${PRESERVE_DOCS}" = false ] || ! package_installed redis-server; }; then
-	curl -fsSL https://packages.redis.io/gpg | gpg --batch --yes --dearmor -o /usr/share/keyrings/redis.gpg
+# An existing redis.list is refreshed too, so a host that keeps Docs does not go on trusting the revoked key
+if [ "$DIST" = "ubuntu" ] && { [ "${PRESERVE_DOCS}" = false ] || ! package_installed redis-server || [ -f /etc/apt/sources.list.d/redis.list ]; }; then
+	# Redis replaced its signing key on 2026-12-16 and revoked the old one: check the new key before it replaces the keyring
+	REDIS_KEY_TMP="$(mktemp)"
+	curl -fsSL https://packages.redis.io/keys/deb | gpg --batch --yes --dearmor -o "${REDIS_KEY_TMP}"
+	[ "$(gpg --show-keys --with-colons "${REDIS_KEY_TMP}" | awk -F: '/^pub:/ {primary=1; next} primary && /^fpr:/ {print $10; primary=0}' | sort | xargs)" = "7D18B3118601AE8E7164060C1DAFBC586C45B649" ] \
+		|| { rm -f "${REDIS_KEY_TMP}"; echo "ERROR: unexpected Redis signing key" >&2; exit 1; }
+	install -m 644 "${REDIS_KEY_TMP}" /usr/share/keyrings/redis.gpg
+	rm -f "${REDIS_KEY_TMP}"
 	echo "deb [signed-by=/usr/share/keyrings/redis.gpg] https://packages.redis.io/deb ${DISTRIB_CODENAME} main" | tee /etc/apt/sources.list.d/redis.list
+	# The re-signed repository also changed its Origin, which a later plain apt-get update refuses; accept it for this repository only
+	apt-get -o DPkg::Lock::Timeout=60 -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/redis.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 --allow-releaseinfo-change -y update
 fi
 
 curl -fsSL https://openresty.org/package/pubkey.gpg | gpg --batch --yes --dearmor -o /usr/share/keyrings/openresty.gpg

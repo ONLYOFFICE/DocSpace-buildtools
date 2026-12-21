@@ -48,7 +48,7 @@ addFilter(r'W: no-manual-page-for-binary')
 addFilter(r'non-readable')
 
 # aspell false positives on correctly spelled technical words missing from its dictionary; scoped to the specific known words so a real future typo still gets reported
-addFilter(r"E: spelling-error \('(vectorizes|configs|integrations)'")
+addFilter(r"E: spelling-error \('(vectorizes|configs|integrations|js)'")
 
 # rpmlint's known-license list does not include the SPDX identifiers used for our dual license; no accepted spelling exists for this AGPL-3.0-only AND CC-BY-SA-4.0 combination
 addFilter(r'W: invalid-license (AGPL-3.0-only|CC-BY-SA-4.0)')

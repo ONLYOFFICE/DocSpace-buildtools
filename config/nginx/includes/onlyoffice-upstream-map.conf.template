@@ -186,15 +186,15 @@ map $SERVICE_SSOAUTH $sso_service_url {
     default $SERVICE_SSOAUTH;
 }
 
-map $SERVICE_SOCKET $socket_io_url {
+map $SERVICE_STUDIO $socket_io_url {
     volatile;
     
-    ""          "http://127.0.0.1:9899";
-    "null"      "http://127.0.0.1:9899";
-    "~^\\s*$"   "http://127.0.0.1:9899";
-    "undefined" "http://127.0.0.1:9899";
+    ""          "http://127.0.0.1:5003";
+    "null"      "http://127.0.0.1:5003";
+    "~^\\s*$"   "http://127.0.0.1:5003";
+    "undefined" "http://127.0.0.1:5003";
     
-    default $SERVICE_SOCKET;
+    default $SERVICE_STUDIO;
 }
 
 map $SERVICE_HELTHCHECKS $health_checks_url {

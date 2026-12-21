@@ -1,7 +1,7 @@
 #!/bin/bash
 
  #
- # Copyright (C) Ascensio System SIA, 2009-2026
+ # Copyright (C) Ascensio System SIA, 2009-2027
  #
  # This program is a free software product. You can redistribute it and/or
  # modify it under the terms of the GNU Affero General Public License (AGPL)
@@ -1334,7 +1334,8 @@ install_product () {
 
 			if [ "$LOCAL_CONTAINER_TAG" != "$DOCKER_TAG" ]; then
 				# (DS v3.7.0) Remove legacy service containers after renaming
-				for _svc in "files-services" "backup-background-tasks" "ai-service"; do
+				# (DS v4.1.0) socket: Socket.IO moved into ASC.Web.Studio
+				for _svc in "files-services" "backup-background-tasks" "ai-service" "socket"; do
 					docker ps -q --filter "name=^${PACKAGE_SYSNAME}-${_svc}$" | xargs -r docker rm -f
 				done
 
@@ -1629,8 +1630,10 @@ dependency_installation() {
 		install_package jq
 	fi
 
-	if ! is_command_exists docker || [ "$(docker --version | awk -F'[ ,.]' '{print $3}')" -lt 18 ]; then
-		[ "${OFFLINE_INSTALLATION}" = "false" ] && install_docker || { echo "docker not installed or outdated version"; exit 1; }
+	# The images ship zstd-compressed layers, which Docker pulls since 23; the Readme asks for 24
+	if ! is_command_exists docker || [ "$(docker --version | awk -F'[ ,.]' '{print $3}')" -lt 24 ]; then
+		is_command_exists docker && echo "Docker $(docker --version | awk -F'[ ,]' '{print $3}') is older than 24, which the zstd-compressed images need"
+		[ "${OFFLINE_INSTALLATION}" = "false" ] && install_docker || { echo "docker not installed or older than 24"; exit 1; }
 	else
 		systemctl start docker
 	fi

@@ -48,12 +48,6 @@ map $SERVICE_PEOPLE_SERVER $service_people_server {
     default $SERVICE_PEOPLE_SERVER;
 }
 
-map $SERVICE_SOCKET $service_socket {
-    volatile;
-    "" 127.0.0.1:9899;
-    default $SERVICE_SOCKET;
-}
-
 map $SERVICE_AI_CHAT $service_ai_chat {
     volatile;
     "" 127.0.0.1:9837;
