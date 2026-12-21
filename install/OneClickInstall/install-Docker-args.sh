@@ -62,6 +62,10 @@ while [ "$1" != "" ]; do
         -p       | --password            ) [ -n "$2" ] && PASSWORD=$2                                                             && shift ;;
         -ia      | --installapps         | -ids | --installdocspace ) [ -n "$2" ] && INSTALL_PRODUCT=$2                           && shift ;;
         -idocs   | --installdocs         ) [ -n "$2" ] && INSTALL_DOCUMENT_SERVER=$2                                              && shift ;;
+        -imeet   | --installmeet         ) [ -n "$2" ] && INSTALL_MEET=$2                                                         && shift ;;
+        -ichat   | --installchat         ) [ -n "$2" ] && INSTALL_CHAT=$2                                                         && shift ;;
+        -meetport| --meetmediaport       ) [ -n "$2" ] && MEET_MEDIA_PORT=$2                                                      && shift ;;
+        -meetips | --meetadvertiseips    ) [ -n "$2" ] && MEET_ADVERTISE_IPS=$2                                                   && shift ;;
         -imysql  | --installmysql        ) [ -n "$2" ] && INSTALL_MYSQL_SERVER=$2                                                 && shift ;;
         -irbt    | --installrabbitmq     ) [ -n "$2" ] && INSTALL_RABBITMQ=$2 && INSTALL_RABBITMQ_SET="true"                      && shift ;;
         -irds    | --installredis        ) [ -n "$2" ] && INSTALL_REDIS=$2 && INSTALL_REDIS_SET="true"                           && shift ;;
@@ -166,6 +170,13 @@ while [ "$1" != "" ]; do
             help_opt "--docsurl"             "<URL>"          "URL for Document Server (e.g., http://docs.example.com:8083)"
             help_opt "--jwtheader"           "<header_name>"  "HTTP header for JWT tokens (e.g., AuthorizationJwt)"
             help_opt "--jwtsecret"           "<secret>"       "JWT secret key (default: random key)"
+
+            echo
+            echo "MEETINGS AND CHAT (not in standalone mode; the portal needs HTTPS for meetings):"
+            help_opt "--installmeet"         "<true|false>"   "Install/update the portals' meetings under /meet/ (default: false, an update keeps what is installed)"
+            help_opt "--meetmediaport"       "<port>"         "UDP port of the meetings' media, open in the firewall (default: 10000)"
+            help_opt "--meetadvertiseips"    "<ip[,ip]>"      "Public address(es) of the meetings' media behind NAT (default: found through STUN)"
+            help_opt "--installchat"         "<true|false>"   "Install/update the portals' team chat under /chat/ (default: false, an update keeps what is installed)"
 
             echo
             echo "DEPENDENCY SERVICES:"

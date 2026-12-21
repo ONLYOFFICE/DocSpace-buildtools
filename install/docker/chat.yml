@@ -1,0 +1,91 @@
+# The portals' team chat (ONLYOFFICE Chat): each portal's chat under /chat/ on the portal's own host.
+# Optional: install-Docker.sh --installchat true starts it and copies its router route (config/chat/router/) into
+# config/nginx/services/, which the router includes. A portal gets a chat of its own on its first use, its people
+# sign in with their portal session.
+
+services:
+  onlyoffice-chat-postgres:
+    image: "${REGISTRY}${CHAT_POSTGRES_IMAGE_NAME}"
+    container_name: ${CHAT_POSTGRES_CONTAINER_NAME}
+    restart: always
+    environment:
+      POSTGRES_DB: chat
+      POSTGRES_PASSWORD: ${CHAT_POSTGRES_PASSWORD}
+    expose:
+      - "5432"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "chat"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    volumes:
+      - ${VOLUMES_DIR:+${VOLUMES_DIR}/}chat_postgres_data:/var/lib/postgresql/data
+
+  # creates the roles and applies pending schema changes, then exits; the chat starts after it
+  onlyoffice-chat-migrate:
+    image: "${REGISTRY}${CHAT_IMAGE_NAME}"
+    container_name: ${CHAT_MIGRATE_CONTAINER_NAME}
+    restart: "no"
+    command: ["migrate"]
+    depends_on:
+      onlyoffice-chat-postgres:
+        condition: service_healthy
+    environment:
+      CHAT_MIGRATE_DATABASE_URL: postgresql://postgres:${CHAT_POSTGRES_PASSWORD}@${CHAT_POSTGRES_CONTAINER_NAME}:5432/chat
+      CHAT_APP_DATABASE_PASSWORD: ${CHAT_APP_DATABASE_PASSWORD}
+      CHAT_ADMIN_DATABASE_PASSWORD: ${CHAT_ADMIN_DATABASE_PASSWORD}
+
+  onlyoffice-chat:
+    image: "${REGISTRY}${CHAT_IMAGE_NAME}"
+    container_name: ${CHAT_CONTAINER_NAME}
+    restart: always
+    depends_on:
+      onlyoffice-chat-migrate:
+        condition: service_completed_successfully
+    environment:
+      CHAT_LISTEN: 0.0.0.0:8080
+      CHAT_DATABASE_URL: postgresql://chat_app:${CHAT_APP_DATABASE_PASSWORD}@${CHAT_POSTGRES_CONTAINER_NAME}:5432/chat
+      CHAT_SESSION_ISSUER: onlyoffice-apps-chat
+      CHAT_SESSION_AUDIENCE: onlyoffice-chat
+      # one replica: its session key lives in memory, a restart only makes browsers fetch a new session
+      CHAT_SESSION_EPHEMERAL_KEY: "true"
+      CHAT_DOCSPACE_API_BASE_URL: ${API_HOST}
+      CHAT_DOCSPACE_DEPLOYMENT_ID: ${DOCSPACE_DEPLOYMENT_ID}
+      CHAT_DOCSPACE_AUTO_PROVISION_MEMBERS: "true"
+      # a portal gets a chat of its own on its first use
+      CHAT_DOCSPACE_AUTO_PROVISION_PORTALS: "true"
+      CHAT_ADMIN_DATABASE_URL: postgresql://chat_admin:${CHAT_ADMIN_DATABASE_PASSWORD}@${CHAT_POSTGRES_CONTAINER_NAME}:5432/chat
+      # every portal host opens the socket
+      CHAT_WS_ALLOWED_ORIGINS: "*"
+      CHAT_WEB_BASE_PATH: /chat/
+      # the control plane, private to the network: the meetings' gate sends invitations through it
+      CHAT_ADMIN_LISTEN: 0.0.0.0:8081
+      CHAT_ADMIN_TOKEN: ${CHAT_ADMIN_TOKEN}
+      # files people attach, from their device or saved from the portal's files
+      CHAT_FILES_DIR: /var/lib/onlyoffice-chat/files
+      CHAT_MAX_FILE_BYTES: "52428800"
+    expose:
+      - "8080"
+      - "8081"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/onlyoffice-chat-server", "healthcheck"]
+      interval: 15s
+      timeout: 6s
+      retries: 10
+      start_period: 20s
+    volumes:
+      - ${VOLUMES_DIR:+${VOLUMES_DIR}/}chat_files:/var/lib/onlyoffice-chat/files
+    networks:
+      default:
+        aliases:
+          - chat-server
+
+networks:
+  default:
+    name: ${NETWORK_NAME}
+    external: true
+
+volumes:
+  chat_postgres_data:
+  chat_files:

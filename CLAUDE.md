@@ -92,6 +92,10 @@ install/
     opensearch.yml          — OpenSearch
     identity.yml            — OAuth2 identity service
     ds.yml                  — ONLYOFFICE Document Server
+    meet.yml · chat.yml     — Optional meetings (/meet/) and team chat (/chat/) of the portals (--installmeet,
+                              --installchat); their router routes (config/meet/router/, config/chat/router/) are
+                              copied into config/nginx/services/, which apps.yml and apps-stack.yml mount into the
+                              router at /etc/nginx/includes/services/
     migration-runner.yml    — DB migration runner container
     fluent.yml              — Fluent Bit log collector
     healthchecks.yml        — Health check UI

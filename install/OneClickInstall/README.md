@@ -126,6 +126,16 @@ are ignored, since that topology has no separate Redis/RabbitMQ containers).
 | `--docsversion`         | `<VERSION>`                 | *(latest stable)*              | Document Server version                 |
 | `--docsurl`             | `<URL>`                     | -                              | URL of external Docs instance           |
 
+#### Meetings and team chat
+Each portal's meetings under `/meet/` and its team chat under `/chat/`, on the portal's own host. Not in `standalone` mode. A portal registers itself in both on its first use; turn on the plugins "Meet" and "Chat" in the portal (Settings > Integration > Plugins). Meetings need the portal on HTTPS (camera and microphone) and the UDP media port open in the firewall. An update keeps what is installed.
+
+| Flag                    | Value placeholder           | Default value          | Description                                         |
+|-------------------------|-----------------------------|------------------------|-----------------------------------------------------|
+| `--installmeet`         | `true` \| `false`           | `false`                | Install / update the meetings (`meet.yml`)           |
+| `--meetmediaport`       | `<PORT>`                    | `10000`                | UDP port of the meetings' media                     |
+| `--meetadvertiseips`    | `<IP>[,<IP>]`               | *(found through STUN)* | Public address(es) of the media, behind NAT         |
+| `--installchat`         | `true` \| `false`           | `false`                | Install / update the team chat (`chat.yml`)          |
+
 #### MySQL
 | Flag                    | Value placeholder           | Default value        | Description                  |
 |-------------------------|-----------------------------|----------------------|------------------------------|

@@ -63,6 +63,7 @@ install/docker/
 | `apps-stack.yml` | Same application services bundled as one stack |
 | `db.yml` | MySQL |
 | `ds.yml` | ONLYOFFICE Document Server |
+| `meet.yml` · `chat.yml` | Meetings (`/meet/`) · team chat (`/chat/`) of the portals, optional |
 | `redis.yml` · `rabbitmq.yml` | Redis · RabbitMQ |
 | `opensearch.yml` · `dashboards.yml` · `fluent.yml` | OpenSearch + Dashboards + Fluent Bit |
 | `identity.yml` | OAuth2 identity service |
@@ -164,6 +165,31 @@ docker compose \
   -f opensearch.yml -f proxy.yml -f rabbitmq.yml -f redis.yml \
   up -d
 ```
+
+### Meetings and team chat (optional)
+
+`meet.yml` runs each portal's meetings under `/meet/` and `chat.yml` its team
+chat under `/chat/`, on the portal's own host; a portal registers itself in
+both on its first use. The OneClickInstall installer does all of the below with
+`--installmeet true` / `--installchat true`. By hand:
+
+1. Set in `.env`: `DOCSPACE_DEPLOYMENT_ID` (any UUID, kept for good), for the
+   meetings `MEET_PUBLIC_URL` (the portal's origin, `https://example.com`) and
+   the blank `MEET_*_PASSWORD`s, for the chat the blank `CHAT_*_PASSWORD`s and
+   `CHAT_ADMIN_TOKEN`. With both, `MEET_GATE_CHAT_ADMIN_URL=http://chat-server:8081`
+   lets a room's meeting invite its people through the chat.
+2. Copy the routes into the folder the router includes (`config/nginx/services/`,
+   mounted by `apps.yml` and `apps-stack.yml`):
+   `cp config/meet/router/* config/chat/router/* config/nginx/services/`.
+3. `docker compose -f chat.yml up -d` and `docker compose -f meet.yml up -d`;
+   a router that was already running reloads them with
+   `docker exec onlyoffice-router nginx -s reload`.
+4. Turn on the plugins "Meet" and "Chat" in the portal: Settings >
+   Integration > Plugins.
+
+Meetings need the portal on HTTPS (camera and microphone) and the UDP port
+`MEET_MEDIA_PORT` (10000) open in the firewall; behind NAT set the public
+address in `MEET_ADVERTISE_IPS`, otherwise STUN finds it.
 
 ### HTTPS / SSL
 
