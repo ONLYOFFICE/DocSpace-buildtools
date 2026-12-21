@@ -197,6 +197,8 @@ services:
       - WRONG_PORTAL_NAME_URL=${WRONG_PORTAL_NAME_URL}
     volumes:
       - ${VOLUMES_DIR:+${VOLUMES_DIR}/}log_data:/var/log/onlyoffice
+      # routes of the optional services (meetings, chat), copied here by install-Docker.sh
+      - ./config/nginx/services:/etc/nginx/includes/services:ro
 
 networks:
   default:
