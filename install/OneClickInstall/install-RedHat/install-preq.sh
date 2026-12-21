@@ -86,14 +86,14 @@ fi
 
 # Add RabbitMQ and Erlang repos.
 if [ "$DIST" != "fedora" ]; then
-	os=${RABBIT_DIST_NAME} dist="${RABBIT_DIST_VER}" run_remote_bash "https://packagecloud.io/install/repositories/rabbitmq/rabbitmq-server/script.rpm.sh"
+	add_rabbitmq_repo "${RABBIT_DIST_VER}" || exit 1
 	if [ "$ARCH" = "aarch64" ]; then
 		ERLANG_MAJOR=$(dnf repoquery -q --requires --latest-limit=1 rabbitmq-server | awk '/^erlang >= / {split($3,v,"."); print v[1]; exit}')
 		ERLANG_RPM_URL=$(curl -fsSL "https://api.github.com/repos/rabbitmq/erlang-rpm/releases?per_page=100" | grep -oP "https://github.com/rabbitmq/erlang-rpm/releases/download/v${ERLANG_MAJOR}[^\"]*/erlang-[0-9][^\"]*-1.el${REV}.${ARCH}.rpm" | head -n 1)
 		[ -n "${ERLANG_RPM_URL}" ] || { echo "ERROR: erlang package not found for ${ARCH}" >&2; exit 1; }
 		${package_manager} -y install "${ERLANG_RPM_URL}"
 	else
-		os="${ERLANG_DIST_NAME}" dist="${ERLANG_DIST_VER}" run_remote_bash "https://packagecloud.io/install/repositories/rabbitmq/erlang/script.rpm.sh"
+		add_erlang_repo "${RABBIT_DIST_VER}" || exit 1
 	fi
 fi
 
