@@ -98,14 +98,10 @@ MYSQL_DISTR_NAME="el"
 MYSQL_REPO_REV="$REV"
 OPENRESTY_DISTR_NAME=${DIST/redhat/rhel}
 REDIS_PACKAGE=$( [[ "$REV" == "8" || "$REV" == "10" ]] && echo "valkey" || echo "redis" )
-RABBIT_DIST_NAME=$( [[ "$REV" == "10" ]] && echo "el" || echo "$DIST" )
 RABBIT_DIST_VER=$( [[ "$REV" == "10" ]] && echo "9" || echo "$REV" )
-ERLANG_DIST_NAME=$( [[ "$REV" == "10" ]] && echo "el" || echo "$DIST" )
-ERLANG_DIST_VER=$( [[ "$REV" == "10" ]] && echo "9" || echo "$REV" )
 
 if [ "$REV" = "10" ]; then
   OPENRESTY_REV="9"
-  DNF_NOGPG="--nogpgcheck"
 fi
 
 if [ "$DIST" == "fedora" ]; then
@@ -157,6 +153,96 @@ enable_rabbitmq_feature_flags () {
 	else
 		echo "Warning: RabbitMQ is not running, so its feature flags cannot be enabled before the upgrade; if it fails to start after the update, see /var/log/rabbitmq" >&2
 	fi
+}
+
+# Saves a key file to the given path only when it holds just the pinned primary key and no secret key
+save_pinned_key () {
+	local KEY_URL="$1" KEY_FINGERPRINT="$2" KEY_PATH="$3" KEY_FILE EXIT_CODE=0
+	command -v gpg >/dev/null 2>&1 || ${package_manager} -y install gnupg2
+	KEY_FILE="$(mktemp)"
+	if ! { [ -n "${KEY_FINGERPRINT}" ] && curl -fsSL --retry 3 --connect-timeout 30 --max-time 120 "${KEY_URL}" -o "${KEY_FILE}" \
+		&& [ "$(gpg --show-keys --with-colons "${KEY_FILE}" 2>/dev/null | awk -F: '/^sec:/ {print "secret"; next} /^pub:/ {primary=1; next} primary && /^fpr:/ {print $10; primary=0}' | sort | xargs)" = "${KEY_FINGERPRINT}" ] \
+		&& install -m 644 "${KEY_FILE}" "${KEY_PATH}"; }; then
+		echo "ERROR: the signing key ${KEY_URL} could not be downloaded or is not the expected one" >&2
+		EXIT_CODE=1
+	fi
+	rm -f "${KEY_FILE}"
+	return "${EXIT_CODE}"
+}
+
+# Imports an rpm signing key only when the key file holds just the pinned primary key
+import_pinned_rpm_key () {
+	local KEY_FILE EXIT_CODE=0
+	KEY_FILE="$(mktemp)"
+	if save_pinned_key "$1" "$2" "${KEY_FILE}"; then
+		rpm --import "${KEY_FILE}" || { echo "ERROR: the signing key $1 could not be imported" >&2; EXIT_CODE=1; }
+	else
+		EXIT_CODE=1
+	fi
+	rm -f "${KEY_FILE}"
+	return "${EXIT_CODE}"
+}
+
+# Adds the RabbitMQ repository with pinned keys: packagecloud's setup script trusts every key added to the packagecloud repository, and two unknown keys added on 2026-12-18 broke the install
+add_rabbitmq_repo () {
+	local REPO_VERSION="$1" KEY_DIR="/etc/pki/rpm-gpg" KEY_PACKAGE
+	# The repository file of packagecloud's script lists the unknown keys, so it goes before anything else can fail
+	rm -f /etc/yum.repos.d/rabbitmq_rabbitmq-server.repo
+	# packagecloud's script imported these two unknown keys into the rpm database from 2026-12-18 on, where they would vouch for packages of any repository; removed before the pinned keys are fetched
+	for KEY_PACKAGE in gpg-pubkey-d12966c7 gpg-pubkey-12c9394a; do
+		! rpm -q "${KEY_PACKAGE}" >/dev/null 2>&1 || rpm -e --allmatches "${KEY_PACKAGE}" || { echo "Error: the unknown key ${KEY_PACKAGE} could not be removed from the rpm database" >&2; return 1; }
+	done
+	# The packages of RabbitMQ and Erlang are signed with the RabbitMQ release key
+	save_pinned_key "https://github.com/rabbitmq/signing-keys/releases/download/3.0/rabbitmq-release-signing-key.asc" \
+		"0A9AF2115F4687BD29803A206B73A36E6026DFCA" "${KEY_DIR}/RPM-GPG-KEY-rabbitmq-release" || return 1
+	# With the release key already in the rpm database, dnf does not add the packagecloud keys there when it installs a package
+	rpm --import "${KEY_DIR}/RPM-GPG-KEY-rabbitmq-release" || return 1
+	add_packagecloud_repo rabbitmq-server "${REPO_VERSION}" "8C695B0219AFDEB04A058ED8F4E789204D206F89"
+}
+
+# Adds the Erlang repository after add_rabbitmq_repo: packagecloud's setup script leaves its package signatures unchecked, although the packages carry the RabbitMQ release key
+add_erlang_repo () {
+	add_packagecloud_repo erlang "$1" "2EBDE413D3CE5D35BCD15B7C71C63471DF309A0B"
+}
+
+# Adds a RabbitMQ repository of packagecloud whose metadata is checked with its pinned packagecloud key and whose packages with the RabbitMQ release key
+add_packagecloud_repo () {
+	local REPO_NAME="$1" REPO_VERSION="$2" KEY_FINGERPRINT="$3" KEY_DIR="/etc/pki/rpm-gpg"
+	# A repository file of packagecloud's script may list unknown keys, so it goes before anything else can fail
+	rm -f "/etc/yum.repos.d/rabbitmq_${REPO_NAME}.repo"
+	save_pinned_key "https://packagecloud.io/rabbitmq/${REPO_NAME}/gpgkey" "${KEY_FINGERPRINT}" "${KEY_DIR}/RPM-GPG-KEY-packagecloud-${REPO_NAME}" || return 1
+	cat > "/etc/yum.repos.d/rabbitmq_${REPO_NAME}.repo" <<EOF || return 1
+[rabbitmq_${REPO_NAME}]
+name=rabbitmq_${REPO_NAME}
+baseurl=https://packagecloud.io/rabbitmq/${REPO_NAME}/el/${REPO_VERSION}/\$basearch
+repo_gpgcheck=1
+gpgcheck=1
+enabled=1
+gpgkey=file://${KEY_DIR}/RPM-GPG-KEY-packagecloud-${REPO_NAME} file://${KEY_DIR}/RPM-GPG-KEY-rabbitmq-release
+sslverify=1
+sslcacert=/etc/pki/tls/certs/ca-bundle.crt
+metadata_expire=300
+EOF
+	# The keyring of the repository may still hold the unknown keys from packagecloud's file, so it is built again from the pinned keys
+	rm -rf "/var/cache/dnf/rabbitmq_${REPO_NAME}-"*/pubring
+	# Imports the metadata key into the keyring of the repository, as later queries run without -y
+	dnf -q makecache -y --disablerepo='*' --enablerepo="rabbitmq_${REPO_NAME}"
+}
+
+# Runs the given install command on a package downloaded from a URL, only when the package carries a valid signature of an imported key
+install_signed_rpm () {
+	local PACKAGE_URL="$1" PACKAGE_DIR PACKAGE_FILE EXIT_CODE=0
+	shift
+	PACKAGE_DIR="$(mktemp -d)"
+	PACKAGE_FILE="${PACKAGE_DIR}/${PACKAGE_URL##*/}"
+	if curl -fsSL "${PACKAGE_URL}" -o "${PACKAGE_FILE}" && rpmkeys -D "_pkgverify_level all" --checksig "${PACKAGE_FILE}" >/dev/null; then
+		"$@" "${PACKAGE_FILE}" || EXIT_CODE=$?
+	else
+		echo "ERROR: ${PACKAGE_URL} could not be downloaded or is not signed with a trusted key" >&2
+		EXIT_CODE=1
+	fi
+	rm -rf "${PACKAGE_DIR}"
+	return "${EXIT_CODE}"
 }
 
 # install-preq.sh moves the localhost rules of PostgreSQL to scram-sha-256, which refuses a role created earlier with an md5 hash, so the Docs password is set again and stored as SCRAM
