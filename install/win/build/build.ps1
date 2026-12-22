@@ -120,6 +120,11 @@ function Publish-Services {
         Invoke-Tool 'dotnet' (@('publish', (Join-Path $server 'ASC.Web.slnx')) + $publishArgs + $Manifest + @('-p:PublishProfile=ReleaseProfile')) 'dotnet publish ASC.Web.slnx'
     }
 
+    # Identity stays outside the package store, so the folders of an earlier run must be gone before SetProbingPaths checks every service
+    $identity = Join-Path $files 'services\ASC.Identity.Authorization\service'
+    $identityRegistration = Join-Path $files 'services\ASC.Identity.Registration\service'
+    Remove-Folder $identity, $identityRegistration
+
     Publish-Dotnet @()
     & (Join-Path $Paths.Lib 'dotnet-store.ps1') -Action Build -PublishRoot $dotnetPublish -RunnerDir $runner -StoreDir $store
     if ($LASTEXITCODE -ne 0) { throw "dotnet-store.ps1 Build failed with exit code $LASTEXITCODE" }
@@ -153,10 +158,8 @@ function Publish-Services {
     foreach ($app in $apps.Keys) { Copy-Tree (Join-Path $webPublish $app) (Join-Path $files $apps[$app]) }
 
     # Identity is published on its own, outside the package store, and runs as both Identity services
-    $identity = Join-Path $files 'services\ASC.Identity.Authorization\service'
-    Remove-Folder $identity, (Join-Path $files 'services\ASC.Identity.Registration\service')
     Invoke-Tool 'dotnet' (@('publish', (Join-Path $server 'common\services\ASC.Identity\ASC.Identity.csproj')) + $publishArgs + @('-o', $identity)) 'dotnet publish ASC.Identity'
-    Copy-Tree $identity (Join-Path $files 'services\ASC.Identity.Registration\service')
+    Copy-Tree $identity $identityRegistration
 
     $expected = @($services.Values | ForEach-Object { "buildtools\install\win\out\Files\$_\*.dll" }) + @(
         'buildtools\install\win\out\Files\services\ASC.Migration.Runner\service\ASC.Migration.Runner.exe',
