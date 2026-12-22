@@ -1,11 +1,14 @@
 name: Build Meet and Chat
 
-run-name: Build ${{ inputs.service || github.event.client_payload.service }} (${{ inputs.branch || github.event.client_payload.branch }})
+run-name: Build ${{ inputs.service || 'meet' }} (${{ inputs.branch || 'develop' }})
 
-# A push to onlyoffice-meet or onlyoffice-chat starts it: their sources are only in Gitea, where trigger-action.yml sends the event
 on:
-  repository_dispatch:
-    types: [meet-chat-trigger-action]
+  # A change of this file runs it for meet (builds only a commit without an image); GitHub needs one run to accept a dispatch of a workflow that master lacks
+  push:
+    branches: ['**'] # Without it every tag starts a run, GitHub does not check the paths of tags
+    paths:
+      - '.github/workflows/meet-chat-build.yml'
+  # Sent by trigger-action.yml of onlyoffice-meet and onlyoffice-chat after a push there: their sources are only in Gitea
   workflow_dispatch:
     inputs:
       service:
@@ -23,12 +26,13 @@ permissions:
   contents: read
 
 env:
-  SERVICE: ${{ inputs.service || github.event.client_payload.service }}
-  BRANCH: ${{ inputs.branch || github.event.client_payload.branch }}
+  SERVICE: ${{ inputs.service || 'meet' }}
+  BRANCH: ${{ inputs.branch || 'develop' }}
 
 jobs:
   source:
     name: Source commit
+    if: ${{ github.server_url == 'https://github.com' }} # Gitea runs the workflows of this folder too
     runs-on: ubuntu-latest
     # Without the image's name: a job that signs in to Docker Hub loses an output that contains the login
     outputs:
@@ -52,6 +56,8 @@ jobs:
           [[ "$SERVICE" =~ ^(meet|chat)$ ]] || { echo "::error::Unknown service '${SERVICE}'"; exit 1; }
           # main of these repositories is the original project
           [[ "$BRANCH" != main ]] || { echo "::error::main is not built"; exit 1; }
+          # ls-remote takes patterns, so mai? would find main
+          git check-ref-format "refs/heads/${BRANCH}" || { echo "::error::Invalid branch name '${BRANCH}'"; exit 1; }
           trap 'rm -f "${RUNNER_TEMP}/gitea-credentials"' EXIT
           git config --global "credential.https://${GITEA_HOST}.helper" "store --file=${RUNNER_TEMP}/gitea-credentials"
           [[ "$GITEA_TOKEN" == *:* ]] || GITEA_TOKEN+=":"
@@ -71,6 +77,7 @@ jobs:
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 90
     strategy:
+      fail-fast: false
       matrix:
         arch: [amd64, arm64]
     env:

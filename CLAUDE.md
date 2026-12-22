@@ -158,7 +158,7 @@ docker compose --env-file .env -f apps.yml -f build/dev/apps.overcome.yml up -d
 | Workflow | Purpose |
 |----------|---------|
 | `main-build.yml` | Multi-arch Docker build (dotnet + node + java + standalone); the `prepare` job computes the tag of every branch once; cron builds (or the `trivy` input) call `trivy-scan.yml` per branch |
-| `meet-chat-build.yml` | Images `4testing-meet` / `4testing-chat` tagged with the first 10 characters of the commit, as pinned in `.env`; started by `trigger-action.yml` of onlyoffice-meet / onlyoffice-chat (Gitea only) through `repository_dispatch`, so the file of `master` is what runs |
+| `meet-chat-build.yml` | Images `4testing-meet` / `4testing-chat` tagged with the first 10 characters of the commit; started by `trigger-action.yml` of onlyoffice-meet / onlyoffice-chat (Gitea only), which names the branch of this repository to run it from |
 | `build_packages.yml` | DEB/RPM packages |
 | `config-build.yml` | Config-triggered builds |
 | `cron-build.yml` | Nightly scheduled builds |

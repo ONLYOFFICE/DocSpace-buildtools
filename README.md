@@ -188,6 +188,7 @@ Docker-based migrations are handled by `migration-runner.yml` Compose service.
 | `main-build.yml` | Multi-arch Docker build (dotnet, node, java) |
 | `meet-chat-build.yml` | Images of the meetings and the team chat, started by a push to their repositories |
 | `build_packages.yml` | DEB/RPM package building |
+| `site-core-build.yml` | Site-Core build |
 | `config-build.yml` | Configuration-triggered builds |
 | `cron-build.yml` | Scheduled nightly builds |
 | `release-docker.yaml` | Production release automation |
@@ -201,6 +202,8 @@ Docker-based migrations are handled by `migration-runner.yml` Compose service.
 | `ci-oci-docker-install.yml` | OneClickInstall Docker testing |
 | `ci-oci-install.yml` | Linux package installation testing |
 | `ci-oci-update.yml` | Update mechanism testing |
+| `ci-windows-install.yml` | Windows installer testing |
+| `trivy-scan.yml` | Vulnerability scan of the Docker images |
 
 **Infrastructure:**
 
