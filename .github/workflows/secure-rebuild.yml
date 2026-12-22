@@ -61,26 +61,34 @@ jobs:
         run: |
           [ -f "$CONFIG" ] || echo '{"releases": {}}' > "$CONFIG"
           # Each record also gets the owner/name of its buildtools repository for actions/checkout
+          # With release_line, the older lines are rebuilt too (not retagged): the test of a line takes the services
+          # it never released from the older lines, as an installation of the line gets them
           RELEASES=$(jq -c --arg line "$LINE" '
-            .releases | with_entries(select($line == "" or .value.line == $line))
+            def version: split(".") | map(tonumber);
+            .releases | with_entries(select($line == "" or (.value.line | version) <= ($line | version)))
             | map_values(. + {repository: (.sources.buildtools.repo | capture("github\\.com/(?<r>.+)\\.git$").r)})
           ' "$CONFIG")
-          if [ "$RELEASES" = "{}" ]; then
-            [ -z "$LINE" ] || { echo "::error::${LINE} is not recorded in ${CONFIG}"; exit 1; }
-            echo "::notice::No releases are recorded in ${CONFIG}, nothing to rebuild"
+          if [ -n "$LINE" ] && ! jq -e --arg line "$LINE" 'any(.[]; .line == $line)' <<< "$RELEASES" >/dev/null; then
+            echo "::error::${LINE} is not recorded in ${CONFIG}"; exit 1
           fi
-          # Oldest first: the retag of the newest release comes last, as on a regular release.
+          [ "$RELEASES" != "{}" ] || echo "::notice::No releases are recorded in ${CONFIG}, nothing to rebuild"
+          # Oldest first, as on regular releases. Releases share no tags (a service is in one record of its line, its
+          # latest in one record), so the order only keeps the Docker Hub tag list in release order.
           # A line is tested with the installer of its newest release.
           ORDER=$(jq -c 'keys | sort_by(split(".") | map(tonumber))' <<< "$RELEASES")
           BUILD=$(jq -c '[.[] as $r | ("dotnet", "node", "java", "other") | {release: $r, group: .}]' <<< "$ORDER")
           TEST=$(jq -c --argjson releases "$RELEASES" '
             [group_by($releases[.].line)[] | {line: $releases[.[-1]].line, release: .[-1]} as $t
-             | ("standalone", "microservices") | $t + {mode: .}]' <<< "$ORDER")
+             | ("standalone", "microservices", "stack") | $t + {mode: .}]' <<< "$ORDER")
+          # Only the requested line is tested and retagged
+          TEST=$(jq -c --arg line "$LINE" 'map(select($line == "" or .line == $line))' <<< "$TEST")
+          RETAG=$(jq -c --arg line "$LINE" --argjson releases "$RELEASES" \
+            'map(select($line == "" or $releases[.].line == $line))' <<< "$ORDER")
           {
             echo "releases=${RELEASES}"
             echo "build=${BUILD}"
             echo "test=${TEST}"
-            echo "retag=${ORDER}"
+            echo "retag=${RETAG}"
           } >> "$GITHUB_OUTPUT"
           {
             echo "| Release tag | Line | Source build | latest | Services | Commits |"
@@ -287,40 +295,50 @@ jobs:
           IMAGES=$(cd install/docker && docker buildx bake -f build/build.hcl --print "${TARGETS[@]}" 2>/dev/null \
             | jq -r '.target | to_entries[] | "\(.key) \(.value.tags[0])"' \
             | awk '{print ($2 ~ /4testing-apps(-api|-dotnet)?:/ ? 1 : 0) " " $0}' | sort | cut -d' ' -f2-)
-          # Digest a tag points to; empty when it is missing or unreadable, so a doubtful tag is left alone
-          # (a skipped move is safe, moving a tag back to an older release is not)
-          digest() {
-            local ATTEMPT D
+          RECORDED=$(jq -c '.sources | map_values(.commit)' <<< "$RELEASE")
+          # Source commits an image was built from (its com.onlyoffice.docspace.<source>.commit labels); empty when the
+          # tag is missing or unreadable, so a doubtful tag is left alone (a skipped move is safe, a wrong one is not)
+          sources_of() {
+            local ATTEMPT OUT
             for ATTEMPT in 1 2 3; do
-              D=$(docker buildx imagetools inspect --format '{{json .Manifest.Digest}}' "$1" 2>/dev/null | jq -r .) && [ -n "$D" ] && { echo "$D"; return; }
+              OUT=$(docker buildx imagetools inspect --format '{{json .Image}}' "$1" 2>/dev/null | jq -c '
+                (if has("config") then . else (.["linux/amd64"] // first(.[])) end).config.Labels // {}
+                | with_entries(select(.key | test("^com\\.onlyoffice\\.docspace\\.[^.]+\\.commit$"))
+                               | .key |= (split(".")[3]))') && [ -n "$OUT" ] && { echo "$OUT"; return; }
               [ "$ATTEMPT" -eq 3 ] || sleep 5
             done
           }
-          LINE_COUNT=0 LATEST_COUNT=0 KEPT=()
+          same_sources() { [ -n "$1" ] && jq -en --argjson a "$1" --argjson b "$RECORDED" '$a == $b' >/dev/null; }
+          # A tag belongs to this record while its image is built from the recorded commits: the release image or an
+          # earlier rebuild of it. A newer release (its record not merged yet, or released during this run) or a
+          # release repeated from other sources with overwrite_existing_tag holds other commits and keeps the tag;
+          # a tag that an interrupted retag left behind still holds the recorded commits and is moved now.
+          RELEASE_COUNT=0 LINE_COUNT=0 LATEST_COUNT=0 KEPT=()
           while read -r TARGET IMAGE; do
             RELEASE_IMAGE="${IMAGE%:*}"
             RELEASE_IMAGE="${RELEASE_IMAGE/\/4testing-//}"
-            RELEASE_DIGEST=$(digest "${RELEASE_IMAGE}:${RELEASE_TAG}")
-            [ -n "$RELEASE_DIGEST" ] || { echo "::error::Cannot read ${RELEASE_IMAGE}:${RELEASE_TAG}"; exit 1; }
-            REBUILD_DIGEST=$(digest "$IMAGE")
-            [ -n "$REBUILD_DIGEST" ] || { echo "::error::Cannot read ${IMAGE}"; exit 1; }
-            # N.N.N.N belongs to this release only. N.N.N and latest move together with every newer release at once,
-            # while its record reaches master only with the merge of its Gitea pull request (or never, if recording
-            # failed). So they move only while they still point to this release (or already to this rebuild, on a
-            # rerun); a newer release keeps them.
-            SHARED=("$LINE")
+            same_sources "$(sources_of "$IMAGE")" || { echo "::error::${IMAGE} is not built from the recorded commits"; exit 1; }
+            SHARED=("$RELEASE_TAG")
+            # An N.N.N release has its line tag only
+            [ "$LINE" = "$RELEASE_TAG" ] || SHARED+=("$LINE")
             jq -e --arg t "$TARGET" '.latest | index($t)' <<< "$RELEASE" >/dev/null && SHARED+=(latest)
-            TAGS=(--tag "${RELEASE_IMAGE}:${RELEASE_TAG}")
+            TAGS=()
             for TAG in "${SHARED[@]}"; do
-              CURRENT=$(digest "${RELEASE_IMAGE}:${TAG}")
-              if [ -n "$CURRENT" ] && { [ "$CURRENT" = "$RELEASE_DIGEST" ] || [ "$CURRENT" = "$REBUILD_DIGEST" ]; }; then
+              CURRENT=$(sources_of "${RELEASE_IMAGE}:${TAG}")
+              if same_sources "$CURRENT"; then
                 TAGS+=(--tag "${RELEASE_IMAGE}:${TAG}")
-                if [ "$TAG" = latest ]; then LATEST_COUNT=$((LATEST_COUNT + 1)); else LINE_COUNT=$((LINE_COUNT + 1)); fi
+                case "$TAG" in
+                  "$RELEASE_TAG") RELEASE_COUNT=$((RELEASE_COUNT + 1)) ;;
+                  latest) LATEST_COUNT=$((LATEST_COUNT + 1)) ;;
+                  *) LINE_COUNT=$((LINE_COUNT + 1)) ;;
+                esac
               else
                 KEPT+=("${RELEASE_IMAGE}:${TAG}")
-                echo "::warning::${RELEASE_IMAGE}:${TAG} no longer points to ${RELEASE_TAG} (${CURRENT:-unreadable}), it is left as it is"
+                if [ -n "$CURRENT" ]; then REASON="is built from other commits than the record"; else REASON="cannot be read"; fi
+                echo "::warning::${RELEASE_IMAGE}:${TAG} ${REASON}, it is left as it is"
               fi
             done
+            [ "${#TAGS[@]}" -gt 0 ] || continue
             echo "${IMAGE} -> ${TAGS[*]//--tag /}"
             for ATTEMPT in 1 2 3; do
               docker buildx imagetools create "${TAGS[@]}" "$IMAGE" && break
@@ -328,10 +346,10 @@ jobs:
               sleep 30
             done
           done <<< "$IMAGES"
-          echo "### ${RELEASE_TAG}: ${RELEASE_TAG} of ${#TARGETS[@]} services, ${LINE} of ${LINE_COUNT}, latest of ${LATEST_COUNT}, moved to the ${DOCKER_TAG} rebuild" >> "$GITHUB_STEP_SUMMARY"
+          echo "### ${RELEASE_TAG}: ${RELEASE_TAG} of ${RELEASE_COUNT}/${#TARGETS[@]} services, ${LINE} of ${LINE_COUNT}, latest of ${LATEST_COUNT}, moved to the ${DOCKER_TAG} rebuild" >> "$GITHUB_STEP_SUMMARY"
           if [ "${#KEPT[@]}" -gt 0 ]; then
             {
-              echo "Left on a newer release (its record is not in master yet: merge its secure-rebuild-config pull request in Gitea):"
+              echo "Left as they are (see the warnings): built from other commits than the record (a newer release whose secure-rebuild-config pull request is not merged yet, or a release repeated from other sources), or not readable:"
               printf -- "- \`%s\`\n" "${KEPT[@]}"
             } >> "$GITHUB_STEP_SUMMARY"
           fi

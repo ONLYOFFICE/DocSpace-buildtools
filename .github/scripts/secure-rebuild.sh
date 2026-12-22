@@ -11,10 +11,11 @@
 #       and the com.onlyoffice.docspace.<source>.* image labels that record them.
 #   secure-rebuild.sh record-release RELEASE_VERSION BAKE_PRINT
 #       Records in CONFIG a release: BAKE_PRINT is docker buildx bake --print of the released targets with the
-#       4testing source tag (DOCKER_TAG). One record per release tag holds its services (bake targets), the source
-#       build, its commits (read from the image labels) and the services whose latest tag points to it. The released
-#       services leave the older records of their line, so a service is rebuilt for every line it is published in,
-#       from the release its N.N.N tag points to.
+#       4testing source tag (DOCKER_TAG); RELEASE_VERSION is N.N.N.N or N.N.N, as release-docker.sh takes it.
+#       One record per release tag holds its services (bake targets), the source build, its commits (read from the
+#       image labels) and the services whose latest tag points to it (checked per image). The released services
+#       leave the older records of their line, so a service is rebuilt for every line it is published in, from the
+#       release its N.N.N tag points to. A repeated release of the same tag and build adds its services to the record.
 #
 # Environment: CONFIG (default .github/secure-rebuild.json), FALLBACK_BRANCH (default develop).
 
@@ -57,6 +58,21 @@ branch_commit() {
   [ -n "$COMMIT" ] || die "Branch or tag $2 does not exist in $1"
   [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || die "Cannot read the commit of $2 in $1"
   echo "$COMMIT"
+}
+
+# Prints the manifest digest of an image reference. Returns 1 at once for a missing tag; any other error
+# (network, rate limit) is retried, then returns 2, so it is never taken for a missing tag.
+manifest_digest() {
+  local ATTEMPT OUT
+  for ATTEMPT in 1 2 3; do
+    if OUT=$(docker buildx imagetools inspect --format '{{json .Manifest.Digest}}' "$1" 2>&1); then
+      jq -r . <<< "$OUT"; return 0
+    fi
+    grep -qi 'not found' <<< "$OUT" && return 1
+    [ "$ATTEMPT" -eq 3 ] || sleep $((ATTEMPT * 5))
+  done
+  echo "::error::Cannot read $1: $OUT" >&2
+  return 2
 }
 
 resolve_sources() {
@@ -106,8 +122,10 @@ bake_args() {
 
 record_release() {
   local RELEASE_VERSION="${1:?release version}" BAKE_PRINT="${2:?bake --print output}"
-  [[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Release version must be N.N.N.N: $RELEASE_VERSION"
-  local LINE="${RELEASE_VERSION%.*}" SERVICES IMAGE
+  # release-docker.sh publishes N.N.N.N (with its N.N.N line tag) and N.N.N (the line tag only)
+  [[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || die "Release version must be N.N.N or N.N.N.N: $RELEASE_VERSION"
+  local LINE="$RELEASE_VERSION" SERVICES IMAGE
+  [[ "$RELEASE_VERSION" =~ ^([0-9]+\.){3}[0-9]+$ ]] && LINE="${RELEASE_VERSION%.*}"
   SERVICES=$(jq -c '.target | keys' <<< "$BAKE_PRINT")
   [ "$SERVICES" != "[]" ] || die "No released services"
   # Any released image tells the sources: all of them come from one build
@@ -129,30 +147,47 @@ record_release() {
   [ "$SOURCES_JSON" != "{}" ] || die "$IMAGE has no ${LABEL_PREFIX}.* labels: it was built before the sources were recorded"
   validate_sources "$SOURCES_JSON"
 
-  # latest is recorded only when the release moved it (see release-docker.sh is_newest_release_line)
-  local RELEASE_IMAGE="${IMAGE%:*}" LATEST=false RELEASE_DIGEST
-  RELEASE_IMAGE="${RELEASE_IMAGE/\/4testing-//}"
-  RELEASE_DIGEST=$(docker buildx imagetools inspect --format '{{json .Manifest.Digest}}' "${RELEASE_IMAGE}:${RELEASE_VERSION}" 2>/dev/null) \
-    || die "${RELEASE_IMAGE}:${RELEASE_VERSION} is not published"
-  [ "$(docker buildx imagetools inspect --format '{{json .Manifest.Digest}}' "${RELEASE_IMAGE}:latest" 2>/dev/null)" = "$RELEASE_DIGEST" ] && LATEST=true
+  # latest is recorded for each service whose latest the release moved: release-docker.sh decides it per image
+  # (see is_newest_release_line), so every released image is compared with its own latest
+  local LATEST='[]' TARGET REF RELEASE_IMAGE RELEASE_DIGEST LATEST_DIGEST STATUS
+  while read -r TARGET REF; do
+    RELEASE_IMAGE="${REF%:*}"
+    RELEASE_IMAGE="${RELEASE_IMAGE/\/4testing-//}"
+    RELEASE_DIGEST=$(manifest_digest "${RELEASE_IMAGE}:${RELEASE_VERSION}") || die "${RELEASE_IMAGE}:${RELEASE_VERSION} is not readable"
+    # No latest at all is a latest the release did not move; an unreadable one fails the record
+    STATUS=0
+    LATEST_DIGEST=$(manifest_digest "${RELEASE_IMAGE}:latest") || STATUS=$?
+    [ "$STATUS" -ne 2 ] || die "Cannot tell whether ${RELEASE_IMAGE}:latest is ${RELEASE_VERSION}"
+    [ "$LATEST_DIGEST" != "$RELEASE_DIGEST" ] || LATEST=$(jq -c --arg t "$TARGET" '. + [$t]' <<< "$LATEST")
+  done < <(jq -r '.target | to_entries[] | "\(.key) \(.value.tags[0])"' <<< "$BAKE_PRINT")
 
   # The released services leave the older records of their line (their N.N.N tag now points to this release) and,
   # when the release moved latest, the latest list of every other record. Other lines keep their services: their
   # N.N.N.N and N.N.N tags stay published. A record without services left is dropped.
+  # A repeated release of the same tag and build (a services_filter run for more of its services) adds to its record;
+  # a repeated release from another build replaces it, the services of the older build are not published any more.
+  local PREVIOUS
+  PREVIOUS=$(jq -c --arg release "$RELEASE_VERSION" '.releases[$release] // {}' "$CONFIG")
+  if [ "$PREVIOUS" != "{}" ] && [ "$(jq -r .source_tag <<< "$PREVIOUS")" != "$SOURCE_TAG" ]; then
+    echo "::warning::${RELEASE_VERSION} was recorded from $(jq -r .source_tag <<< "$PREVIOUS"), it is recorded again from ${SOURCE_TAG}"
+    PREVIOUS='{}'
+  fi
   local TMP; TMP=$(mktemp)
   jq --arg line "$LINE" --arg release "$RELEASE_VERSION" --arg source "$SOURCE_TAG" --argjson latest "$LATEST" \
-     --argjson services "$SERVICES" --argjson sources "$SOURCES_JSON" '
+     --argjson services "$SERVICES" --argjson sources "$SOURCES_JSON" --argjson previous "$PREVIOUS" '
     .releases |= (
       map_values(if .line == $line then .services -= $services | .latest -= $services else . end)
-      | (if $latest then map_values(.latest -= $services) else . end)
+      | map_values(.latest -= $latest)
       | with_entries(select(.value.services != [] and .key != $release))
-      | .[$release] = {line: $line, source_tag: $source, services: $services,
-                       latest: (if $latest then $services else [] end), sources: $sources}
+      | .[$release] = {line: $line, source_tag: $source,
+                       services: ((($previous.services // []) + $services) | unique),
+                       latest: (((($previous.latest // []) - $services) + $latest) | unique),
+                       sources: $sources}
       | to_entries | sort_by(.key | split(".") | map(tonumber)) | reverse | from_entries
     )
   ' "$CONFIG" > "$TMP"
   mv "$TMP" "$CONFIG"
-  echo "Recorded ${RELEASE_VERSION} (source ${SOURCE_TAG}, latest: ${LATEST}) in ${CONFIG}:"
+  echo "Recorded ${RELEASE_VERSION} (source ${SOURCE_TAG}, latest of $(jq length <<< "$LATEST") services) in ${CONFIG}:"
   jq --arg release "$RELEASE_VERSION" '.releases[$release]' "$CONFIG"
 }
 

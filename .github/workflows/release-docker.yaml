@@ -76,7 +76,9 @@ jobs:
   secure-rebuild-config:
     name: "Record the release for the secure rebuild"
     needs: docker-release
-    if: ${{ needs.docker-release.result == 'success' }}
+    # Only releases to onlyoffice are recorded: the secure rebuild retags onlyoffice images, a trial release to
+    # another namespace must not take services away from the real records
+    if: ${{ needs.docker-release.result == 'success' && github.event.inputs.repo == 'onlyoffice' }}
     runs-on: ubuntu-latest
     env:
       # GitHub mirrors the Gitea repository, so the record goes into master through a Gitea pull request

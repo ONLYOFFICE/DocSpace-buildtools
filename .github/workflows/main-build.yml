@@ -139,6 +139,25 @@ jobs:
           ref: ${{ fromJSON(needs.prepare.outputs.sources)[matrix.branch].buildtools.commit }}
           persist-credentials: false
 
+      # A commit from before the pinned build (a branch the change has not reached yet, or an older branch-buildtools)
+      # has no docker-build.sh: it is built with the scripts of the workflow's commit, as the inline build commands
+      # of the workflow used to build it. Its Dockerfile ignores the commit arguments and clones the branches.
+      - name: Checkout the build scripts of the workflow
+        if: ${{ hashFiles('.github/scripts/docker-build.sh') == '' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: .workflow-scripts
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Use the build scripts of the workflow
+        if: ${{ hashFiles('.github/scripts/docker-build.sh') == '' }}
+        run: |
+          echo "::warning::$(git rev-parse --short HEAD) has no .github/scripts/docker-build.sh, it is built with the scripts of ${GITHUB_SHA::10}"
+          mkdir -p .github/scripts
+          cp .workflow-scripts/.github/scripts/docker-build.sh .workflow-scripts/.github/scripts/secure-rebuild.sh .github/scripts/
+          rm -rf .workflow-scripts
+
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
 
