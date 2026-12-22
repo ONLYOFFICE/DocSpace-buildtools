@@ -132,8 +132,8 @@ Each portal's meetings under `/meet/` and its team chat under `/chat/`, on the p
 | Flag                    | Value placeholder           | Default value          | Description                                         |
 |-------------------------|-----------------------------|------------------------|-----------------------------------------------------|
 | `--installmeet`         | `true` \| `false`           | `false`                | Install / update the meetings (`meet.yml`)           |
-| `--meetmediaport`       | `<PORT>`                    | `10000`                | UDP port of the meetings' media                     |
-| `--meetadvertiseips`    | `<IP>[,<IP>]`               | *(found through STUN)* | Public address(es) of the media, behind NAT         |
+| `--meetport`            | `<PORT>`                    | `10000`                | UDP port of the meetings' media                     |
+| `--meetpublicip`        | `<IP>[,<IP>]`               | *(found through STUN)* | Public address(es) of the media, behind NAT         |
 | `--installchat`         | `true` \| `false`           | `false`                | Install / update the team chat (`chat.yml`)          |
 
 #### MySQL

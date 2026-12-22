@@ -1,6 +1,6 @@
 # Meetings of the portals (ONLYOFFICE Meet): each portal's meetings under /meet/ on the portal's own host.
 # Optional: install-Docker.sh --installmeet true starts it and copies its router routes (config/meet/router/) into
-# config/nginx/services/, which the router includes. Media go over UDP ${MEET_MEDIA_PORT} straight to this server:
+# config/nginx/services/, which the router includes. Media go over UDP ${MEET_PORT} straight to this server:
 # open it in the firewall. Camera and microphone need the portal on HTTPS. The database is on the server of postgres.yml.
 #
 # One image runs everything: the gate (a portal's session to its meetings, the registry of portals; MEET_SERVICE=gate)
@@ -100,7 +100,7 @@ services:
           - meet-gate
 
   # The meeting server. Its web server is reached through the router only (/meet/ on every portal host); the
-  # browsers send media to UDP ${MEET_MEDIA_PORT} of this server, at the address STUN finds or MEET_ADVERTISE_IPS.
+  # browsers send media to UDP ${MEET_PORT} of this server, at the address STUN finds or MEET_PUBLIC_IP.
   onlyoffice-meet:
     image: "${REGISTRY}${MEET_IMAGE_NAME}"
     container_name: ${MEET_CONTAINER_NAME}
@@ -115,8 +115,8 @@ services:
       DISABLE_HTTPS: "1"
       ENABLE_HTTP_REDIRECT: "0"
       ENABLE_LETSENCRYPT: "0"
-      JVB_PORT: ${MEET_MEDIA_PORT}
-      JVB_ADVERTISE_IPS: ${MEET_ADVERTISE_IPS:-}
+      JVB_PORT: ${MEET_PORT}
+      JVB_ADVERTISE_IPS: ${MEET_PUBLIC_IP:-}
       ENABLE_AUTH: "1"
       AUTH_TYPE: jwt
       JWT_APP_ID: meet-gate
@@ -140,7 +140,7 @@ services:
       XMPP_MUC_CONFIGURATION: token_verification_allowlist = { "guest.meet.jitsi" }
       GLOBAL_CONFIG: prosody_password_public_key_repo_url = "http://meet-gate:8101/gate/v1/system-keys"
     ports:
-      - "${MEET_MEDIA_PORT}:${MEET_MEDIA_PORT}/udp"
+      - "${MEET_PORT}:${MEET_PORT}/udp"
     expose:
       - "8000"
       - "5280"

@@ -640,12 +640,12 @@ check_ports () {
 	# The meetings' media port, a UDP one
 	if [ "${INSTALL_MEET}" = "true" ] && [ -z "$(docker ps -aq -f "name=^${PACKAGE_SYSNAME}-meet$" 2>/dev/null)" ]; then
 		if is_macos; then
-			CHECK_RESULT=$(netstat -an | awk '$1 ~ /^udp/ {print $4}' | { grep "\.${MEET_MEDIA_PORT:-10000}$" || true; })
+			CHECK_RESULT=$(netstat -an | awk '$1 ~ /^udp/ {print $4}' | { grep "\.${MEET_PORT:-10000}$" || true; })
 		else
-			CHECK_RESULT=$(netstat -lnu | awk '{print $4}' | { grep ":${MEET_MEDIA_PORT:-10000}$" || true; })
+			CHECK_RESULT=$(netstat -lnu | awk '{print $4}' | { grep ":${MEET_PORT:-10000}$" || true; })
 		fi
 		if [[ $CHECK_RESULT != "" ]]; then
-			echo "The following UDP Port must be available for the meetings: ${MEET_MEDIA_PORT:-10000}"
+			echo "The following UDP Port must be available for the meetings: ${MEET_PORT:-10000}"
 			exit 1
 		fi
 	fi
@@ -1340,7 +1340,7 @@ uuid_lower () {
 }
 
 # Kept between runs: the databases took the passwords when first created, and the deployment id ties the portals to their data
-MEET_CHAT_PARAMS=(DOCSPACE_DEPLOYMENT_ID POSTGRES_PASSWORD MEET_PUBLIC_URL MEET_PORTAL_SCHEME MEET_MEDIA_PORT MEET_ADVERTISE_IPS
+MEET_CHAT_PARAMS=(DOCSPACE_DEPLOYMENT_ID POSTGRES_PASSWORD MEET_PUBLIC_URL MEET_PORTAL_SCHEME MEET_PORT MEET_PUBLIC_IP
 	MEET_GATE_APP_PASSWORD MEET_GATE_ADMIN_PASSWORD CHAT_APP_DATABASE_PASSWORD CHAT_ADMIN_DATABASE_PASSWORD CHAT_ADMIN_TOKEN)
 
 set_meet_chat_params () {
@@ -1369,7 +1369,7 @@ set_meet_chat_params () {
 		POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-$(get_random_str 20)}
 	fi
 	if [ "${INSTALL_MEET}" = "true" ]; then
-		MEET_MEDIA_PORT=${MEET_MEDIA_PORT:-10000}
+		MEET_PORT=${MEET_PORT:-10000}
 		MEET_GATE_APP_PASSWORD=${MEET_GATE_APP_PASSWORD:-$(get_random_str 20)}
 		MEET_GATE_ADMIN_PASSWORD=${MEET_GATE_ADMIN_PASSWORD:-$(get_random_str 20)}
 	fi
@@ -1454,7 +1454,7 @@ install_meet_chat () {
 		if [[ ! "${MEET_PUBLIC_URL}" =~ ^https:// ]] || [[ "${MEET_PUBLIC_URL}" = "https://localhost" ]]; then
 			echo "Note: meetings need the portal on HTTPS (camera and microphone); set it up with ${BASE_DIR}/config/${PRODUCT}-ssl-setup and run the update."
 		fi
-		echo "Note: open UDP port ${MEET_MEDIA_PORT} in the firewall for the meetings' media."
+		echo "Note: open UDP port ${MEET_PORT} in the firewall for the meetings' media."
 	fi
 
 	# The router reads the routes at its start: a router this run did not restart reloads them

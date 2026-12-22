@@ -191,8 +191,8 @@ both on its first use. The OneClickInstall installer does all of the below with
    Tools > Plugin SDK.
 
 Meetings need the portal on HTTPS (camera and microphone) and the UDP port
-`MEET_MEDIA_PORT` (10000) open in the firewall; behind NAT set the public
-address in `MEET_ADVERTISE_IPS`, otherwise STUN finds it.
+`MEET_PORT` (10000) open in the firewall; behind NAT set the public
+address in `MEET_PUBLIC_IP`, otherwise STUN finds it.
 
 ### HTTPS / SSL
 
