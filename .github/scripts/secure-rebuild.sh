@@ -27,14 +27,34 @@ SOURCES=(buildtools server client plugins campaigns)
 
 die() { echo "::error::$*" >&2; exit 1; }
 
-branch_exists() {
-  git ls-remote --exit-code --heads "$1" "refs/heads/$2" >/dev/null 2>&1
+# Lists the branch REF and the tag REF of REPO (an annotated tag also with its peeled ^{} line).
+# Plain ls-remote exits 0 with no output when nothing matches, so a failure is always an error
+# (network, missing repository): it is retried, then fatal, and never mistaken for a missing branch.
+list_refs() {
+  local ATTEMPT REFS
+  for ATTEMPT in 1 2 3; do
+    REFS=$(git ls-remote "$1" "refs/heads/$2" "refs/tags/$2" "refs/tags/$2^{}") && { echo "$REFS"; return 0; }
+    [ "$ATTEMPT" -eq 3 ] || sleep $((ATTEMPT * 5))
+  done
+  die "Cannot list the refs of $1"
 }
 
-# Prints the commit of a branch, failing when the branch does not exist
+branch_exists() {
+  local REFS
+  REFS=$(list_refs "$1" "$2") || exit 1
+  awk -v ref="refs/heads/$2" '$2 == ref {found = 1} END {exit !found}' <<< "$REFS"
+}
+
+# Prints the commit of a branch or, as git clone -b accepts one too, of a tag, failing when neither exists.
+# A branch wins over a tag of the same name, as with git clone -b. An annotated tag gives its peeled
+# commit (the ^{} line), not the tag object, so the labels and checkouts get a commit.
 branch_commit() {
-  local COMMIT
-  COMMIT=$(git ls-remote --exit-code --heads "$1" "refs/heads/$2" | awk 'NR == 1 {print $1}') || die "Branch $2 does not exist in $1"
+  local REFS COMMIT
+  REFS=$(list_refs "$1" "$2") || exit 1
+  COMMIT=$(awk -v head="refs/heads/$2" -v tag="refs/tags/$2" -v peeled="refs/tags/$2^{}" '
+    $2 == head {h = $1} $2 == tag {t = $1} $2 == peeled {p = $1}
+    END {print h ? h : (p ? p : t)}' <<< "$REFS")
+  [ -n "$COMMIT" ] || die "Branch or tag $2 does not exist in $1"
   [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || die "Cannot read the commit of $2 in $1"
   echo "$COMMIT"
 }
@@ -52,13 +72,14 @@ resolve_sources() {
     [buildtools]="${BUILDTOOLS_BRANCH:-$BRANCH}" [server]="$SERVER_BRANCH" [client]="$CLIENT_BRANCH"
     [plugins]=master [campaigns]=master
   )
-  local NAME RESULT='{}'
+  local NAME COMMIT RESULT='{}'
   for NAME in "${SOURCES[@]}"; do
     if [ -z "${REF[$NAME]}" ]; then
-      branch_exists "${REPO[$NAME]}" "$BRANCH" && REF[$NAME]="$BRANCH" || REF[$NAME]="$FALLBACK_BRANCH"
+      if branch_exists "${REPO[$NAME]}" "$BRANCH"; then REF[$NAME]="$BRANCH"; else REF[$NAME]="$FALLBACK_BRANCH"; fi
     fi
-    RESULT=$(jq -c --arg name "$NAME" --arg repo "${REPO[$NAME]}" --arg branch "${REF[$NAME]}" \
-      --arg commit "$(branch_commit "${REPO[$NAME]}" "${REF[$NAME]}")" \
+    # A separate assignment: a failure inside a command substitution in jq's arguments would be lost
+    COMMIT=$(branch_commit "${REPO[$NAME]}" "${REF[$NAME]}")
+    RESULT=$(jq -c --arg name "$NAME" --arg repo "${REPO[$NAME]}" --arg branch "${REF[$NAME]}" --arg commit "$COMMIT" \
       '.[$name] = {repo: $repo, branch: $branch, commit: $commit}' <<< "$RESULT")
   done
   echo "$RESULT"
