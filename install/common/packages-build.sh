@@ -55,6 +55,19 @@ pnpm build-app
 mkdir -p "${PUBLISH_DIR}/services/ASC.AI.MCP/service"
 cp -a bin "${PUBLISH_DIR}/services/ASC.AI.MCP/service/"
 
+# Meetings and chat: built already, see fetch_service in build-linux-package.sh; their nginx routes are those of the Docker installation
+for SERVICE in Meet Chat; do
+  cp -a "${BUILD_PATH}/${SERVICE,,}" "${PUBLISH_DIR}/services/${SERVICE}"
+  for PROGRAM in "${PUBLISH_DIR}/services/${SERVICE}"/bin/x86_64/*; do
+    install -m 755 "${BUILDTOOLS_PATH}/install/common/run-native.sh" "${PUBLISH_DIR}/services/${SERVICE}/${PROGRAM##*/}"
+  done
+  mkdir -p "${PUBLISH_DIR}/routes/${SERVICE,,}"
+  cp "${BUILDTOOLS_PATH}/install/docker/config/${SERVICE,,}/router/"* "${PUBLISH_DIR}/routes/${SERVICE,,}/"
+done
+mv "${PUBLISH_DIR}/services/Meet/config/meet.conf" "${PUBLISH_DIR}/routes/onlyoffice-meet.conf"
+sed -i -e 's#//chat-server:8080#//127.0.0.1:5180#' -e 's#//meet-web:8000#//127.0.0.1:5182#' -e 's#//meet-gate:8100#//127.0.0.1:5183#' "${PUBLISH_DIR}"/routes/{chat,meet}/*.conf
+! grep -nE '//(chat|meet)-' -r "${PUBLISH_DIR}/routes" || { echo "::error::An address of the containers is left in the routes"; exit 1; }
+
 # Deleting unused files
 rm -rf ${PUBLISH_DIR}/services/{ASC.AI.Chat,ASC.SsoAuth}/.yarn
 rm -f ${PUBLISH_DIR}/services/{ASC.AI.Chat,ASC.SsoAuth}/{.yarnrc.yml,yarn.lock}

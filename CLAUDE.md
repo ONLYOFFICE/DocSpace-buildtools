@@ -109,7 +109,8 @@ install/
                               kept only on failure), check-ports.sh, preserve-docs.sh, swap.sh; a new file here must also be added
                               to the oci-release.yml upload list and the ci-oci-docker-install.yml path filter
   common/                   — Shared packaging: build-services.py/sh, build-linux-package.sh, changelog.sh,
-                              packages-build.sh, plugins-build.sh, offline-self-extracting.sh, systemd/,
+                              packages-build.sh, plugins-build.sh, offline-self-extracting.sh, systemd/, run-native.sh (meet/chat packages:
+                              starts the program of the machine's platform; their files come from the 4testing-meet/-chat images),
                               product-configuration, product-ssl-setup (installed as apps-configuration / apps-ssl-setup)
   win/                      — Windows installer, installation in win/README.md: build/ (PowerShell:
                               build.ps1 runs the stages and holds the small ones, download.ps1, package.ps1, versions.ps1 the component versions;
@@ -156,7 +157,7 @@ docker compose --env-file .env -f apps.yml -f build/dev/apps.overcome.yml up -d
 
 | Workflow | Purpose |
 |----------|---------|
-| `main-build.yml` | Multi-arch Docker build (dotnet + node + java + standalone); the `prepare` job computes the tag of every branch once; cron builds (or the `trivy` input) call `trivy-scan.yml` per branch |
+| `main-build.yml` | Multi-arch Docker build (dotnet + node + java + standalone, and meet + chat from their Gitea sources); the `prepare` job computes the tag of every branch once; cron builds (or the `trivy` input) call `trivy-scan.yml` per branch |
 | `build_packages.yml` | DEB/RPM packages |
 | `config-build.yml` | Config-triggered builds |
 | `cron-build.yml` | Nightly scheduled builds |

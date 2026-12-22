@@ -51,7 +51,6 @@ DOTNET_RUN="/usr/bin/dotnet"
 NODE_RUN="/usr/bin/node"
 JAVA_RUN="/usr/bin/java -jar"
 APP_URLS="http://127.0.0.1"
-SYSTEMD_ENVIRONMENT_FILE="${PATH_TO_CONF}/systemd.env"
 CORE=" --core:products:folder=${PRODUCT_DIR}/products --core:products:subfolder=server"
 
 SERVICE_NAME=(
@@ -80,9 +79,16 @@ SERVICE_NAME=(
 	ai
 	ai-worker
 	mcp
+	chat
+	meet-gate
+	meet-signal
+	meet-focus
+	meet-bridge
 	)
 
 reassign_values (){
+  SYSTEMD_ENVIRONMENT_FILE="${PATH_TO_CONF}/systemd.env"
+  unset SERVICE_SETTINGS EXEC_ARGUMENTS
   if [[ "${PACKAGE_MANAGER}" = "deb" ]]; then
 	DEPENDENCY_LIST="mysql.service redis-server.service rabbitmq-server.service"
   else
@@ -231,6 +237,33 @@ reassign_values (){
 		# The executable comes from the upstream docspace-mcp repository and keeps its own name.
 		EXEC_FILE="bin/${PACKAGE_SYSNAME}-docspace-mcp.js"
 	;;
+	chat )
+		WORK_DIR="${PRODUCT_DIR}/services/Chat/"
+		EXEC_FILE="${PACKAGE_SYSNAME}-chat-server"
+		DEPENDENCY_LIST="postgresql.service"
+		# Its own settings only: the common file holds the secrets of the other services
+		SYSTEMD_ENVIRONMENT_FILE="${PATH_TO_CONF}/chat.env"
+	;;
+	meet-* )
+		WORK_DIR="${PRODUCT_DIR}/services/Meet/"
+		EXEC_FILE="$1"
+		DEPENDENCY_LIST=""
+		SYSTEMD_ENVIRONMENT_FILE="${PATH_TO_CONF}/meet.env"
+	;;&
+	meet-gate )
+		DEPENDENCY_LIST="postgresql.service"
+	;;
+	meet-signal )
+		# Its ports 5222 and 5280 are open on every address and only the services of this server need them
+		SERVICE_SETTINGS="IPAddressDeny=any\nIPAddressAllow=localhost"
+	;;
+	meet-focus )
+		EXEC_ARGUMENTS=" --config ${PATH_TO_CONF}/meet/jicofo.conf"
+	;;
+	meet-bridge )
+		# It looks for custom-jvb.conf in /config only
+		SERVICE_SETTINGS="BindReadOnlyPaths=${PRODUCT_DIR}/services/Meet/config:/config"
+	;;
   esac
   SERVICE_NAME="$1"
   RESTART="always"
@@ -238,6 +271,10 @@ reassign_values (){
   if [[ "${SERVICE_NAME}" = "mcp" ]]; then
 	SERVICE_TYPE="simple"
 	EXEC_START="${NODE_RUN} ${WORK_DIR}${EXEC_FILE}"
+  elif [[ "${SERVICE_NAME}" = "chat" || "${SERVICE_NAME}" = meet-* ]]; then
+	SERVICE_TYPE="simple"
+	# The program is a script that picks the platform; started through the shell, it needs no SELinux label of its own
+	EXEC_START="/bin/sh ${WORK_DIR}${EXEC_FILE}${EXEC_ARGUMENTS}"
   elif [[ "${EXEC_FILE}" == *".js" ]]; then
 	SERVICE_TYPE="simple"
 	EXEC_START="${NODE_RUN} ${WORK_DIR}${EXEC_FILE} --app.hostname=127.0.0.1 --app.port=${SERVICE_PORT} --app.appsettings=${PATH_TO_CONF} --app.environment=\${ENVIRONMENT}"
@@ -259,6 +296,7 @@ reassign_values (){
 
 write_to_file () {
   [[ -n ${SYSTEMD_ENVIRONMENT} ]] && sed "/^ExecStart=/a Environment=${SYSTEMD_ENVIRONMENT}" -i $BUILD_PATH/${UNIT_FILE}
+  [[ -n ${SERVICE_SETTINGS} ]] && sed "/^NoNewPrivileges=/a ${SERVICE_SETTINGS}" -i $BUILD_PATH/${UNIT_FILE}
   [[ -n ${DEPENDENCY_LIST} ]] && sed -e "s_\(After=.*\)_\1 ${DEPENDENCY_LIST}_" -e "/After=/a Wants=${DEPENDENCY_LIST}" -i $BUILD_PATH/${UNIT_FILE}
   sed -i -e 's#${SERVICE_NAME}#'$SERVICE_NAME'#g' -e 's#${WORK_DIR}#'$WORK_DIR'#g' -e "s#\${RESTART}#$RESTART#g" -e "s#\${SYSTEMD_ENVIRONMENT_FILE}#$SYSTEMD_ENVIRONMENT_FILE#g" \
   -e "s#\${EXEC_START}#$EXEC_START#g" -e "s#\${SERVICE_TYPE}#$SERVICE_TYPE#g" -e "s#\${PACKAGE_NAME}#$PRODUCT#g"  $BUILD_PATH/${UNIT_FILE}
@@ -269,7 +307,9 @@ mkdir -p $BUILD_PATH
 for i in ${!SERVICE_NAME[@]}; do
   UNIT_NAME="${PRODUCT}-${SERVICE_NAME[$i]}"
   if [[ "${PACKAGE_MANAGER}" = "deb" ]]; then
-    UNIT_FILE="${PACKAGE_NAME}-${SERVICE_NAME[$i]}.${UNIT_NAME}.service"
+    # The services of the meetings share one package
+    [[ "${SERVICE_NAME[$i]}" = meet-* ]] && UNIT_PACKAGE="meet" || UNIT_PACKAGE="${SERVICE_NAME[$i]}"
+    UNIT_FILE="${PACKAGE_NAME}-${UNIT_PACKAGE}.${UNIT_NAME}.service"
   else
     UNIT_FILE="${UNIT_NAME}.service"
   fi
