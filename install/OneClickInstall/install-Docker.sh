@@ -118,6 +118,8 @@ MYSQL_HOST=""
 MYSQL_PORT=""
 DATABASE_MIGRATION="true"
 
+POSTGRES_PASSWORD=""
+
 ELK_VERSION=""
 ELK_SCHEME=""
 ELK_HOST=""
@@ -321,6 +323,10 @@ uninstall() {
             echo "Failed to remove ${PRODUCT_NAME}."
             [ "${RESTORE_DOCS}" != true ] || return 1
         }
+        if [[ "${REMOVE_DATA_SERVICES,,}" =~ ^(y|yes)$ ]]; then
+            # Meetings and chat data that a switch to standalone keeps; docker-compose.yml does not declare these volumes
+            docker volume rm -f "${COMPOSE_PROJECT_NAME:-$PACKAGE_SYSNAME}"_{postgres_data,chat_files,meet_keys,meet_config} >/dev/null
+        fi
     else
         [ "${RESTORE_DOCS}" = true ] || read -p "Uninstall all dependencies (mysql, opensearch and others)? (y/N): " REMOVE_DATA_SERVICES
 

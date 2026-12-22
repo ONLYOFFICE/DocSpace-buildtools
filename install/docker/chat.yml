@@ -8,7 +8,8 @@ services:
   onlyoffice-chat-migrate:
     image: "${REGISTRY}${CHAT_IMAGE_NAME}"
     container_name: ${CHAT_MIGRATE_CONTAINER_NAME}
-    restart: "no"
+    # Retries while the server of postgres.yml is still starting
+    restart: "on-failure:10"
     command: ["migrate"]
     environment:
       CHAT_MIGRATE_DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD}@${POSTGRES_CONTAINER_NAME}:5432/chat

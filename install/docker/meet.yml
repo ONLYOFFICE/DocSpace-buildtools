@@ -37,6 +37,18 @@ services:
     volumes:
       - meet_keys:/keys
 
+  # Creates the gate's roles and applies pending schema changes, then exits: the gate itself never gets the superuser's password
+  onlyoffice-meet-migrate:
+    image: "${REGISTRY}${MEET_IMAGE_NAME}"
+    container_name: ${MEET_MIGRATE_CONTAINER_NAME}
+    # Retries while the server of postgres.yml is still starting
+    restart: "on-failure:10"
+    entrypoint: ["/usr/local/bin/meet-gate", "migrate"]
+    environment:
+      MEET_GATE_MIGRATE_DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD}@${POSTGRES_CONTAINER_NAME}:5432/gate
+      MEET_GATE_APP_PASSWORD: ${MEET_GATE_APP_PASSWORD}
+      MEET_GATE_ADMIN_PASSWORD: ${MEET_GATE_ADMIN_PASSWORD}
+
   # The gate: signs a portal's people in to its meetings with their portal session, registers a portal on its first
   # use (MEET_GATE_AUTO_PROVISION), and answers which portal a host is (/meet/ on the portal's host).
   onlyoffice-meet-gate:
@@ -46,11 +58,10 @@ services:
     depends_on:
       onlyoffice-meet-keys:
         condition: service_completed_successfully
+      onlyoffice-meet-migrate:
+        condition: service_completed_successfully
     environment:
       MEET_SERVICE: gate
-      MEET_GATE_MIGRATE_DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD}@${POSTGRES_CONTAINER_NAME}:5432/gate
-      MEET_GATE_APP_PASSWORD: ${MEET_GATE_APP_PASSWORD}
-      MEET_GATE_ADMIN_PASSWORD: ${MEET_GATE_ADMIN_PASSWORD}
       MEET_GATE_DATABASE_URL: postgresql://gate_app:${MEET_GATE_APP_PASSWORD}@${POSTGRES_CONTAINER_NAME}:5432/gate
       MEET_GATE_ADMIN_DATABASE_URL: postgresql://gate_admin:${MEET_GATE_ADMIN_PASSWORD}@${POSTGRES_CONTAINER_NAME}:5432/gate
       MEET_GATE_AUTO_PROVISION: "true"
