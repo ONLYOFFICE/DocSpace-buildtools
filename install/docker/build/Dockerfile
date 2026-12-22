@@ -322,6 +322,8 @@ RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retr
     rm -rf ${SRC_PATH}/buildtools
 
 # java build
+# Not used since ASC.Identity moved to .NET: no target depends on build-java or javarun, so BuildKit skips them.
+# Both stages and docker-identity-entrypoint.sh are removed in the next release.
 FROM --platform=$BUILDPLATFORM maven:${MAVEN_VERSION} AS build-java
 ARG SRC_PATH
 
@@ -737,17 +739,15 @@ COPY --from=build-site-core --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${
 
 CMD ["ASC.Site.Core.dll", "ASC.Site.Core"]
 
-## ASC.Identity.Authorization ##
-FROM javarun AS identity-authorization
-WORKDIR ${BUILD_PATH}/services/ASC.Identity.Authorization/
-COPY --from=build-java --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish/services/ASC.Identity.Authorization/app.jar .
-CMD ["ASC.Identity.Authorization"]
+## ASC.Identity ##
+# One .NET service under the two image names of the Java services; only the log name differs
+FROM dotnetrun AS identity-api
+WORKDIR ${BUILD_PATH}/services/ASC.Identity/
+COPY --from=build-dotnet --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Identity/service/ .
+CMD ["ASC.Identity.dll", "ASC.Identity.Registration"]
 
-## ASC.Identity.Registration ##
-FROM javarun AS identity-api
-WORKDIR ${BUILD_PATH}/services/ASC.Identity.Registration/
-COPY --from=build-java --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish/services/ASC.Identity.Registration/app.jar .
-CMD ["ASC.Identity.Registration"]
+FROM identity-api AS identity-authorization
+CMD ["ASC.Identity.dll", "ASC.Identity.Authorization"]
 
 ## image for k8s bin-share ##
 FROM busybox:${BUSYBOX_VERSION} AS bin_share
@@ -828,7 +828,7 @@ COPY --from=build-node-services --chown=onlyoffice:onlyoffice ${SRC_PATH}/server
 CMD ["supervisord", "-n"]
 
 ## Java Services ##
-FROM javarun AS java-services
+FROM dotnetrun AS java-services
 USER root
 RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
     retry apt-get update && \
@@ -837,9 +837,8 @@ RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retr
     rm -rf /var/lib/apt/lists/*
 USER onlyoffice
 
-COPY --from=src --chown=onlyoffice:onlyoffice ${SRC_PATH}/buildtools/install/docker/build/supervisor/stack/java_services.conf /etc/supervisor/conf.d/supervisord.conf
-COPY --from=build-java --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish/services/ASC.Identity.Authorization/app.jar ${BUILD_PATH}/services/ASC.Identity.Authorization/app.jar
-COPY --from=build-java --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish/services/ASC.Identity.Registration/app.jar ${BUILD_PATH}/services/ASC.Identity.Registration/app.jar
+COPY --from=src --chown=onlyoffice:onlyoffice ${SRC_PATH}/buildtools/install/docker/build/supervisor/stack/identity_services.conf /etc/supervisor/conf.d/supervisord.conf
+COPY --from=build-dotnet --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Identity/service/ ${BUILD_PATH}/services/ASC.Identity/service/
 
 CMD ["supervisord", "-n"]
 
@@ -936,13 +935,6 @@ COPY --from=build-plugins --chown=onlyoffice:onlyoffice ${SRC_PATH}/plugins/publ
 COPY --from=build-dotnet-standalone ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Monolith/service ${SRC_PATH}/publish/services/backend/
 COPY --from=build-dotnet-standalone ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Migration.Runner/service ${SRC_PATH}/publish/services/backend/
 
-# java Identity (OAuth)
-ENV JAVA_HOME=/opt/java
-ENV PATH=/opt/java/bin:${PATH}
-
-COPY --from=jre-standalone /opt/java/openjdk /opt/java
-COPY --from=build-java --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish/services/ASC.Identity.minified/app.jar ${SRC_PATH}/publish/services/ASC.Identity.minified/app.jar
-
 # mcp
 COPY --from=mcp --chown=onlyoffice:onlyoffice  /srv/onlyoffice-docspace-mcp/bin ${SRC_PATH}/publish/services/onlyoffice-apps-mcp/bin
 COPY --from=mcp --chown=onlyoffice:onlyoffice  /srv/onlyoffice-docspace-mcp/LICENSE ${SRC_PATH}/publish/services/onlyoffice-apps-mcp/LICENSE
@@ -954,9 +946,8 @@ RUN set -eux; \
     # The entrypoint edits the configuration as onlyoffice, and json -I and sed -i write a temporary file next to it
     chown onlyoffice:onlyoffice /app/onlyoffice/config; \
     sed -i -e 's#$public_root#/var/www/public/#' -e "/map \$scheme \$document_server {/,/}/ s|default \"http://[^\"]*\";|default \$document_server_vs_path;|" /etc/nginx/conf.d/onlyoffice.conf; \
-    # route every .NET backend upstream to the single monolith port
-    sed -i -E "s#default \"(http://127.0.0.1):(5000|5003|5004|5007|5010|5012|5157)\";#default \"\1:5051\";#g" "/etc/nginx/conf.d/onlyoffice.conf"; \
-    sed -i 's#http://127.0.0.1:9090#http://127.0.0.1:8080#g' /etc/nginx/conf.d/onlyoffice.conf && \
+    # route every .NET backend upstream to the single monolith port, Identity (8080, 9090) included: the monolith hosts it
+    sed -i -E "s#default \"(http://127.0.0.1):(5000|5003|5004|5007|5010|5012|5157|8080|9090)\";#default \"\1:5051\";#g" "/etc/nginx/conf.d/onlyoffice.conf" && \
     # The router runs in this same openresty, as in the DEB/RPM packages, and the main config sits under /usr/local/openresty, so relative includes would miss /etc/nginx.
     sed -i -e 's/\$router_host/127.0.0.1/g' -e 's#include includes/#include /etc/nginx/includes/#' /app/onlyoffice/template/nginx/onlyoffice-proxy.conf /app/onlyoffice/template/nginx/onlyoffice-proxy-ssl.conf && \
     # Paths are fixed in the shared config (proxy-ssl.yml bind-mounts a host cert there); the entrypoint envsubst's them per SSL_CERT_PATH/SSL_KEY_PATH instead, since standalone takes its certificate from a mounted directory, not a fixed host path.

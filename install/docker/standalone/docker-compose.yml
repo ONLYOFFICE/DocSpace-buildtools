@@ -25,10 +25,6 @@ x-service: &x-service-base
     MYSQL_DATABASE: ${MYSQL_DATABASE}
     MYSQL_USER: ${MYSQL_USER}
     MYSQL_PASSWORD: ${MYSQL_PASSWORD}
-    # JDBC_URL itself is computed by the entrypoint (MYSQL_HOST/PORT resolved in bash), not here - Compose's own interpolation doesn't nest ${} inside a default anywhere else in the codebase.
-    JDBC_DATABASE: ${MYSQL_DATABASE}
-    JDBC_USER_NAME: ${MYSQL_USER}
-    JDBC_PASSWORD: ${MYSQL_PASSWORD}
     DOCUMENT_CONTAINER_NAME: ${DOCUMENT_CONTAINER_NAME}
     DOCUMENT_SERVER_URL_PUBLIC: ${DOCUMENT_SERVER_URL_PUBLIC}
     DOCUMENT_SERVER_URL_EXTERNAL: ${DOCUMENT_SERVER_URL_EXTERNAL}
@@ -38,7 +34,6 @@ x-service: &x-service-base
     ELK_SCHEME: ${ELK_SCHEME}
     ELK_HOST: ${ELK_HOST}
     ELK_PORT: ${ELK_PORT}
-    SPRING_PROFILES_ACTIVE: minified,stage
     SPRING_APPLICATION_ENCRYPTION_SECRET: ${IDENTITY_ENCRYPTION_SECRET}
     # Unset (the default) leaves the entrypoint's own SSL_MODE=none fallback in place, so plain HTTP installs are unaffected by these being always present.
     SSL_MODE: ${SSL_MODE:-}

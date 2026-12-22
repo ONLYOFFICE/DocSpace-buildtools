@@ -473,7 +473,7 @@ if os.path.isfile(filePath):
 if LOG_LEVEL:
     try:
         with open("/etc/supervisor/conf.d/supervisord.conf") as f:
-            IS_DOTNET_SUPERVISOR = RUN_FILE == "supervisord" and "command=dotnet" in f.read()
+            IS_DOTNET_SUPERVISOR = RUN_FILE == "supervisord" and "dotnet ASC." in f.read()
     except OSError:
         IS_DOTNET_SUPERVISOR = False
     if RUN_FILE.endswith(".dll") or IS_DOTNET_SUPERVISOR:
