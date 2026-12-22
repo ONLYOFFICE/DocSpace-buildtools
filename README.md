@@ -185,7 +185,7 @@ Docker-based migrations are handled by `migration-runner.yml` Compose service.
 
 | Workflow | Purpose |
 |----------|---------|
-| `main-build.yml` | Multi-arch Docker build (dotnet, node, java) |
+| `main-build.yml` | Multi-arch Docker build (dotnet, node, standalone) |
 | `meet-chat-build.yml` | Images of the meetings and the team chat, started by a push to their repositories |
 | `build_packages.yml` | DEB/RPM package building |
 | `site-core-build.yml` | Site-Core build |

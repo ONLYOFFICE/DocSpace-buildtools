@@ -133,6 +133,13 @@ run_installer() {
   fi
   [ -n "${DOCKER_TAG:-}" ] && INSTALL_ARGS+=(-dsv "$DOCKER_TAG")
 
+  # The outbound-proxy of GitHub holds 127.0.0.2:443 on some runners (actions/runner-images#15496), so HTTPS gets another port there; a port published by Docker does not count
+  local PORT_OWNER; PORT_OWNER=$(sudo ss -Hltnp 'sport = :443' | grep -v docker-proxy | tr -s ' ' | paste -sd';' || true)
+  if [ -n "$PORT_OWNER" ]; then
+    echo "::notice::Port 443 is taken on this runner, HTTPS is installed on port 8443. Owner: ${PORT_OWNER}"
+    INSTALL_ARGS+=(-eph 8443)
+  fi
+
   sed -i "1i set -x" "$PATCHED_SCRIPT"
 
   sudo env COMPOSE_PROGRESS=quiet bash "$PATCHED_SCRIPT" "${INSTALL_ARGS[@]}" || exit $?

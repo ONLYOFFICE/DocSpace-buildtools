@@ -287,12 +287,6 @@ OPENRESTY_CODENAME="${DISTRIB_CODENAME/resolute/noble}"
 OPENRESTY_REPO_PATH="${DIST}"; [ "$ARCH" = "arm64" ] && OPENRESTY_REPO_PATH="arm64/${DIST}"
 echo "deb [signed-by=/usr/share/keyrings/openresty.gpg] https://openresty.org/package/${OPENRESTY_REPO_PATH} ${OPENRESTY_CODENAME} $([ "$DIST" = "ubuntu" ] && echo "main" || echo "openresty" )" | tee /etc/apt/sources.list.d/openresty.list
 
-# Add Java repo.
-curl -fsSL https://packages.adoptium.net/artifactory/api/gpg/key/public | gpg --batch --yes --dearmor -o /usr/share/keyrings/adoptium.gpg
-echo "deb [signed-by=/usr/share/keyrings/adoptium.gpg] https://packages.adoptium.net/artifactory/deb $DISTRIB_CODENAME main" | tee /etc/apt/sources.list.d/adoptium.list
-chmod 644 /usr/share/keyrings/adoptium.gpg
-JAVA_VERSION="25"
-
 # Set up msttcorefonts.
 echo ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula select true | debconf-set-selections
 
@@ -330,7 +324,6 @@ apt-get "${DOCS_APT_OPTIONS[@]}" install -o DPkg::options::="${DPKG_CONF_OPTION}
 				"${MYSQL_PACKAGES[@]}" \
 				redis-server \
 				rabbitmq-server \
-				temurin-${JAVA_VERSION}-jre \
 				ffmpeg 
 
 if [ "$INSTALLATION_TYPE" != "community" ] && [ "${PRESERVE_DOCS}" = false ]; then
@@ -364,10 +357,6 @@ else
 		systemctl restart opensearch || true
 	fi
 fi
-
-# Set Java ${JAVA_VERSION} as the default version
-JAVA_PATH=$(find /usr/lib/jvm/ -name "java" -path "*temurin-${JAVA_VERSION}*" | head -1)
-update-alternatives --install /usr/bin/java java "$JAVA_PATH" 100 && update-alternatives --set java "$JAVA_PATH"
 
 if [ "${INSTALL_FLUENT_BIT}" == "true" ]; then
 	curl -fsSL https://packages.fluentbit.io/fluentbit.key | gpg --dearmor > /usr/share/keyrings/fluentbit-keyring.gpg

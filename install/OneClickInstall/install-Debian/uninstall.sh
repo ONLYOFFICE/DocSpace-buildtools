@@ -92,7 +92,11 @@ if [ "$UNINSTALL_DEPENDENCIES" = true ]; then
             [[ "${MYSQL_DATA_CHOICE,,}" =~ ^(y|yes)$ ]] && DELETE_MYSQL_DATA=true
         fi
     fi
-    PACKAGES_TO_UNINSTALL+=( "${DEPENDENCIES[@]}" )
+    # apt-get refuses the whole command over one unknown package, such as one whose repository was never added
+    for DEPENDENCY in "${DEPENDENCIES[@]}"; do
+        DEPENDENCY_STATUS=$(dpkg-query -W -f='${db:Status-Status}' "${DEPENDENCY}" 2>/dev/null) || true
+        [ "${DEPENDENCY_STATUS:-not-installed}" = not-installed ] || PACKAGES_TO_UNINSTALL+=("${DEPENDENCY}")
+    done
 fi
 
 remove_apps_packages() {
@@ -129,7 +133,7 @@ if [ "$(dpkg-query -W -f='${db:Status-Status}' rabbitmq-server 2>/dev/null)" != 
 fi
 # MySQL leaves its databases behind, and a new installation cannot use them without their root password
 [ "${DELETE_MYSQL_DATA}" != true ] || rm -rf /var/lib/mysql
-[ "${KEEP_DOCS}" = true ] || apt-get autoremove -y -o DPkg::Lock::Timeout=60
+[ "${KEEP_DOCS}" = true ] || [ "${UNINSTALL_DEPENDENCIES}" != true ] || apt-get autoremove -y -o DPkg::Lock::Timeout=60
 apt-get clean
 rm -f -- /etc/apt/preferences.d/00onlyoffice-docs-*.pref
 

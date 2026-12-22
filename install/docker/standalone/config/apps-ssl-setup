@@ -99,7 +99,7 @@ help(){
 }
 
 get_env_parameter() {
-  awk -v KEY="$1" '{ eq=index($0,"="); name=substr($0,1,eq-1); gsub(/^[ \t]+|[ \t]+$/,"",name); if (eq && name == KEY) { value=substr($0,eq+1); gsub(/\r$/,"",value); gsub(/^"|"$/,"",value); print value; exit } }' "${ENV_FILE}"
+  awk -v KEY="$1" '{ eq=index($0,"="); name=substr($0,1,eq-1); gsub(/^[ \t]+|[ \t]+$/,"",name); if (eq && name == KEY) { value=substr($0,eq+1); gsub(/^[ \t]+|[ \t\r]+$/,"",value); gsub(/^"|"$/,"",value); print value; exit } }' "${ENV_FILE}"
 }
 
 set_env_parameter() {
