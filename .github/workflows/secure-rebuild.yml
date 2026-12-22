@@ -287,15 +287,40 @@ jobs:
           IMAGES=$(cd install/docker && docker buildx bake -f build/build.hcl --print "${TARGETS[@]}" 2>/dev/null \
             | jq -r '.target | to_entries[] | "\(.key) \(.value.tags[0])"' \
             | awk '{print ($2 ~ /4testing-apps(-api|-dotnet)?:/ ? 1 : 0) " " $0}' | sort | cut -d' ' -f2-)
-          LATEST_COUNT=0
+          # Digest a tag points to; empty when it is missing or unreadable, so a doubtful tag is left alone
+          # (a skipped move is safe, moving a tag back to an older release is not)
+          digest() {
+            local ATTEMPT D
+            for ATTEMPT in 1 2 3; do
+              D=$(docker buildx imagetools inspect --format '{{json .Manifest.Digest}}' "$1" 2>/dev/null | jq -r .) && [ -n "$D" ] && { echo "$D"; return; }
+              [ "$ATTEMPT" -eq 3 ] || sleep 5
+            done
+          }
+          LINE_COUNT=0 LATEST_COUNT=0 KEPT=()
           while read -r TARGET IMAGE; do
             RELEASE_IMAGE="${IMAGE%:*}"
             RELEASE_IMAGE="${RELEASE_IMAGE/\/4testing-//}"
-            TAGS=(--tag "${RELEASE_IMAGE}:${RELEASE_TAG}" --tag "${RELEASE_IMAGE}:${LINE}")
-            if jq -e --arg t "$TARGET" '.latest | index($t)' <<< "$RELEASE" >/dev/null; then
-              TAGS+=(--tag "${RELEASE_IMAGE}:latest")
-              LATEST_COUNT=$((LATEST_COUNT + 1))
-            fi
+            RELEASE_DIGEST=$(digest "${RELEASE_IMAGE}:${RELEASE_TAG}")
+            [ -n "$RELEASE_DIGEST" ] || { echo "::error::Cannot read ${RELEASE_IMAGE}:${RELEASE_TAG}"; exit 1; }
+            REBUILD_DIGEST=$(digest "$IMAGE")
+            [ -n "$REBUILD_DIGEST" ] || { echo "::error::Cannot read ${IMAGE}"; exit 1; }
+            # N.N.N.N belongs to this release only. N.N.N and latest move together with every newer release at once,
+            # while its record reaches master only with the merge of its Gitea pull request (or never, if recording
+            # failed). So they move only while they still point to this release (or already to this rebuild, on a
+            # rerun); a newer release keeps them.
+            SHARED=("$LINE")
+            jq -e --arg t "$TARGET" '.latest | index($t)' <<< "$RELEASE" >/dev/null && SHARED+=(latest)
+            TAGS=(--tag "${RELEASE_IMAGE}:${RELEASE_TAG}")
+            for TAG in "${SHARED[@]}"; do
+              CURRENT=$(digest "${RELEASE_IMAGE}:${TAG}")
+              if [ -n "$CURRENT" ] && { [ "$CURRENT" = "$RELEASE_DIGEST" ] || [ "$CURRENT" = "$REBUILD_DIGEST" ]; }; then
+                TAGS+=(--tag "${RELEASE_IMAGE}:${TAG}")
+                if [ "$TAG" = latest ]; then LATEST_COUNT=$((LATEST_COUNT + 1)); else LINE_COUNT=$((LINE_COUNT + 1)); fi
+              else
+                KEPT+=("${RELEASE_IMAGE}:${TAG}")
+                echo "::warning::${RELEASE_IMAGE}:${TAG} no longer points to ${RELEASE_TAG} (${CURRENT:-unreadable}), it is left as it is"
+              fi
+            done
             echo "${IMAGE} -> ${TAGS[*]//--tag /}"
             for ATTEMPT in 1 2 3; do
               docker buildx imagetools create "${TAGS[@]}" "$IMAGE" && break
@@ -303,4 +328,10 @@ jobs:
               sleep 30
             done
           done <<< "$IMAGES"
-          echo "### ${RELEASE_TAG}: ${RELEASE_TAG} and ${LINE} of ${#TARGETS[@]} services, latest of ${LATEST_COUNT}, moved to the ${DOCKER_TAG} rebuild" >> "$GITHUB_STEP_SUMMARY"
+          echo "### ${RELEASE_TAG}: ${RELEASE_TAG} of ${#TARGETS[@]} services, ${LINE} of ${LINE_COUNT}, latest of ${LATEST_COUNT}, moved to the ${DOCKER_TAG} rebuild" >> "$GITHUB_STEP_SUMMARY"
+          if [ "${#KEPT[@]}" -gt 0 ]; then
+            {
+              echo "Left on a newer release (its record is not in master yet: merge its secure-rebuild-config pull request in Gitea):"
+              printf -- "- \`%s\`\n" "${KEPT[@]}"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi

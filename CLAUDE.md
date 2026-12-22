@@ -156,7 +156,7 @@ docker compose --env-file .env -f apps.yml -f build/dev/apps.overcome.yml up -d
 | `config-build.yml` | Config-triggered builds |
 | `cron-build.yml` | Nightly scheduled builds |
 | `release-docker.yaml` | Production release; records the released services (bake targets), their source commits (read from the image labels) and the services it moved latest for in `.github/secure-rebuild.json` through a pull request to master in Gitea (git.onlyoffice.com; GitHub is its mirror; secret `GITEA_TOKEN`), one record per release tag; released services leave the older records of their line only |
-| `secure-rebuild.yml` | Weekly (and manual, `dry_run`) rebuild of every recorded release from the same commits on fresh base images (`SECURITY_UPGRADE`), with the `docker-build.sh` of the released buildtools commit; each line is tested as a whole, then every service gets its release tags (N.N.N.N, N.N.N, latest) back on the rebuilt image |
+| `secure-rebuild.yml` | Weekly (and manual, `dry_run`) rebuild of every recorded release from the same commits on fresh base images (`SECURITY_UPGRADE`), with the `docker-build.sh` of the released buildtools commit; each line is tested as a whole, then every service gets its release tag (N.N.N.N) back on the rebuilt image, and N.N.N and latest only while they still point to that release (a newer release whose record is not merged yet keeps them) |
 | `offline-release.yml` | Offline package build |
 | `oci-release.yml` | Container registry release |
 | `readme-update.yml` | Update OS support list in README |
