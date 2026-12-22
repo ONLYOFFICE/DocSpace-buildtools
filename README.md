@@ -58,7 +58,7 @@ buildtools/
 ├── migrations/                 # Database migration runners (runMigrations*, createMigrations)
 ├── tests/                      # Test utilities (lint, smoke, vagrant) and test runners (run.*tests*)
 ├── tools/                      # Utility scripts (runasadmin.bat, debuginfo.py, run.dnsmasq.py, requirements.txt)
-└── .github/workflows/          # GitHub Actions (12 workflows)
+└── .github/workflows/          # GitHub Actions (16 workflows)
 ```
 
 ## Installation
@@ -179,13 +179,14 @@ Docker-based migrations are handled by `migration-runner.yml` Compose service.
 
 ### GitHub Actions
 
-12 workflows in `.github/workflows/`:
+16 workflows in `.github/workflows/`:
 
 **Build & Release:**
 
 | Workflow | Purpose |
 |----------|---------|
-| `main-build.yml` | Multi-arch Docker build (dotnet, node, java, meet, chat) |
+| `main-build.yml` | Multi-arch Docker build (dotnet, node, java) |
+| `meet-chat-build.yml` | Images of the meetings and the team chat, started by a push to their repositories |
 | `build_packages.yml` | DEB/RPM package building |
 | `config-build.yml` | Configuration-triggered builds |
 | `cron-build.yml` | Scheduled nightly builds |

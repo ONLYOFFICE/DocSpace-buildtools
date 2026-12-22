@@ -1,0 +1,136 @@
+name: Build Meet and Chat
+
+run-name: Build ${{ inputs.service || github.event.client_payload.service }} (${{ inputs.branch || github.event.client_payload.branch }})
+
+# A push to onlyoffice-meet or onlyoffice-chat starts it: their sources are only in Gitea, where trigger-action.yml sends the event
+on:
+  repository_dispatch:
+    types: [meet-chat-trigger-action]
+  workflow_dispatch:
+    inputs:
+      service:
+        description: 'Service to build'
+        required: true
+        type: choice
+        options: [meet, chat]
+      branch:
+        description: 'Branch of onlyoffice-<service>'
+        required: true
+        default: 'develop'
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  SERVICE: ${{ inputs.service || github.event.client_payload.service }}
+  BRANCH: ${{ inputs.branch || github.event.client_payload.branch }}
+
+jobs:
+  source:
+    name: Source commit
+    runs-on: ubuntu-latest
+    # Without the image's name: a job that signs in to Docker Hub loses an output that contains the login
+    outputs:
+      commit: ${{ steps.resolve.outputs.commit }}
+      built: ${{ steps.resolve.outputs.built }}
+    steps:
+      - name: Login to DockerHub
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Resolve the commit
+        id: resolve
+        env:
+          GITEA_HOST: ${{ secrets.GITEA_HOST }}
+          GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SERVICE" =~ ^(meet|chat)$ ]] || { echo "::error::Unknown service '${SERVICE}'"; exit 1; }
+          # main of these repositories is the original project
+          [[ "$BRANCH" != main ]] || { echo "::error::main is not built"; exit 1; }
+          trap 'rm -f "${RUNNER_TEMP}/gitea-credentials"' EXIT
+          git config --global "credential.https://${GITEA_HOST}.helper" "store --file=${RUNNER_TEMP}/gitea-credentials"
+          [[ "$GITEA_TOKEN" == *:* ]] || GITEA_TOKEN+=":"
+          printf 'url=https://%s@%s\n\n' "$GITEA_TOKEN" "$GITEA_HOST" | git credential approve
+          COMMIT=$(git ls-remote "https://${GITEA_HOST}/ONLYOFFICE/onlyoffice-${SERVICE}" "refs/heads/${BRANCH}" | cut -f1)
+          [ -n "$COMMIT" ] || { echo "::error::onlyoffice-${SERVICE} has no branch ${BRANCH}"; exit 1; }
+          IMAGE="onlyoffice/4testing-${SERVICE}:${COMMIT::10}"
+          docker buildx imagetools inspect "$IMAGE" > /dev/null 2>&1 && BUILT=true || BUILT=false
+          echo "::notice::${IMAGE}, already built: ${BUILT}"
+          printf '%s\n' "commit=${COMMIT}" "built=${BUILT}" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ matrix.arch }}
+    needs: source
+    if: ${{ needs.source.outputs.built == 'false' }}
+    # Each platform on a runner of its own: the Rust services do not finish in time under emulation
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 90
+    strategy:
+      matrix:
+        arch: [amd64, arm64]
+    env:
+      COMMIT: ${{ needs.source.outputs.commit }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - name: Login to DockerHub
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push
+        env:
+          GITEA_HOST: ${{ secrets.GITEA_HOST }}
+          GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="onlyoffice/4testing-${SERVICE}:${COMMIT::10}-${ARCH}"
+          if docker buildx imagetools inspect "$TAG" > /dev/null 2>&1; then
+            echo "::notice::${TAG} is already built"; exit 0
+          fi
+          trap 'rm -f "${RUNNER_TEMP}/gitea-credentials"' EXIT
+          git config --global "credential.https://${GITEA_HOST}.helper" "store --file=${RUNNER_TEMP}/gitea-credentials"
+          [[ "$GITEA_TOKEN" == *:* ]] || GITEA_TOKEN+=":"
+          printf 'url=https://%s@%s\n\n' "$GITEA_TOKEN" "$GITEA_HOST" | git credential approve
+          git init -q source && cd source
+          git fetch -q --depth 1 "https://${GITEA_HOST}/ONLYOFFICE/onlyoffice-${SERVICE}" "$COMMIT"
+          git checkout -q FETCH_HEAD
+          # The sources of other repositories run during the build: neither the token nor the repository's address stays for them
+          rm -rf .git "${RUNNER_TEMP}/gitea-credentials"
+          # buildx runs git in this folder: files of the commit laid out as a bare repository must not give it a config
+          git config --global safe.bareRepository explicit
+          case "$SERVICE" in
+            meet) CONTEXT=(--file resources/web-image/Containerfile --build-arg "REVISION=${COMMIT}" .) ;;
+            chat) CONTEXT=(rust) ;;
+          esac
+          docker buildx create --name builder --use --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+          docker buildx build --platform "linux/${ARCH}" --tag "$TAG" --sbom=true \
+            --output type=registry,oci-mediatypes=true,compression=zstd,compression-level=19,force-compression=true "${CONTEXT[@]}"
+
+  publish:
+    name: Tag the image
+    needs: [source, build]
+    runs-on: ubuntu-latest
+    env:
+      COMMIT: ${{ needs.source.outputs.commit }}
+    steps:
+      - name: Login to DockerHub
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Put both platforms under one tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          IMAGE="onlyoffice/4testing-${SERVICE}:${COMMIT::10}"
+          docker buildx imagetools create --tag "$IMAGE" "${IMAGE}-amd64" "${IMAGE}-arm64"
+          docker buildx imagetools inspect "$IMAGE"
+          echo "### ${IMAGE}" >> "$GITHUB_STEP_SUMMARY"
