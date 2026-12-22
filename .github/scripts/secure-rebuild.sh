@@ -173,16 +173,17 @@ record_release() {
     PREVIOUS='{}'
   fi
   local TMP; TMP=$(mktemp)
+  # The other records lose all services and latest of the merged record, so recording one run again on top of an
+  # earlier record of it (see release-docker.yaml) gives the same result as recording both runs in turn.
   jq --arg line "$LINE" --arg release "$RELEASE_VERSION" --arg source "$SOURCE_TAG" --argjson latest "$LATEST" \
      --argjson services "$SERVICES" --argjson sources "$SOURCES_JSON" --argjson previous "$PREVIOUS" '
-    .releases |= (
-      map_values(if .line == $line then .services -= $services | .latest -= $services else . end)
-      | map_values(.latest -= $latest)
+    ((($previous.services // []) + $services) | unique) as $all_services
+    | (((($previous.latest // []) - $services) + $latest) | unique) as $all_latest
+    | .releases |= (
+      map_values(if .line == $line then .services -= $all_services | .latest -= $all_services else . end)
+      | map_values(.latest -= $all_latest)
       | with_entries(select(.value.services != [] and .key != $release))
-      | .[$release] = {line: $line, source_tag: $source,
-                       services: ((($previous.services // []) + $services) | unique),
-                       latest: (((($previous.latest // []) - $services) + $latest) | unique),
-                       sources: $sources}
+      | .[$release] = {line: $line, source_tag: $source, services: $all_services, latest: $all_latest, sources: $sources}
       | to_entries | sort_by(.key | split(".") | map(tonumber)) | reverse | from_entries
     )
   ' "$CONFIG" > "$TMP"

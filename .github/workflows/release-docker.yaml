@@ -134,8 +134,27 @@ jobs:
           DOCKER_TAG: ${{ github.event.inputs.source_version }}
           RELEASE_VERSION: ${{ github.event.inputs.release_version }}
           SERVICES_FILTER: ${{ github.event.inputs.services_filter }}
+          GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
         run: |
           set -euo pipefail
+          # An open record pull request of this release (an earlier services_filter run not merged yet): its record
+          # is carried over, so this run adds to it instead of force-pushing a branch without it. Only an open one: the
+          # branch of a merged pull request may be stale, master already holds its record.
+          BRANCH="secure-rebuild-config/${RELEASE_VERSION}"
+          HEADER_FILE=$(mktemp); trap 'rm -f "$HEADER_FILE"' EXIT
+          printf 'Authorization: token %s\n' "$GITEA_TOKEN" > "$HEADER_FILE"
+          OPEN=$(curl -fsS --get "${GITEA_URL}/api/v1/repos/${GITEA_REPO}/pulls" --header @"$HEADER_FILE" \
+            --data-urlencode state=open --data-urlencode limit=50 \
+            | jq -r --arg branch "$BRANCH" --arg base "$BASE_BRANCH" 'any(.[]; .head.ref == $branch and .base.ref == $base)')
+          if [ "$OPEN" = true ]; then
+            git -C "$WORK_DIR" fetch -q --depth 1 origin "refs/heads/${BRANCH}"
+            PENDING=$(git -C "$WORK_DIR" show FETCH_HEAD:.github/secure-rebuild.json | jq -c --arg r "$RELEASE_VERSION" '.releases[$r] // empty')
+            if [ -n "$PENDING" ]; then
+              echo "Carrying over the record of ${RELEASE_VERSION} from the open pull request of ${BRANCH}"
+              jq --arg r "$RELEASE_VERSION" --argjson p "$PENDING" '.releases[$r] = $p' "$CONFIG" > "${CONFIG}.tmp"
+              mv "${CONFIG}.tmp" "$CONFIG"
+            fi
+          fi
           FILTER_TARGETS=()
           [ -z "$SERVICES_FILTER" ] || read -ra FILTER_TARGETS <<< "$SERVICES_FILTER"
           BAKE_PRINT=$(cd install/docker && docker buildx bake -f build/build.hcl --print "${FILTER_TARGETS[@]}" 2>/dev/null)

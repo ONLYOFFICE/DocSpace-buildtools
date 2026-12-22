@@ -74,11 +74,13 @@ jobs:
           [ "$RELEASES" != "{}" ] || echo "::notice::No releases are recorded in ${CONFIG}, nothing to rebuild"
           # Oldest first, as on regular releases. Releases share no tags (a service is in one record of its line, its
           # latest in one record), so the order only keeps the Docker Hub tag list in release order.
-          # A line is tested with the installer of its newest release.
+          # A line is tested with the installer of its newest release: the newest source build, as an N.N.N release
+          # sorts before the N.N.N.N releases of its line.
           ORDER=$(jq -c 'keys | sort_by(split(".") | map(tonumber))' <<< "$RELEASES")
           BUILD=$(jq -c '[.[] as $r | ("dotnet", "node", "java", "other") | {release: $r, group: .}]' <<< "$ORDER")
           TEST=$(jq -c --argjson releases "$RELEASES" '
-            [group_by($releases[.].line)[] | {line: $releases[.[-1]].line, release: .[-1]} as $t
+            [group_by($releases[.].line)[] | max_by($releases[.].source_tag | split(".") | map(tonumber)) as $newest
+             | {line: $releases[$newest].line, release: $newest} as $t
              | ("standalone", "microservices", "stack") | $t + {mode: .}]' <<< "$ORDER")
           # Only the requested line is tested and retagged
           TEST=$(jq -c --arg line "$LINE" 'map(select($line == "" or .line == $line))' <<< "$TEST")
@@ -313,7 +315,7 @@ jobs:
           # earlier rebuild of it. A newer release (its record not merged yet, or released during this run) or a
           # release repeated from other sources with overwrite_existing_tag holds other commits and keeps the tag;
           # a tag that an interrupted retag left behind still holds the recorded commits and is moved now.
-          RELEASE_COUNT=0 LINE_COUNT=0 LATEST_COUNT=0 KEPT=()
+          RELEASE_COUNT=0 LINE_COUNT=0 LATEST_COUNT=0 KEPT=() UNREADABLE=0
           while read -r TARGET IMAGE; do
             RELEASE_IMAGE="${IMAGE%:*}"
             RELEASE_IMAGE="${RELEASE_IMAGE/\/4testing-//}"
@@ -334,7 +336,7 @@ jobs:
                 esac
               else
                 KEPT+=("${RELEASE_IMAGE}:${TAG}")
-                if [ -n "$CURRENT" ]; then REASON="is built from other commits than the record"; else REASON="cannot be read"; fi
+                if [ -n "$CURRENT" ]; then REASON="is built from other commits than the record"; else REASON="cannot be read"; UNREADABLE=1; fi
                 echo "::warning::${RELEASE_IMAGE}:${TAG} ${REASON}, it is left as it is"
               fi
             done
@@ -353,3 +355,5 @@ jobs:
               printf -- "- \`%s\`\n" "${KEPT[@]}"
             } >> "$GITHUB_STEP_SUMMARY"
           fi
+          # The other tags are moved first; a tag that could not be read keeps the unpatched image, so the run fails
+          [ "$UNREADABLE" -eq 0 ] || { echo "::error::Some release tags of ${RELEASE_TAG} could not be read and were not moved"; exit 1; }

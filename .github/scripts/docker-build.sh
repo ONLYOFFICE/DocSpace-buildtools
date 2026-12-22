@@ -17,6 +17,8 @@
 #   GIT_BRANCH       base branch of the build
 #   PRODUCT_VERSION, BUILD_NUMBER
 #   REBUILD          true for the secure rebuild: fresh base images (--pull), no cache, upgraded system packages
+#   SOURCE_LABELS    false leaves out the com.onlyoffice.docspace.* labels: for a Dockerfile that ignores the commit
+#                    arguments, so its images do not claim commits they were not built from
 #   GITHUB_TOKEN     optional, the github_token build secret
 
 set -euo pipefail
@@ -53,6 +55,11 @@ bake() {
   SOURCE_ARGS=$(bash "${ROOT}/.github/scripts/secure-rebuild.sh" bake-args "$SOURCES")
   [ -n "$SOURCE_ARGS" ] || die "No source arguments"
   mapfile -t SOURCE_ARGS <<< "$SOURCE_ARGS"
+  if [ "${SOURCE_LABELS:-true}" = false ]; then
+    local ARG KEPT_ARGS=()
+    for ARG in "${SOURCE_ARGS[@]}"; do [[ "$ARG" == "--set=*.labels."* ]] || KEPT_ARGS+=("$ARG"); done
+    SOURCE_ARGS=("${KEPT_ARGS[@]}")
+  fi
   [ "${REBUILD:-false}" != true ] || REBUILD_ARGS=(--set "*.args.SECURITY_UPGRADE=true" --pull --no-cache)
 
   cd "${ROOT}/install/docker"
