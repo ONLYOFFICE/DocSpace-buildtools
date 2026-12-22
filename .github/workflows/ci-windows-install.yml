@@ -1,9 +1,9 @@
 name: Windows Installer
 
 on:
-  # Saturday, so the Windows jobs do not queue behind the Sunday Linux install tests
+  # Saturday, so the Windows jobs do not queue behind the Sunday Linux install tests; 09:00 UTC leaves hours for the Jenkins appserver.exe build that starts about 01:35 UTC
   schedule:
-    - cron: "00 20 * * 6"
+    - cron: "00 09 * * 6"
 
   workflow_dispatch:
     inputs:

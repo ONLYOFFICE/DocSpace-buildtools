@@ -132,16 +132,6 @@ services:
       <<: *x-healthcheck
       test: curl --fail http://${SERVICE_PEOPLE_SERVER}/health/ || exit 1
 
-  onlyoffice-socket:
-    <<: *x-service-base
-    image: "${REGISTRY}${REPO}/${DOCKER_IMAGE_PREFIX}-socket:${DOCKER_TAG}"
-    container_name: ${SOCKET_HOST}
-    healthcheck:
-      <<: *x-healthcheck
-      test: curl --fail http://${SERVICE_SOCKET}/health/ || exit 1
-    expose:
-      - ${SERVICE_PORT}
-
   onlyoffice-ai-chat:
     <<: *x-service-base
     image: "${REGISTRY}${REPO}/${DOCKER_IMAGE_PREFIX}-ai-chat:${DOCKER_TAG}"
@@ -289,7 +279,6 @@ services:
       - onlyoffice-people-server
       - onlyoffice-ai
       - onlyoffice-ai-worker
-      - onlyoffice-socket
       - onlyoffice-ai-chat
       - onlyoffice-studio-notify
       - onlyoffice-api
@@ -308,7 +297,6 @@ services:
       - SERVICE_CLEAR_EVENTS=${SERVICE_CLEAR_EVENTS}
       - SERVICE_NOTIFY=${SERVICE_NOTIFY}
       - SERVICE_PEOPLE_SERVER=${SERVICE_PEOPLE_SERVER}
-      - SERVICE_SOCKET=${SERVICE_SOCKET}
       - SERVICE_IDENTITY_API=${SERVICE_IDENTITY_API}
       - SERVICE_IDENTITY=${SERVICE_IDENTITY}
       - SERVICE_STUDIO_NOTIFY=${SERVICE_STUDIO_NOTIFY}

@@ -1,7 +1,7 @@
 #!/bin/bash
 
  #
- # Copyright (C) Ascensio System SIA, 2009-2026
+ # Copyright (C) Ascensio System SIA, 2009-2027
  #
  # This program is a free software product. You can redistribute it and/or
  # modify it under the terms of the GNU Affero General Public License (AGPL)
@@ -59,7 +59,8 @@ require_value() {
 while [ "$1" != "" ]; do
     case "$1" in
         -h | '-?' | --help ) ;;
-        -* ) require_value "$1" "$2" ;;
+        # Only whether a value is present goes to the check, a secret value would show in the xtrace output
+        -* ) require_value "$1" "${2:+set}" ;;
     esac
 
 	case $1 in
@@ -145,8 +146,17 @@ fi
 # Suppress interactive apt/needrestart prompts.
 export DEBIAN_FRONTEND=noninteractive
 export NEEDRESTART_MODE=a
+# Debian 13 hosts set up earlier read OpenResty through its bookworm dist and old SHA-1 key, which apt refuses from 2027-02-01; install-preq.sh adds the trixie dist back
+if grep -qs '^VERSION_CODENAME=trixie$' /etc/os-release && grep -qs ' bookworm ' /etc/apt/sources.list.d/openresty.list; then
+    rm -f /etc/apt/sources.list.d/openresty.list
+fi
 apt-get update -y --allow-releaseinfo-change -o DPkg::Lock::Timeout=60
-apt-get install --no-upgrade -yq -o DPkg::Lock::Timeout=60 sudo curl dirmngr debian-archive-keyring
+# apt-get install also configures a package a failed installation left half-configured and stops on it again, so it runs only for missing tools and the uninstall still works
+MISSING_TOOLS=()
+for TOOL_PACKAGE in sudo curl dirmngr debian-archive-keyring; do
+    [ "$(dpkg-query -W -f='${db:Status-Status}' "${TOOL_PACKAGE}" 2>/dev/null)" = installed ] || MISSING_TOOLS+=("${TOOL_PACKAGE}")
+done
+[ "${#MISSING_TOOLS[@]}" -eq 0 ] || apt-get install --no-upgrade -yq -o DPkg::Lock::Timeout=60 "${MISSING_TOOLS[@]}"
 
 DOWNLOAD_URL_PREFIX="https://download.onlyoffice.com/${product}"
 [ -n "$GIT_BRANCH" ] && DOWNLOAD_URL_PREFIX="https://raw.githubusercontent.com/ONLYOFFICE/${legacy_product}-buildtools/${GIT_BRANCH}/install/OneClickInstall"

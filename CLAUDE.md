@@ -4,7 +4,7 @@ ONLYOFFICE Apps Build Tools — build scripts, Docker configurations, installati
 
 ## Tech Stack
 
-.NET (C#), Node.js, Java, Python 3, Bash/PowerShell, Docker/BuildX, Nginx, Supervisor, MySQL, Redis, RabbitMQ, OpenSearch
+.NET (C#), Node.js, Python 3, Bash/PowerShell, Docker/BuildX, Nginx, Supervisor, MySQL, Redis, RabbitMQ, OpenSearch
 
 ## Common Commands
 
@@ -49,7 +49,7 @@ config/                     — Application configuration (~30 JSON + nginx)
   autofac*.json             — DI container (base, consumers, products)
   storage.json              — Storage backend
   externalresources*.json   — CDN/external URLs (base, developer, enterprise)
-  redis.json / rabbitmq.json / elastic.json / socket.json / notify.json
+  redis.json / rabbitmq.json / elastic.json / notify.json
   nlog.config               — Structured logging (NLog)
   dnsmasq.conf              — DNS for local dev
   nginx/                    — Nginx configs + includes/ + sites-enabled/
@@ -77,9 +77,9 @@ install/
         apps.profiles.yml     — Profile-based configs (local dev)
         apps.overcome.yml     — Local dev overrides
         dnsmasq.yml           — DNS for local dev
-        build-identity.yml    — ASC.Identity (Java) build
+        identity.dev.yml      — ASC.Identity from the local build (-i)
       supervisor/           — Supervisor configs baked into images:
-        stack/                — apps-stack.yml services (dotnet/node/java); start-after-migration.py starts
+        stack/                — apps-stack.yml services (dotnet/node; dotnet runs the one ASC.Monolith process, port SERVICE_MONOLITH_PORT); start-after-migration.py starts
                                 ASC.Migration.Runner once MySQL is reachable, then the other services
         standalone.conf       — standalone image
     config/                 — Mounted by the Compose files: apps-ssl-setup, mysql.cnf, fluent-bit.conf, nginx/ (proxy, router)
@@ -106,16 +106,20 @@ install/
   common/                   — Shared packaging: build-services.py/sh, build-linux-package.sh, changelog.sh,
                               packages-build.sh, plugins-build.sh, offline-self-extracting.sh, systemd/,
                               product-configuration, product-ssl-setup (installed as apps-configuration / apps-ssl-setup)
-  win/                      — Windows installer (Advanced Installer: Apps, Apps.Prerequisites, OpenResty, OpenSearch,
-                              OpenSearchStack .aip); build-batch.bat builds them, utils.ps1 holds the MSI custom actions,
-                              tools/*.xml are WinSW configs, sbin/apps-ssl-setup.ps1
+  win/                      — Windows installer, installation in win/README.md: build/ (PowerShell:
+                              build.ps1 runs the stages and holds the small ones, download.ps1, package.ps1, versions.ps1 the component versions;
+                              lib/ helpers incl. configure-files.ps1 and build-openresty.ps1, which builds OpenResty from source
+                              with MSYS2 into out/downloads once per version), installer/ (Apps, Apps.Prerequisites,
+                              OpenResty, OpenSearch, OpenSearchStack .aip, utils.ps1 MSI custom actions, Resources/),
+                              runtime/ (nginx.conf, sbin/apps-ssl-setup.ps1, winsw/ WinSW 3 binary + configs), out/ (ignored
+                              build output; the .aip paths point at ..\out\)
   deb/                      — Debian package metadata
   rpm/                      — RPM spec files
   install.sh/.bat, uninstall.sh/.bat — Register the dev services from run/ (macOS launchd / Windows sc + WinSW)
 
 run/                        — Per-service dev launchers (~25 services, .bat + WinSW .xml; macos/ launchd .plist)
                               WebApi, Files, People, Notify, Backup, AI, Identity, etc.
-scripts/                    — Service startup: aichat, identity, socketio, ssoauth, webdav (.sh + .bat)
+scripts/                    — Service startup: aichat, identity, ssoauth, webdav (.sh + .bat)
 start/                      — Dev lifecycle: start/stop/restart (.sh + .bat + .py)
 build/                      — Build and deploy scripts: build*.sh/.bat, build.backend.docker.py, buildAndDeploy, publish
 migrations/                 — runMigrations*.sh/.bat, createMigrations.bat
@@ -147,7 +151,7 @@ docker compose --env-file .env -f apps.yml -f build/dev/apps.overcome.yml up -d
 
 | Workflow | Purpose |
 |----------|---------|
-| `main-build.yml` | Multi-arch Docker build (dotnet + node + java) |
+| `main-build.yml` | Multi-arch Docker build (dotnet + node + standalone); the `prepare` job computes the tag of every branch once; cron builds (or the `trivy` input) call `trivy-scan.yml` per branch |
 | `build_packages.yml` | DEB/RPM packages |
 | `config-build.yml` | Config-triggered builds |
 | `cron-build.yml` | Nightly scheduled builds |
@@ -160,11 +164,12 @@ docker compose --env-file .env -f apps.yml -f build/dev/apps.overcome.yml up -d
 
 | Workflow | Purpose |
 |----------|---------|
-| `ci-oci-docker-install.yml` | OneClickInstall Docker tests: install in stack/microservices/standalone modes, smoke tests, container restart, update from the released version; on macOS the `macOS-script-check` job runs `.github/scripts/macos-check/check.sh` against a fake docker (no VM, no containers) |
+| `ci-oci-docker-install.yml` | OneClickInstall Docker tests: install in stack/microservices/standalone modes, smoke tests, container restart, update from the released version, switch microservices → stack → microservices (`Switch-OCI-Docker`: data kept, `docker-utils.sh verify-switch` checks leftover containers and event bus queues that collect events with no consumer); on macOS the `macOS-script-check` job runs `.github/scripts/macos-check/check.sh` against a fake docker (no VM, no containers) |
 | `ci-oci-install.yml` | Linux package install tests |
 | `ci-oci-update.yml` | Update mechanism tests |
 | `ci-windows-install.yml` | Windows EXE tests of a ready Jenkins `appserver.exe` build (no build in CI) on `windows-2022`: clean install of Prerequisites + edition, checklist (incl. the installer hardening: LocalService services, APPDIR and settings-key ACLs, own DB/broker users on a fresh install, no secrets on sampled command lines) and state scripts in `.github/scripts/windows/`, smoke test (`smoke.ps1` turns known failures into warnings), update from the released Community; secrets `JENKINS_AUTH`, `JENKINS_HOST` (host name only, kept out of the logs), `LICENSE_ENTERPRISE`, `LICENSE_DEVELOPER` (wizard licenses of the editions) |
 | `rebuild-boxes.yml` | Rebuild Vagrant boxes for install tests |
+| `trivy-scan.yml` | Trivy scan of the `dotnet`/`node`/standalone images of a tag (HIGH/CRITICAL with a fix, secrets): the repository is public, so the log and the job summary get counts only and the findings go only to code scanning (SARIF under the source branch, write access); never fails the build; Trivy pinned in `TRIVY_VERSION`, accepted findings in `.github/trivyignore.yaml`; the daily ga-common Telegram digest (`workflows-notify.yaml`) reads the counts from the `Trivy <tag> (<branch>)` annotation of the `Scan` job, so keep that title, the message format and the job name in sync |
 
 ## Smoke Tests
 
@@ -172,6 +177,7 @@ docker compose --env-file .env -f apps.yml -f build/dev/apps.overcome.yml up -d
 Tests run in file order and share state. Markers select phases: `bootstrap` (settings, wizard, auth), `seed` (creates data, writes `SMOKE_STATE_FILE`), `verify` (checks the data after a restart or update).
 Examples: `-m "bootstrap or seed"` before an update, `-m "bootstrap or verify"` after it. `DEPLOYMENT_MODE` (set by docker-utils.sh) gates mode-specific tests.
 `SMOKE_SUMMARY_FILE` receives a result line written by `tests/smoke/conftest.py`. The job summary is published only when the job failed or a section is open (failed tests, audit findings, unhealthy containers).
+`test_dashboards` runs wherever `DASHBOARDS_USERNAME`/`DASHBOARDS_PASSWORD` are set (`docker-utils.sh` in stack/microservices, `tests/vagrant/smoke-test.sh` and the ARM job via `post-install.sh dashboards-credentials`, `smoke.ps1` from the registry): it checks the basic auth, the `onlyoffice-fluent-bit` index with a date `@timestamp`, logs of the last 15 minutes and a temporary index pattern.
 `docker-utils.sh smoke-test` first waits for the Document Server font generation (it restarts docservice and drops editor sessions) and prints the Document Server container logs when the tests fail; editor tests also wait for Document Server themselves.
 
 ## Key Patterns
@@ -180,7 +186,7 @@ Examples: `-m "bootstrap or seed"` before an update, `-m "bootstrap or verify"` 
 - All config via `.env` in `install/docker/` (~200 vars) and JSON in `config/`
 - Three editions: Community, Enterprise, Developer (toggled via env vars and appsettings overrides)
 - `run/` contains per-service launchers; `start/` orchestrates all services together
-- Windows services: dev via `run/` (WinSW `.xml` + `sc` for `.bat`); `Apps.aip` installs all Apps services as `NT AUTHORITY\LocalService` (node/Java ones wrapped by WinSW, configs in `install/win/tools/*.xml`, `Normal` priority); OpenResty and OpenSearch come from their own `.aip`. Linux uses Supervisor (Docker) or systemd (packages)
+- Windows services: dev via `run/` (WinSW `.xml` + `sc` for `.bat`); `Apps.aip` installs all Apps services as `NT AUTHORITY\LocalService` (those with a config in `install/win/runtime/winsw/*.xml` are wrapped by WinSW, `Normal` priority); OpenResty and OpenSearch come from their own `.aip`. Linux uses Supervisor (Docker) or systemd (packages)
 - Secrets stay off command lines, xtrace and logs: installers pass them through the environment, stdin or files; package configs are `root:onlyoffice` (640/750, `.private` 700); the Windows settings key and install directory are locked to SYSTEM/Administrators
 - Installers use dedicated DB/broker accounts on a fresh install (MySQL `<db>_user`, a generated RabbitMQ password instead of `guest`); upgrades keep the working credentials
 

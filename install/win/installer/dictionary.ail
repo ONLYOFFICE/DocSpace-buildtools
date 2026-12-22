@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<DICTIONARY type="multilanguage">
+  <!-- Prereq.dll shows this text while the feature-based prerequisites run, and inside the MSI only ONLYOFFICE Docs is one -->
+  <ENTRY id="UIText.InstallPrereq">
+    <STRING lang="en" value="Installing ONLYOFFICE Docs"/>
+  </ENTRY>
+</DICTIONARY>

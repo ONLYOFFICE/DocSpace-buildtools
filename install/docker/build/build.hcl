@@ -53,13 +53,6 @@ target "onlyoffice-people-server" {
   tags       = ["${REPO}/${DOCKER_IMAGE_PREFIX}-people-server:${DOCKER_TAG}"]
 }
 
-target "onlyoffice-socket" {
-  context    = "build"
-  dockerfile = "${DOCKERFILE}"
-  target     = "socket"
-  tags       = ["${REPO}/${DOCKER_IMAGE_PREFIX}-socket:${DOCKER_TAG}"]
-}
-
 target "onlyoffice-ai-chat" {
   context    = "build"
   dockerfile = "${DOCKERFILE}"
@@ -214,13 +207,6 @@ target "onlyoffice-site-core" {
   tags       = ["${REPO}/${DOCKER_IMAGE_PREFIX}-site-core:${DOCKER_TAG}"]
 }
 
-target "onlyoffice-java-services" {
-  context    = "build"
-  dockerfile = "${DOCKERFILE}"
-  target     = "java-services"
-  tags       = ["${REPO}/${DOCKER_IMAGE_PREFIX}-java:${DOCKER_TAG}"]
-}
-
 target "onlyoffice-node-services" {
   context    = "build"
   dockerfile = "${DOCKERFILE}"
@@ -255,7 +241,6 @@ group "default" {
     "onlyoffice-healthchecks",
     "onlyoffice-identity-api",
     "onlyoffice-identity-authorization",
-    "onlyoffice-java-services",
     "onlyoffice-login",
     "onlyoffice-management",
     "onlyoffice-migration-runner",
@@ -264,7 +249,6 @@ group "default" {
     "onlyoffice-people-server",
     "onlyoffice-router",
     "onlyoffice-sdk",
-    "onlyoffice-socket",
     "onlyoffice-ai-chat",
     "onlyoffice-ssoauth",
     "onlyoffice-studio",
@@ -289,6 +273,8 @@ group "dotnet-services" {
     "onlyoffice-files",
     "onlyoffice-files-worker",
     "onlyoffice-healthchecks",
+    "onlyoffice-identity-api",
+    "onlyoffice-identity-authorization",
     "onlyoffice-migration-runner",
     "onlyoffice-notify",
     "onlyoffice-people-server",
@@ -307,17 +293,15 @@ group "node-services" {
     "onlyoffice-doceditor",
     "onlyoffice-login",
     "onlyoffice-router",
-    "onlyoffice-socket",
     "onlyoffice-ai-chat",
     "onlyoffice-ssoauth",
   ]
 }
 
+# dotnet-services builds the Identity images; this group stays only for main-build.yml of master, which asks every branch for it, so it holds one light image
 group "java-services" {
   targets = [
-    "onlyoffice-identity-api",
-    "onlyoffice-identity-authorization",
-    "onlyoffice-java-services",
+    "onlyoffice-wait-bin-share",
   ]
 }
 

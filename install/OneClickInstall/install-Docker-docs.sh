@@ -1,7 +1,7 @@
 #!/bin/bash
 
  #
- # Copyright (C) Ascensio System SIA, 2009-2026
+ # Copyright (C) Ascensio System SIA, 2009-2027
  #
  # This program is a free software product. You can redistribute it and/or
  # modify it under the terms of the GNU Affero General Public License (AGPL)
@@ -37,6 +37,17 @@
 
 # Sourced by install-Docker.sh. Uses installer configuration and shared helpers.
 # Contains Docs adoption, mount preservation, rollback and HTTPS handoff.
+
+# Docs saves its open documents on a stop, which takes longer than Docker's default 10 s (as stop_grace_period in ds.yml).
+DS_STOP_TIMEOUT=60
+
+# Stop timeout for the original Docs container: its own one when that is longer.
+document_server_stop_timeout () {
+	local OWN_TIMEOUT
+	OWN_TIMEOUT=$(jq -r '.[0].Config.StopTimeout // 0' <<<"${DS_CONTAINER_INSPECT}" 2>/dev/null)
+	[[ "${OWN_TIMEOUT}" =~ ^[0-9]+$ ]] && (( OWN_TIMEOUT > DS_STOP_TIMEOUT )) || OWN_TIMEOUT=${DS_STOP_TIMEOUT}
+	echo "${OWN_TIMEOUT}"
+}
 
 # Keep this outside config: configuration refreshes must not replace the return
 # point. The original container holds settings and certificates in its writable
@@ -111,8 +122,9 @@ stop_apps_certificate_renewal () {
 	remove_apps_renewal_job || return 1
 	# The SSL helper also runs a background renewal test outside Compose.
 	local CONTAINERS
-	CONTAINERS=$(docker ps -aq --filter "ancestor=certbot/certbot" --filter "volume=${PROJECT}_webroot_path") || return 1
-	for CONTAINER in ${CONTAINERS}; do
+	# Matched by repository, not by ancestor: apps-ssl-setup pins the Certbot tag and digest, and older scripts ran certbot/certbot:latest
+	CONTAINERS=$(docker ps -a --filter "volume=${PROJECT}_webroot_path" --format '{{.ID}} {{.Image}}') || return 1
+	for CONTAINER in $(awk '$2 ~ /^(docker\.io\/)?certbot\/certbot([:@]|$)/ {print $1}' <<< "${CONTAINERS}"); do
 		docker rm -f "${CONTAINER}" >/dev/null || return 1
 	done
 }
@@ -361,7 +373,7 @@ detect_existing_document_server () {
 
 	if [ "${PORT_CONFLICT}" = "true" ]; then
 		echo "Stopping ${CONTAINER} to release its published ports; keeping it for rollback."
-		docker stop "${DS_ORIGINAL_ID}" >/dev/null || return 1
+		docker stop -t "$(document_server_stop_timeout)" "${DS_ORIGINAL_ID}" >/dev/null || return 1
 	fi
 
 	DOCUMENT_SERVER_HOST="${DS_ORIGINAL_NAME}"
@@ -387,6 +399,21 @@ set_docs_url_external () {
 # The probe only reads the JWT mode: follow an http->https redirect as POST and do not let an IP-mismatched certificate hide the answer
 DOCS_PROBE_CURL_OPTS=(-s -k -m 10 -L --post301 --post302 --post303 -H "Content-Type: application/json" -d '{"c":"version"}')
 
+# Prints the binary HMAC-SHA256 of $2 keyed with $1 (RFC 2104) built from plain digests, since openssl -hmac would put the key in a command line
+hmac_sha256 () {
+	local KEY_HEX BYTE_OFFSET KEY_BYTE PAD_BYTE INNER_PAD="" OUTER_PAD=""
+	KEY_HEX="$(printf '%s' "$1" | od -An -v -tx1 | tr -d ' \n')"
+	# A key longer than the 64-byte block is replaced by its digest
+	[ "${#KEY_HEX}" -le 128 ] || KEY_HEX="$(printf '%s' "$1" | openssl dgst -sha256 -binary | od -An -v -tx1 | tr -d ' \n')"
+	while [ "${#KEY_HEX}" -lt 128 ]; do KEY_HEX="${KEY_HEX}00"; done
+	for ((BYTE_OFFSET = 0; BYTE_OFFSET < 128; BYTE_OFFSET += 2)); do
+		KEY_BYTE=$((16#${KEY_HEX:BYTE_OFFSET:2}))
+		printf -v PAD_BYTE '\\x%02x' $((KEY_BYTE ^ 0x36)); INNER_PAD="${INNER_PAD}${PAD_BYTE}"
+		printf -v PAD_BYTE '\\x%02x' $((KEY_BYTE ^ 0x5c)); OUTER_PAD="${OUTER_PAD}${PAD_BYTE}"
+	done
+	{ printf '%b' "${OUTER_PAD}"; { printf '%b' "${INNER_PAD}"; printf '%s' "$2"; } | openssl dgst -sha256 -binary; } | openssl dgst -sha256 -binary
+}
+
 # Succeeds only when CommandService answers a token signed with the secret with error 6 (token error) in the header Apps uses.
 is_docs_jwt_secret_rejected () {
 	local SECRET="$1" TOKEN_HEADER TOKEN_PAYLOAD TOKEN_SIGNATURE RESPONSE
@@ -394,7 +421,7 @@ is_docs_jwt_secret_rejected () {
 
 	TOKEN_HEADER="$(printf '%s' '{"alg":"HS256","typ":"JWT"}' | openssl base64 -A | tr '+/' '-_' | tr -d '=')"
 	TOKEN_PAYLOAD="$(printf '%s' '{"payload":{"c":"version"}}' | openssl base64 -A | tr '+/' '-_' | tr -d '=')"
-	TOKEN_SIGNATURE="$(printf '%s' "${TOKEN_HEADER}.${TOKEN_PAYLOAD}" | openssl dgst -sha256 -hmac "${SECRET}" -binary | openssl base64 -A | tr '+/' '-_' | tr -d '=')"
+	TOKEN_SIGNATURE="$(hmac_sha256 "${SECRET}" "${TOKEN_HEADER}.${TOKEN_PAYLOAD}" | openssl base64 -A | tr '+/' '-_' | tr -d '=')"
 
 	# A token signed with the real secret goes out only over a verified connection, without redirects
 	RESPONSE="$(curl -s -m 10 -H "Content-Type: application/json" -d '{"c":"version"}' -H "${DOCUMENT_SERVER_JWT_HEADER:-AuthorizationJwt}: Bearer ${TOKEN_HEADER}.${TOKEN_PAYLOAD}.${TOKEN_SIGNATURE}" "${DOCS_PROBE_URL:-${DOCUMENT_SERVER_URL_EXTERNAL%/}/coauthoring/CommandService.ashx}" 2>/dev/null)"
@@ -619,7 +646,7 @@ migrate_document_server_data () {
 			esac || { echo "Saved Apps data is missing: ${SAVED_PATH}" >&2; return 1; }
 		done < <(jq -r '.paths[]' "${STORAGE}")
 		echo "Reusing saved Apps data; the original Docs data will not be copied again."
-		docker stop "${DS_ORIGINAL_ID}" >/dev/null || return 1
+		docker stop -t "$(document_server_stop_timeout)" "${DS_ORIGINAL_ID}" >/dev/null || return 1
 	else
 		# Driver-backed volumes may unmount when Docs stops. Do not mistake their
 		# empty host mountpoint for the data to copy. Additional mounts can reuse
@@ -632,7 +659,7 @@ migrate_document_server_data () {
 				return 1
 			}
 		done < <(jq -r '.[] | select(.managed != null and .type == "volume") | .source' <<<"${DS_MOUNT_PLAN}")
-		docker stop "${DS_ORIGINAL_ID}" >/dev/null || return 1
+		docker stop -t "$(document_server_stop_timeout)" "${DS_ORIGINAL_ID}" >/dev/null || return 1
 
 		local MOUNT TYPE SRC SUBPATH NAME DEST_SUBDIR SOURCE_PATH TARGET_PATH STORAGE_TMP
 		local COPIED_PATHS=()

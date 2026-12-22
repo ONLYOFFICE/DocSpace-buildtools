@@ -31,13 +31,14 @@ kept once instead of in every service folder.
 
 %package        node-modules
 Summary:        Node-modules
-Requires:       nodejs >= %{node_min_version}
+# nodejs(engine) has no epoch (plain nodejs >= X passes NodeSource 2:22); "with" keeps it on the package that owns /usr/bin/node, unlike EL10 nodejs26
+Requires:       (nodejs(engine) >= %{node_min_version} with /usr/bin/node)
 AutoReqProv:    no
 BuildArch:      noarch
 %description    node-modules
-The Node.js packages that the login, doceditor, sdk and management
-services of %{product_name} share, kept once instead of in every
-service folder.
+The Node.js packages that the login, document editor, SDK and
+management services of %{product_name} share, kept once instead of
+in every service folder.
 
 %package        files-worker
 Provides:       %{legacy_product}-files-worker = %{version}-%{release}
@@ -124,24 +125,12 @@ BuildArch:      noarch
 %description    people-server
 The service which handles API requests related to the People module.
 
-%package        socket
-Provides:       %{legacy_product}-socket = %{version}-%{release}
-Obsoletes:      %{legacy_product}-socket < %{version}-%{release}
-Summary:        Socket
-Requires:       %name-common  = %version-%release
-Requires:       nodejs >= %{node_min_version}
-AutoReqProv:    no
-BuildArch:      noarch
-%description    socket
-The service which provides two-way communication between a web browser
-and the server.
-
 %package        ai-chat
 Provides:       %{legacy_product}-ai-chat = %{version}-%{release}
 Obsoletes:      %{legacy_product}-ai-chat < %{version}-%{release}
 Summary:        AI Chat
 Requires:       %name-common  = %version-%release
-Requires:       nodejs >= %{node_min_version}
+Requires:       (nodejs(engine) >= %{node_min_version} with /usr/bin/node)
 AutoReqProv:    no
 BuildArch:      noarch
 %description    ai-chat
@@ -150,6 +139,10 @@ The service which provides AI chat features and MCP tool integrations.
 %package        studio
 Provides:       %{legacy_product}-studio = %{version}-%{release}
 Obsoletes:      %{legacy_product}-studio < %{version}-%{release}
+Provides:       %{name}-socket = %{version}-%{release}
+Obsoletes:      %{name}-socket < %{version}-%{release}
+Provides:       %{legacy_product}-socket = %{version}-%{release}
+Obsoletes:      %{legacy_product}-socket < %{version}-%{release}
 Summary:        Studio
 Requires:       %name-common  = %version-%release
 Requires:       aspnetcore-runtime-%{dotnet_version}
@@ -191,7 +184,7 @@ Provides:       %{legacy_product}-ssoauth = %{version}-%{release}
 Obsoletes:      %{legacy_product}-ssoauth < %{version}-%{release}
 Summary:        Ssoauth
 Requires:       %name-common  = %version-%release
-Requires:       nodejs >= %{node_min_version}
+Requires:       (nodejs(engine) >= %{node_min_version} with /usr/bin/node)
 AutoReqProv:    no
 BuildArch:      noarch
 %description    ssoauth
@@ -204,7 +197,7 @@ Provides:       %{legacy_product}-identity-authorization = %{version}-%{release}
 Obsoletes:      %{legacy_product}-identity-authorization < %{version}-%{release}
 Summary:        Identity-Authorization
 Requires:       %name-common  = %version-%release
-Requires:       java-%{java_version}-openjdk-headless
+Requires:       aspnetcore-runtime-%{dotnet_version}
 AutoReqProv:    no
 BuildArch:      noarch
 %description    identity-authorization
@@ -216,7 +209,7 @@ Provides:       %{legacy_product}-identity-api = %{version}-%{release}
 Obsoletes:      %{legacy_product}-identity-api < %{version}-%{release}
 Summary:        Identity-Api
 Requires:       %name-common  = %version-%release
-Requires:       java-%{java_version}-openjdk-headless
+Requires:       aspnetcore-runtime-%{dotnet_version}
 AutoReqProv:    no
 BuildArch:      noarch
 %description    identity-api
@@ -260,7 +253,7 @@ Obsoletes:      %{legacy_product}-doceditor < %{version}-%{release}
 Summary:        Doceditor
 Requires:       %name-common  = %version-%release
 Requires:       %name-node-modules = %version-%release
-Requires:       nodejs >= %{node_min_version}
+Requires:       (nodejs(engine) >= %{node_min_version} with /usr/bin/node)
 AutoReqProv:    no
 BuildArch:      noarch
 %description    doceditor
@@ -286,7 +279,7 @@ Obsoletes:      %{legacy_product}-login < %{version}-%{release}
 Summary:        Login
 Requires:       %name-common  = %version-%release
 Requires:       %name-node-modules = %version-%release
-Requires:       nodejs >= %{node_min_version}
+Requires:       (nodejs(engine) >= %{node_min_version} with /usr/bin/node)
 AutoReqProv:    no
 BuildArch:      noarch
 %description    login
@@ -320,7 +313,7 @@ Obsoletes:      %{legacy_product}-sdk < %{version}-%{release}
 Summary:        Sdk
 Requires:       %name-common = %version-%release
 Requires:       %name-node-modules = %version-%release
-Requires:       nodejs >= %{node_min_version}
+Requires:       (nodejs(engine) >= %{node_min_version} with /usr/bin/node)
 AutoReqProv:    no
 BuildArch:      noarch
 %description sdk
@@ -333,7 +326,7 @@ Obsoletes:      %{legacy_product}-management < %{version}-%{release}
 Summary:        Management
 Requires:       %name-common  = %version-%release
 Requires:       %name-node-modules = %version-%release
-Requires:       nodejs >= %{node_min_version}
+Requires:       (nodejs(engine) >= %{node_min_version} with /usr/bin/node)
 AutoReqProv:    no
 BuildArch:      noarch
 %description    management
@@ -384,7 +377,7 @@ Provides:       %{legacy_product}-mcp = %{version}-%{release}
 Obsoletes:      %{legacy_product}-mcp < %{version}-%{release}
 Summary:        MCP
 Requires:       %name-common  = %version-%release
-Requires:       nodejs >= %{node_min_version}
+Requires:       (nodejs(engine) >= %{node_min_version} with /usr/bin/node)
 AutoReqProv:    no
 BuildArch:      noarch
 %description    mcp

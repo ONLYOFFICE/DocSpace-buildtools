@@ -52,7 +52,7 @@ buildtools/
 │   ├── deb/                   # Debian package metadata
 │   └── rpm/                   # RPM package metadata
 ├── run/                        # Per-service executables (28 services, .bat)
-├── scripts/                    # Service startup scripts (identity, socketio, sso, webdav)
+├── scripts/                    # Service startup scripts (identity, sso, webdav)
 ├── start/                      # Service lifecycle (start.sh, stop.sh, restart.sh)
 ├── build/                      # Build and deploy scripts (build*.sh/.bat, build.backend.docker.py, publish)
 ├── migrations/                 # Database migration runners (runMigrations*, createMigrations)
@@ -96,7 +96,7 @@ All installers support extensive flags for customization (see [OneClickInstall R
 
 ### Windows Installer
 
-Windows installation uses Advanced Installer projects (`.aip` files) located in `install/win/`, with WinSW for service management.
+Windows installation uses Advanced Installer projects (`.aip` files) located in `install/win/installer/`, with WinSW for service management. Installation and configuration are described in [install/win/README.md](install/win/README.md).
 
 See the [Windows installation guide](https://guides.onlyoffice.com/installation/docspace-community-install-windows.aspx) for detailed instructions.
 
@@ -128,7 +128,6 @@ For the single-container (standalone) topology - the default for every edition -
 | `redis.json` | Redis connection settings |
 | `rabbitmq.json` | RabbitMQ connection settings |
 | `elastic.json` | OpenSearch settings |
-| `socket.json` | Socket.IO settings |
 | `nlog.config` | Structured logging configuration |
 
 ### Nginx
@@ -136,7 +135,7 @@ For the single-container (standalone) topology - the default for every edition -
 Two separate nginx roles, each with its own config directory.
 
 **Application router** (`config/nginx/`) — OpenResty-based, baked into the router Docker image:
-- `onlyoffice.conf` — Main routing config: location blocks for all services (API, login, doceditor, management, sdk, socket.io, ds-vpath, etc.)
+- `onlyoffice.conf` — Main routing config: location blocks for all services (API, login, doceditor, management, sdk, socket.io (served by ASC.Web.Studio), ds-vpath, etc.)
 - `onlyoffice-client.conf` / `onlyoffice-login.conf` / `onlyoffice-management.conf` — Per-service nginx configs
 - `proxy-frontend.conf` / `proxy-frontend-virt.conf` — Frontend proxying rules
 - `includes/onlyoffice-upstream-map.conf.template` — Service URL maps (processed by envsubst at container start)
@@ -186,7 +185,7 @@ Docker-based migrations are handled by `migration-runner.yml` Compose service.
 
 | Workflow | Purpose |
 |----------|---------|
-| `main-build.yml` | Multi-arch Docker build (dotnet, node, java) |
+| `main-build.yml` | Multi-arch Docker build (dotnet, node, standalone) |
 | `build_packages.yml` | DEB/RPM package building |
 | `config-build.yml` | Configuration-triggered builds |
 | `cron-build.yml` | Scheduled nightly builds |

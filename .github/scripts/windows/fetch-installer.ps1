@@ -1,4 +1,4 @@
-# Downloads an installer with retries (Jenkins login:token from JENKINS_AUTH) and checks its Authenticode signature.
+# Downloads an installer with retries (Jenkins login:token from JENKINS_AUTH) and checks its size and Authenticode signature.
 # With -UseJenkinsAuth, Url is an artifact path relative to the appserver.exe job on the host from the JENKINS_HOST secret.
 param(
     [Parameter(Mandatory)][string]$Url,
@@ -21,9 +21,8 @@ $target = Join-Path $Directory $fileName
 $curlConfig = Join-Path $Directory "$fileName.curlrc"
 $started = Get-Date
 
-# A config file keeps the credentials out of the command line; each attempt resumes the partial file of the previous one
-$configLines = @("url = `"$Url`"", "output = `"$($target.Replace('\', '/'))`"", 'fail', 'location', 'silent', 'show-error',
-    'continue-at = -', 'connect-timeout = 60', 'speed-limit = 10240', 'speed-time = 120')
+# A config file keeps the credentials out of the command line
+$configLines = @("url = `"$Url`"", 'fail', 'location', 'silent', 'show-error', 'connect-timeout = 60')
 if ($UseJenkinsAuth) {
     if (-not $env:JENKINS_AUTH) { Write-CiAnnotation error 'JENKINS_AUTH is not set'; exit 1 }
     $configLines += "user = `"$($env:JENKINS_AUTH)`""
@@ -32,21 +31,32 @@ Remove-Item -Force $target -ErrorAction SilentlyContinue
 [IO.File]::WriteAllLines($curlConfig, $configLines)
 $deadline = $started.AddMinutes($TimeoutMinutes)
 $attempt = 0
+$expected = 0
 try {
     do {
         $attempt++
-        & curl.exe --config $curlConfig --max-time ([int][math]::Max(60, ($deadline - (Get-Date)).TotalSeconds))
+        # curl has returned 0 for a file cut short, so only the size reported by the server shows that the download is complete
+        $reported = & curl.exe --config $curlConfig --head --output NUL --write-out '%header{content-length}' `
+            --max-time 30 --retry 2 --retry-delay 5 --retry-all-errors
+        if ($LASTEXITCODE -eq 0 -and $reported) { $expected = [long]$reported }
+        # Each attempt resumes the partial file of the previous one
+        & curl.exe --config $curlConfig --output $target --continue-at - --speed-limit 10240 --speed-time 120 `
+            --max-time ([int][math]::Max(60, ($deadline - (Get-Date)).TotalSeconds))
         $curlExit = $LASTEXITCODE
-        if ($curlExit -eq 0) { break }
-        $received = if (Test-Path $target) { (Get-Item $target).Length / 1GB } else { 0 }
-        Write-Host ("Attempt {0}: curl exit code {1}, {2:N2} GB on disk; resuming" -f $attempt, $curlExit, $received)
+        $received = if (Test-Path $target) { (Get-Item $target).Length } else { 0 }
+        $complete = $expected -gt 0 -and $received -eq $expected
+        if ($complete) { break }
+        $progress = "curl exit code $curlExit, $received of $(if ($expected) { $expected } else { 'unknown' }) bytes"
+        Write-Host "Attempt ${attempt}: $progress; retrying"
+        # A file longer than the original cannot be resumed
+        if ($expected -gt 0 -and $received -gt $expected) { Remove-Item -Force $target }
         Start-Sleep -Seconds 15
     } while ($attempt -lt 8 -and (Get-Date) -lt $deadline)
 } finally {
     Remove-Item -Force $curlConfig -ErrorAction SilentlyContinue
 }
-if ($curlExit -ne 0 -or -not (Test-Path $target)) {
-    Write-CiAnnotation error "Download of $fileName failed after $attempt attempts (curl exit code $curlExit)"
+if (-not $complete) {
+    Write-CiAnnotation error "Download of $fileName failed after $attempt attempts ($progress)"
     exit 1
 }
 $sizeGB = (Get-Item $target).Length / 1GB
@@ -68,3 +78,5 @@ $version = (Get-Item $target).VersionInfo.ProductVersion
 if ($version) { Write-Host "Product version: $version" }
 if ($EnvName) { Set-CiEnv $EnvName $target }
 $target
+# The step exits with LASTEXITCODE, which can still hold a curl error raised after the last byte
+exit 0

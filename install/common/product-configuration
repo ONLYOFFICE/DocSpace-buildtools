@@ -149,7 +149,10 @@ json_configuration_literal() {
 env_configuration() {
 	local FILE=$1 KEY=$2 VALUE=$3
 	if grep -q "^${KEY}=" "$FILE"; then
-		sed -i "s|^${KEY}=.*|${KEY}=$(printf '%q' "$VALUE")|" "$FILE"
+		# The line reaches awk through the environment, so a secret never appears in a command line and no character of it is special
+		local ENV_CONTENT
+		ENV_CONTENT=$(ENV_LINE="${KEY}=$(printf '%q' "$VALUE")" awk -v key="${KEY}=" 'index($0, key) == 1 { print ENVIRON["ENV_LINE"]; next } { print }' "$FILE")
+		printf '%s\n' "$ENV_CONTENT" > "$FILE"
 	else
 		printf '%s=%s\n' "$KEY" "$VALUE" >> "$FILE"
 	fi
@@ -188,8 +191,19 @@ restart_services() {
 	systemctl restart openresty
 
 	echo -n "Updating database... "
-	systemctl start "${PRODUCT}-migration-runner" || true
-	timeout 60 bash -c "while systemctl is-active "${PRODUCT}-migration-runner" &>/dev/null; do sleep 1; done" && echo "OK" || echo "Timeout reached"
+	local MIGRATION_RUNNER="${PRODUCT}-migration-runner" MIGRATION_RESTARTS MIGRATION_STATUS="OK" DEADLINE=$((SECONDS + 600))
+	systemctl start "${MIGRATION_RUNNER}" || true
+	MIGRATION_RESTARTS=$(systemctl show -p NRestarts --value "${MIGRATION_RUNNER}") || true
+	# Identity exits while the tables of the migration are missing, so a long migration has to finish first; systemd restarting a failed run ends the wait
+	while systemctl is-active --quiet "${MIGRATION_RUNNER}" && [ "$(systemctl show -p NRestarts --value "${MIGRATION_RUNNER}")" = "${MIGRATION_RESTARTS}" ]; do
+		[ "${SECONDS}" -lt "${DEADLINE}" ] || { MIGRATION_STATUS="Timeout reached"; break; }
+		sleep 1
+	done
+	if [ "$(systemctl show -p NRestarts --value "${MIGRATION_RUNNER}")" -gt "${MIGRATION_RESTARTS:-0}" ] || \
+		[ "$(systemctl show -p Result --value "${MIGRATION_RUNNER}")" != "success" ]; then
+		MIGRATION_STATUS="FAILED, see journalctl -u ${MIGRATION_RUNNER}"
+	fi
+	echo "${MIGRATION_STATUS}"
 
 	echo -n "Restarting services... "
 	systemctl enable "${SERVICES_LIST[@]}" >/dev/null 2>&1
@@ -242,7 +256,7 @@ Character Set=utf8; AutoEnlist=false; SSL Mode=none;AllowPublicKeyRetrieval=true
 
 # The application gets its own user that can only reach its own database; the administrative account is used here and nowhere else
 create_application_db_user() {
-	local APP_DB_USER APP_DB_PWD APP_DB_HOSTS HOST SQL=""
+	local APP_DB_USER APP_DB_PWD APP_DB_HOSTS HOST SQL="" LOCK_SQL=""
 	if ! [[ "${DB_NAME}" =~ ^[A-Za-z0-9_]+$ ]]; then
 		echo "Warning: the database name '${DB_NAME}' is not a plain identifier, the application keeps using the administrative database user." >&2
 		return 0
@@ -257,17 +271,42 @@ create_application_db_user() {
 	esac
 	for HOST in "${APP_DB_HOSTS[@]}"; do
 		SQL+="CREATE USER IF NOT EXISTS '${APP_DB_USER}'@'${HOST}' IDENTIFIED BY '${APP_DB_PWD}'; "
-		SQL+="ALTER USER '${APP_DB_USER}'@'${HOST}' IDENTIFIED BY '${APP_DB_PWD}'; "
+		SQL+="ALTER USER '${APP_DB_USER}'@'${HOST}' IDENTIFIED BY '${APP_DB_PWD}' ACCOUNT UNLOCK; "
 		SQL+="GRANT ALL PRIVILEGES ON \`${DB_NAME}\`.* TO '${APP_DB_USER}'@'${HOST}'; "
+		LOCK_SQL+="ALTER USER '${APP_DB_USER}'@'${HOST}' ACCOUNT LOCK; "
 	done
 	# The statements go through stdin, so the new password never appears in a command line
-	if $MYSQL <<< "${SQL}FLUSH PRIVILEGES;" >/dev/null 2>&1; then
+	if ! $MYSQL <<< "${SQL}FLUSH PRIVILEGES;" >/dev/null 2>&1; then
+		echo "Warning: could not create the ${APP_DB_USER} database user, the application keeps using the administrative database user." >&2
+	elif ! hand_over_db_objects "${APP_DB_USER}" "${APP_DB_HOSTS[0]}" >/dev/null 2>&1; then
+		# Its new password is kept nowhere, so the unused account stays locked; objects it already defines keep running
+		$MYSQL <<< "${LOCK_SQL}" >/dev/null 2>&1 || echo "Warning: could not lock the unused ${APP_DB_USER} database user." >&2
+		echo "Warning: could not hand the stored objects of ${DB_NAME} over to ${APP_DB_USER}, the application keeps using the administrative database user." >&2
+	else
 		DB_USER="${APP_DB_USER}"
 		DB_PWD="${APP_DB_PWD}"
 		build_connection_string
-	else
-		echo "Warning: could not create the ${APP_DB_USER} database user, the application keeps using the administrative database user." >&2
 	fi
+}
+
+# Migrations run as the application user cannot drop or alter objects defined by an account with SYSTEM_USER (root on updates from 4.0)
+hand_over_db_objects() {
+	local APP_USER="$1" APP_HOST="$2" NOT_APP_DEFINER FOREIGN_OBJECTS EVENTS EVENT_NAME ON_COMPLETION SQL=""
+	NOT_APP_DEFINER="SUBSTRING_INDEX(DEFINER, '@', 1) <> '${APP_USER}'"
+	# Routines, triggers and views can only be handed over by recreating them, so the administrative user stays when any exist
+	FOREIGN_OBJECTS=$($MYSQL -N -B -e "SELECT \
+		(SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = '${DB_NAME}' AND ${NOT_APP_DEFINER}) + \
+		(SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = '${DB_NAME}' AND ${NOT_APP_DEFINER}) + \
+		(SELECT COUNT(*) FROM information_schema.VIEWS WHERE TABLE_SCHEMA = '${DB_NAME}' AND ${NOT_APP_DEFINER})") || return 1
+	[ "${FOREIGN_OBJECTS}" = "0" ] || return 1
+	EVENTS=$($MYSQL -N -B -e "SELECT EVENT_NAME, ON_COMPLETION FROM information_schema.EVENTS WHERE EVENT_SCHEMA = '${DB_NAME}' AND ${NOT_APP_DEFINER}") || return 1
+	# ALTER EVENT needs a clause besides DEFINER: restating ON COMPLETION leaves the schedule and the status as they are
+	while IFS=$'\t' read -r EVENT_NAME ON_COMPLETION; do
+		[ -n "${EVENT_NAME}" ] || continue
+		[[ "${ON_COMPLETION}" =~ ^(NOT\ )?PRESERVE$ ]] || return 1
+		SQL+="ALTER DEFINER = '${APP_USER}'@'${APP_HOST}' EVENT \`${DB_NAME}\`.\`${EVENT_NAME//\`/\`\`}\` ON COMPLETION ${ON_COMPLETION}; "
+	done <<< "${EVENTS}"
+	[ -z "${SQL}" ] || $MYSQL <<< "${SQL}"
 }
 
 establish_mysql_conn(){
@@ -298,15 +337,9 @@ establish_mysql_conn(){
 	json_configuration "${APP_DIR}/apisystem.${ENVIRONMENT}.json" "ConnectionStrings.default.connectionString" "${CONNECTION_STRING}"
 	json_configuration "${USER_CONF}" "migration.enabled" "true"
 
-	env_configuration "$APP_DIR/systemd.env" JDBC_URL "${DB_HOST}:${DB_PORT}"
-	env_configuration "$APP_DIR/systemd.env" JDBC_DATABASE "$DB_NAME"
-	env_configuration "$APP_DIR/systemd.env" JDBC_USER_NAME "$DB_USER"
-	env_configuration "$APP_DIR/systemd.env" JDBC_PASSWORD "$DB_PWD"
-
-	# Two escaping layers: JSON (backslash, quote), then the sed replacement (backslash, "&"), which sed itself removes when writing
-	local RUNNER_CONNECTION_STRING
-	RUNNER_CONNECTION_STRING=$(printf '%s' "${CONNECTION_STRING}" | sed -e 's/[\\"]/\\&/g' -e 's/[\\&]/\\&/g')
-	sed "s&\(\"ConnectionString\":\).*&\1 \"${RUNNER_CONNECTION_STRING}\"&" -i $PRODUCT_DIR/services/ASC.Migration.Runner/appsettings.runner.json
+	# Every ConnectionString of the runner settings gets the value through the environment, so the password never appears in a command line
+	RUNNER_CONNECTION_STRING="${CONNECTION_STRING}" ${JSON} "$PRODUCT_DIR/services/ASC.Migration.Runner/appsettings.runner.json" -e \
+	"(function set(o){for(var k in o){if(k==='ConnectionString')o[k]=process.env.RUNNER_CONNECTION_STRING;else if(o[k]&&typeof o[k]==='object')set(o[k]);}})(this)" >/dev/null 2>&1
 
 	echo "OK"
 }
@@ -421,7 +454,7 @@ setup_openresty(){
 		if command -v getenforce >/dev/null 2>&1; then
 			case "$(getenforce)" in
 				enforcing|permissive)
-					PORTS=(5000 5001 5003 5004 5005 5006 5007 5009 5010 5011 5012 5013 5014 5015 5027 5032 5033 5034 5075 5099 5100 5124 5157 5158 8080 9090 9834 9837 9899)
+					PORTS=(5000 5001 5003 5004 5005 5006 5007 5009 5010 5011 5012 5013 5014 5015 5027 5032 5033 5034 5075 5099 5100 5124 5157 5158 8080 9090 9834 9837)
 					setsebool -P httpd_can_network_connect on
 					EXISTING_PORTS="$(semanage port -l | awk '$1=="http_port_t" && $2=="tcp"{for(i=3;i<=NF;i++)print $i}' | tr ',' '\n' | tr -d ' ')"
 					for PORT in "${PORTS[@]}"; do
@@ -453,7 +486,10 @@ setup_openresty(){
 
 	getent group "${NGINX_GROUP}" >/dev/null || groupadd "${NGINX_GROUP}"
 	id "${NGINX_USER}" >/dev/null 2>&1 || useradd -g "${NGINX_GROUP}" -s "${OPENRESTY_DIR}/" "${NGINX_USER}"
-	chown -R "${NGINX_USER}:${NGINX_GROUP}" "${OPENRESTY_DIR}"*
+	# The root master process loads this configuration, so only root may change it; the workers keep read access through the group
+	# The trailing slash makes -R walk the target, since /etc/openresty is a symlink to the OpenResty conf directory
+	chown -R "root:${NGINX_GROUP}" "${OPENRESTY_DIR}/"
+	chmod -R go-w "${OPENRESTY_DIR}/"
 	[ -d "${NGINX_LOG_DIR}" ] || { mkdir -p "${NGINX_LOG_DIR}" && chown "${NGINX_USER}:${NGINX_GROUP}" "${NGINX_LOG_DIR}"; }
 
 	systemctl enable openresty >/dev/null 2>&1
@@ -524,7 +560,9 @@ setup_docs() {
 			fi
 		fi
 	elif [ $1 == "EXTERNAL_DOCS_SERVER" ]; then
-		APP_HOST=$(curl -s -4 ifconfig.me)
+		# The external Docs calls back to the public address, looked up over HTTPS; an answer that is not an IPv4 address keeps the current host
+		PUBLIC_IP=$(curl -fsS -4 --max-time 10 https://ifconfig.me 2>/dev/null) || PUBLIC_IP=""
+		[[ ! "${PUBLIC_IP}" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || APP_HOST="${PUBLIC_IP}"
 		: "${DOCUMENT_SERVER_JWT_SECRET:=$(json -f "${USER_CONF}" files.docservice.secret.value 2>/dev/null)}"
 		: "${DOCUMENT_SERVER_JWT_HEADER:=$(json -f "${USER_CONF}" files.docservice.secret.header 2>/dev/null)}"
 	fi
@@ -626,8 +664,9 @@ setup_dashboards() {
 	DASHBOARDS_PASSWORD=$(generate_key "dashboards-password" 20 "${DASHBOARDS_PASSWORD:-}")
 
 	# configure login&pass for Dashboards, used by Nginx HTTP Basic Authentication
-	echo "${DASHBOARDS_USERNAME:-"onlyoffice"}:$(openssl passwd -6 -stdin <<< "${DASHBOARDS_PASSWORD}")" > /etc/openresty/.htpasswd_dashboards
-	chown ${NGINX_USER}:${NGINX_GROUP} /etc/openresty/.htpasswd_dashboards && chmod 640 /etc/openresty/.htpasswd_dashboards
+	# Owned by root and readable by the nginx workers only, the group is set with the rest of the OpenResty configuration
+	(umask 027; echo "${DASHBOARDS_USERNAME:-"onlyoffice"}:$(openssl passwd -6 -stdin <<< "${DASHBOARDS_PASSWORD}")" > /etc/openresty/.htpasswd_dashboards)
+	chown root /etc/openresty/.htpasswd_dashboards && chmod 640 /etc/openresty/.htpasswd_dashboards
 
 	# enable connection with opensearch
 	: "${ELK_SCHEME:=$(json -f "${APP_DIR}/elastic.${ENVIRONMENT}.json" elastic.Scheme 2>/dev/null)}"
@@ -638,6 +677,9 @@ setup_dashboards() {
 	if /usr/share/opensearch-dashboards/bin/opensearch-dashboards-plugin list --allow-root | grep "securityDashboards*" > /dev/null 2>&1 ; then
 		/usr/share/opensearch-dashboards/bin/opensearch-dashboards-plugin remove securityDashboards --allow-root > /dev/null 2>&1
 	fi
+
+	# Bind to IPv4 loopback: the default localhost may resolve to ::1 only, while the proxy connects to 127.0.0.1:5601
+	sed 's_.*\(server.host:\).*_\1 "127.0.0.1"_' -i ${DASHBOARDS_CONF_PATH}
 
 	# set basePath variable to get access to Dashboards from a remote host
 	sed 's_.*\(server.basePath:\).*_\1 "/dashboards"_' -i ${DASHBOARDS_CONF_PATH}
@@ -664,6 +706,33 @@ setup_fluentbit() {
 	echo "OK"
 }
 
+# Creates the index pattern of the Fluent Bit logs on @timestamp, so Discover shows them without Dashboards Management; an existing one is kept
+setup_dashboards_index_pattern() {
+	local DASHBOARDS_URL="http://localhost:5601/dashboards" INDEX="${OPENSEARCH_INDEX:-"${PACKAGE_SYSNAME}-fluent-bit"}" STATUS DEADLINE=$((SECONDS + 300))
+	echo -n "Creating the ${INDEX} index pattern in Dashboards... "
+
+	until curl -sf -o /dev/null --max-time 10 "${DASHBOARDS_URL}/api/status"; do
+		[ "${SECONDS}" -lt "${DEADLINE}" ] || { echo "skipped, Dashboards does not answer; create it in Dashboards Management"; return 0; }
+		sleep 10
+	done
+
+	# A pattern made by hand in Dashboards Management has a random id, so it is found by its title
+	if curl -sf --max-time 30 "${DASHBOARDS_URL}/api/saved_objects/_find?type=index-pattern&fields=title&per_page=10000" 2>/dev/null \
+		| tr -d ' \n' | grep -qF "\"title\":\"${INDEX}\""; then
+		echo "already exists"
+		return 0
+	fi
+
+	STATUS=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 -X POST "${DASHBOARDS_URL}/api/saved_objects/index-pattern/${INDEX}" \
+		-H 'osd-xsrf: true' -H 'Content-Type: application/json' \
+		-d "{\"attributes\":{\"title\":\"${INDEX}\",\"timeFieldName\":\"@timestamp\"}}") || true
+	case "${STATUS}" in
+		200) echo "OK" ;;
+		409) echo "already exists" ;;
+		*) echo "skipped, HTTP ${STATUS:-none}; create it in Dashboards Management" ;;
+	esac
+}
+
 setup_redis() {
 	echo -n "Configuring redis... "
 	: "${REDIS_HOST:=$(json -f "${APP_DIR}/redis.${ENVIRONMENT}.json" Redis.Hosts.0.Host 2>/dev/null)}"
@@ -684,9 +753,15 @@ setup_redis() {
 	[[ -n "${REDIS_USER}" ]] && env_configuration "$APP_DIR/systemd.env" REDIS_USERNAME "${REDIS_USER}"
 	[[ -n "${REDIS_PASS}" ]] && env_configuration "$APP_DIR/systemd.env" REDIS_PASSWORD "${REDIS_PASS}"
 
-	sed -i -e "s~\(redis_host =\).*~\1 \"$REDIS_HOST\"~" -e "s~\(redis_port =\).*~\1 $REDIS_PORT~" \
-		-e "s~\(redis_user =\).*~\1 \"$REDIS_USER\"~" -e "s~\(redis_pass =\).*~\1 \"$REDIS_PASS\"~" \
-		-e "s~\(redis_db =\).*~\1 $REDIS_DB~" "${OPENRESTY_DIR}/conf.d/${PACKAGE_SYSNAME}.conf"
+	# The values reach awk through the environment, so the Redis password never appears in a command line
+	local OPENRESTY_CONF_FILE="${OPENRESTY_DIR}/conf.d/${PACKAGE_SYSNAME}.conf" OPENRESTY_CONF_CONTENT
+	OPENRESTY_CONF_CONTENT=$(REDIS_HOST="$REDIS_HOST" REDIS_PORT="$REDIS_PORT" REDIS_USER="$REDIS_USER" REDIS_PASS="$REDIS_PASS" REDIS_DB="$REDIS_DB" awk '
+		function put(name, value) { if (match($0, "^[ \t]*(local[ \t]+)?" name " =")) $0 = substr($0, 1, RLENGTH - length(name " =")) name " = " value }
+		{ put("redis_host", "\"" ENVIRON["REDIS_HOST"] "\""); put("redis_port", ENVIRON["REDIS_PORT"]); put("redis_user", "\"" ENVIRON["REDIS_USER"] "\"")
+		  put("redis_pass", "\"" ENVIRON["REDIS_PASS"] "\""); put("redis_db", ENVIRON["REDIS_DB"]); print }' "${OPENRESTY_CONF_FILE}")
+	printf '%s\n' "${OPENRESTY_CONF_CONTENT}" > "${OPENRESTY_CONF_FILE}"
+	# The file holds the Redis password, so only root and the nginx group read it
+	chmod 640 "${OPENRESTY_CONF_FILE}"
 
 	if [ $1 == "LOCAL_REDIS_SERVER" ] && ! docs_owns_dependency redis-server redis valkey; then
 		REDIS_CONF=$(find /etc/redis/redis.conf /etc/redis.conf /etc/valkey/valkey.conf -type f 2>/dev/null | head -n 1)
@@ -855,9 +930,10 @@ product_configuration(){
 
 	[ -f "$APP_DIR/systemd.env" ] || touch "$APP_DIR/systemd.env"
 	chmod o-rwx "$APP_DIR/systemd.env"
+	# The Java identity service read these; an update drops them, the database password among them
+	sed -i -E '/^(JDBC_(URL|DATABASE|USER_NAME|PASSWORD)|SPRING_PROFILES_ACTIVE|SPRING_APPLICATION_SIGNATURE_SECRET)=/d' "$APP_DIR/systemd.env"
 
 	env_configuration "$APP_DIR/systemd.env" ENVIRONMENT "${ENVIRONMENT}"
-	env_configuration "$APP_DIR/systemd.env" SPRING_PROFILES_ACTIVE "prod,server"
 	env_configuration "$APP_DIR/systemd.env" API_HOST "http://127.0.0.1:8092"
 	env_configuration "$APP_DIR/systemd.env" AI_SERVICE_URL "http://127.0.0.1:5157"
 	env_configuration "$APP_DIR/systemd.env" DOCSPACE_INTERNAL "true"
@@ -874,7 +950,6 @@ product_configuration(){
 	json_configuration "${USER_CONF}" "core.base-domain" "${APP_HOST}"
 	json_configuration "${APP_DIR}/apisystem.${ENVIRONMENT}.json" "core.base-domain" "${APP_HOST}"
 
-	env_configuration "$APP_DIR/systemd.env" SPRING_APPLICATION_SIGNATURE_SECRET "${CORE_MACHINEKEY}"
 	env_configuration "$APP_DIR/systemd.env" SPRING_APPLICATION_ENCRYPTION_SECRET "${ENCRYPTION_SECRET:-$(generate_key "encryption")}"
 
 	echo "OK"
@@ -901,7 +976,7 @@ stop_services() {
 	echo "OK"
 }
 
-SERVICES=(login api socket ai-chat studio-notify notify \
+SERVICES=(login api ai-chat studio-notify notify \
 people-server files files-worker studio backup api-system \
 clear-events backup-worker ssoauth doceditor healthchecks \
 identity-authorization identity-api sdk management telegram ai ai-worker mcp)
@@ -1004,6 +1079,11 @@ if [[ -n "${INHERIT_SSL_DOMAIN}" ]] && $PACKAGE_MANAGER openresty >/dev/null 2>&
 	else
 		echo "WARNING: failed to apply the inherited HTTPS certificate; ${PACKAGE_SYSNAME^^} Apps stays on http://${APP_HOST}:${APP_PORT}." >&2
 	fi
+fi
+
+# Dashboards was restarted by setup_dashboards() above and has had time to start
+if $PACKAGE_MANAGER opensearch-dashboards >/dev/null 2>&1; then
+	setup_dashboards_index_pattern
 fi
 
 # Truncate MySQL DB to make opensearch work with updated app. Strictly after restart_services ()

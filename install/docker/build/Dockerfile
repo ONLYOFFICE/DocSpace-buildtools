@@ -3,11 +3,13 @@
 ARG PRODUCT=onlyoffice
 ARG SRC_PATH="/app/onlyoffice/src"
 ARG BUILD_PATH="/var/www"
-ARG DOTNET_SDK="mcr.microsoft.com/dotnet/sdk:10.0"
-ARG DOTNET_RUN="mcr.microsoft.com/dotnet/aspnet:10.0-noble"
+ARG DOTNET_SDK="mcr.microsoft.com/dotnet/sdk:11.0"
+ARG DOTNET_RUN="mcr.microsoft.com/dotnet/aspnet:11.0"
+# aspnet:11.0 is Ubuntu 26.04, which lacks libxml2.so.2 for the ffvideo ffmpeg and an openresty repo, so the runtime images stay on noble
+ARG DOTNET_RUN_BASE="ubuntu:noble"
 ARG BUSYBOX_VERSION="1.37"
 ARG PYTHON_VERSION="3.12-slim"
-ARG NODE_PATCH_VERSION="24.22.3"
+ARG NODE_PATCH_VERSION="26.15.0"
 ARG NODE_VERSION="${NODE_PATCH_VERSION}-trixie-slim"
 ARG OPENRESTY_VERSION="1.31.9.1-1"
 ARG PLUGIN_NODE_TYPES_VERSION="18.19.0"
@@ -15,7 +17,25 @@ ARG JAVA_VERSION="25"
 ARG JAVA_RUN_VERSION="${JAVA_VERSION}-jre"
 ARG MAVEN_VERSION="3.9-eclipse-temurin-${JAVA_VERSION}"
 # Released MCP server, pinned by version and digest; pass a 4testing image here to try a pre-release build
-ARG MCP_IMAGE="onlyoffice/docspace-mcp:3.4.0@sha256:0771f715a95a0b0008d7883b959a0322b3c3b02381b577bb35a56abceccc2f5a"
+ARG MCP_IMAGE="onlyoffice/docspace-mcp:3.4.1@sha256:406aa4388d8bafa20a2b21888c4d6418bc0a73e4e95223a9986d7499a94088f1"
+# ffmpeg helper image built from Dockerfile.ffvideo, pinned by digest; rebuild it and update both together
+ARG FFVIDEO_IMAGE="onlyoffice/ffvideo:7.1@sha256:ad4b8dfa2f601763bf004dc0ddee8a5f786b2d3169a21a0f5d6b0a2322a6db72"
+
+# Retries a download command with growing pauses: Ubuntu mirror syncs and Maven Central 429 answers pass within minutes
+FROM scratch AS retry-helper
+COPY --chmod=755 <<'EOF' /retry
+#!/bin/sh
+# apt-get update only warns and exits 0 on a failed fetch unless Error-Mode is "any"; Acquire::Retries retries single files
+if [ "$1" = "apt-get" ]; then shift; set -- apt-get -o APT::Update::Error-Mode=any -o Acquire::Retries=3 "$@"; fi
+ATTEMPT=1
+until "$@"; do
+    STATUS=$?
+    [ "$ATTEMPT" -lt 5 ] || exit "$STATUS"
+    echo "retry: '$*' failed with ${STATUS} (attempt ${ATTEMPT} of 5), next one in $((ATTEMPT * 20))s" >&2
+    sleep $((ATTEMPT * 20))
+    ATTEMPT=$((ATTEMPT + 1))
+done
+EOF
 
 # Image resources
 FROM --platform=$BUILDPLATFORM python:${PYTHON_VERSION} AS src
@@ -34,9 +54,10 @@ ARG BUILDTOOLS_REPO="https://github.com/ONLYOFFICE/DocSpace-buildtools.git"
 ARG SERVER_REPO="https://github.com/ONLYOFFICE/DocSpace-Server.git"
 ARG CLIENT_REPO="https://github.com/ONLYOFFICE/DocSpace-Client.git"
 
-RUN set -eux; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends \
+RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
+    set -eux; \
+    retry apt-get update; \
+    retry apt-get install -y --no-install-recommends \
     git curl; \
     rm -rf /var/lib/apt/lists/*
 
@@ -46,19 +67,34 @@ RUN --mount=type=secret,id=github_token,env=GITHUB_TOKEN sh -ec '\
       ${GITHUB_TOKEN:+-H "Authorization: Bearer ${GITHUB_TOKEN}"} \
       "https://api.github.com/repos/ONLYOFFICE/DocSpace-buildtools/git/refs/heads/${BUILDTOOLS_BRANCH:-$GIT_BRANCH}" -o version.json'
 
+# The src stage is never shipped, so the helper is copied here and the marked block below keeps its plain RUN line
+COPY --from=retry-helper /retry /usr/local/bin/retry
+
 # BEGIN_SOURCE
 RUN <<'EOF'
 #!/bin/bash
     set -e
+    # Calls the retry helper by its exact path, or runs the command once where the helper is missing
+    run_retry() { if [ -x /usr/local/bin/retry ]; then /usr/local/bin/retry "$@"; else "$@"; fi; }
 
     git_clone() {
         local REPO=$1 DEST=$2 EXTRA_OPTS=$3 FALLBACK=${4:-$FALLBACK_BRANCH}
-        local BRANCH=${5:-}
+        local BRANCH=${5:-} REFS
+        # An explicit override may also name a tag, as git clone -b accepts one
+        local PATTERNS=("refs/heads/${BRANCH:-$GIT_BRANCH}")
+        [ -z "$BRANCH" ] || PATTERNS+=("refs/tags/${BRANCH}")
+        # ls-remote without --exit-code fails only on errors, so a network error is retried instead of silently building the fallback branch
+        REFS=$(run_retry git ls-remote "${REPO}" "${PATTERNS[@]}")
         # Explicit overrides must exist; only implicit branches may fall back.
         if [ -z "$BRANCH" ]; then
-            BRANCH=$(git ls-remote --exit-code --heads "${REPO}" "${GIT_BRANCH}" > /dev/null 2>&1 && echo "${GIT_BRANCH}" || echo "${FALLBACK}")
+            BRANCH=$([ -n "${REFS}" ] && echo "${GIT_BRANCH}" || echo "${FALLBACK}")
+        elif [ -z "${REFS}" ]; then
+            echo "Branch or tag ${BRANCH} not found in ${REPO}" >&2
+            return 1
         fi
-        git clone ${EXTRA_OPTS} -b "${BRANCH}" "${REPO}" "${DEST}"
+        # Checked once, so the cleanup below removes only what a failed attempt of this clone left (a submodule that failed)
+        [ -z "$(ls -A "${DEST}" 2>/dev/null)" ] || { echo "${DEST} already exists and is not empty" >&2; return 1; }
+        run_retry bash -c 'git clone $1 -b "$2" "$3" "$4" || { STATUS=$?; rm -rf "$4"; exit "$STATUS"; }' _ "${EXTRA_OPTS}" "${BRANCH}" "${REPO}" "${DEST}"
     }
 
     PIDS=()
@@ -132,7 +168,7 @@ RUN publish-dotnet \
     "common/Tools/ASC.Migration.Runner/ASC.Migration.Runner.csproj -o ${SRC_PATH}/publish/services/ASC.Migration.Runner/service/" \
     "ASC.Web.slnx -p:PublishProfile=ReleaseProfile"
 
-# Standalone .NET build: only the Monolith (it brings DocStore along) and the Migration Runner, not every service of the solution
+# Monolith .NET build for the standalone and stack images: only the Monolith (it brings DocStore along) and the Migration Runner, not every service of the solution
 FROM build-dotnet-base AS build-dotnet-standalone
 ARG SRC_PATH
 
@@ -143,7 +179,11 @@ RUN set -eux; \
     for ARCH in amd64 arm64; do \
         [ -n "$(ls -A "${SRC_PATH}/publish-${ARCH}/services/ASC.Monolith/service/DocStore" 2>/dev/null)" ] || \
             { echo "DocStore is missing from the ${ARCH} Monolith publish output" >&2; exit 1; }; \
-    done
+    done; \
+    # librdkafka builds that never load on Ubuntu (the per-service images keep them, dotnetstore checks every asset of deps.json): the Alpine one, and on x64 librdkafka.so,
+    # which needs the RHEL name libsasl2.so.3, so Confluent.Kafka falls back to centos8-librdkafka.so there; arm64 has no centos8 build and keeps librdkafka.so
+    find "${SRC_PATH}"/publish-*/services -type f -name 'alpine-librdkafka.so' -delete; \
+    find "${SRC_PATH}"/publish-*/services -type f -name 'centos8-librdkafka.so' -execdir rm -f librdkafka.so \;
 
 # ASC.Site.Core build
 FROM build-dotnet-base AS build-site-core
@@ -151,7 +191,7 @@ ARG SRC_PATH
 
 RUN publish-dotnet "common/services/ASC.Site.Core/ASC.Site.Core.csproj -o ${SRC_PATH}/publish/services/ASC.Site.Core/service/"
 
-# NuGet packages that several .NET services use go once into dotnetstore; the per-service images and dotnet-services share it as one layer
+# NuGet packages that several .NET services use go once into dotnetstore; the per-service images share it as one layer
 FROM --platform=$BUILDPLATFORM python:${PYTHON_VERSION} AS build-dotnet-store
 ARG SRC_PATH
 ARG BUILD_PATH
@@ -181,16 +221,23 @@ RUN SERVICES="${SRC_PATH}/publish-${TARGETARCH}/services" && \
 FROM node:${NODE_VERSION} AS build-node-services
 ARG SRC_PATH
 WORKDIR ${SRC_PATH}/server
-COPY --from=src ${SRC_PATH}/server/common/ASC.Socket.IO ./common/ASC.Socket.IO
 COPY --from=src ${SRC_PATH}/server/common/ASC.SsoAuth ./common/ASC.SsoAuth
 COPY --from=src ${SRC_PATH}/server/common/ASC.AI.Chat ./common/ASC.AI.Chat
 
+# Node.js 26+ images ship no yarn (and 25+ no corepack): yarn 1.22.22 is the one the Node.js 24 and 25 images had,
+# it hands each service over to the yarn release its .yarnrc.yml names in yarnPath
 # Only production dependencies: the lockfile is checked first, then dev dependencies are dropped; AI.Chat runs its .ts sources, they stay
-RUN set -e; for svc in ASC.Socket.IO ASC.SsoAuth ASC.AI.Chat; do \
-    (cd ${SRC_PATH}/server/common/$svc && yarn install --immutable && yarn workspaces focus --production); \
+# Node runs under QEMU here for arm64 and Node.js 26 now and then dies there with SIGILL, so the npm and yarn installs go through retry
+RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
+    set -e; command -v yarn >/dev/null || { retry npm install -g yarn@1.22.22 && npm cache clean --force; }; \
+    for svc in ASC.SsoAuth ASC.AI.Chat; do \
+    (cd ${SRC_PATH}/server/common/$svc && retry yarn install --immutable && retry yarn workspaces focus --production) || exit; \
     done && \
     yarn cache clean --all && \
-    find ${SRC_PATH}/server/common -regextype posix-extended -type f \( -regex '.*\.(js|mjs|cjs|css|ts|mts|cts)\.map' -o \( -path '*/node_modules/*' -regex '.*\.d\.[cm]?ts' \) \) -delete
+    find ${SRC_PATH}/server/common -regextype posix-extended -type f \( -regex '.*\.(js|mjs|cjs|css|ts|mts|cts)\.map' -o \( -path '*/node_modules/*' -regex '.*\.d\.[cm]?ts' \) \) -delete && \
+    # The yarn release and install state (.yarn) and the AI.Chat package tarball are needed only by the install; .yarnrc.yml installs esbuild for both CPUs (Bug 84155), the image keeps its own
+    rm -rf ${SRC_PATH}/server/common/*/.yarn ${SRC_PATH}/server/common/*/*.tgz \
+        "${SRC_PATH}/server/common/ASC.AI.Chat/node_modules/@esbuild/linux-$([ "$(dpkg --print-architecture)" = amd64 ] && echo arm64 || echo x64)"
 
 # build frondend from client
 FROM --platform=$BUILDPLATFORM node:${NODE_VERSION} AS build-node
@@ -203,7 +250,8 @@ COPY --from=src ${SRC_PATH}/client/ ./client
 
 WORKDIR ${SRC_PATH}/client
 ENV PNPM_HOME=/tmp/pnpm
-ENV NODE_OPTIONS="--max-old-space-size=4096"
+# The Next.js build of @docspace/sdk needs more than 4 GB of heap, as client's packages/sdk/Dockerfile allows; keep in sync with install/common/packages-build.sh
+ENV NODE_OPTIONS="--max-old-space-size=8192"
 # pnpm version comes from client/package.json "packageManager"; do not `corepack prepare pnpm@latest --activate`, it pins nothing.
 RUN (command -v corepack >/dev/null || npm install -g corepack) && \
     corepack enable && \
@@ -212,6 +260,9 @@ RUN (command -v corepack >/dev/null || npm install -g corepack) && \
     # Source maps, type declarations inside node_modules and translation tool metadata (locales/.meta) are not needed at runtime
     find ${SRC_PATH}/publish/web -regextype posix-extended -type f \( -regex '.*\.(js|mjs|cjs|css|ts|mts|cts)\.map' -o \( -path '*/node_modules/*' -regex '.*\.d\.[cm]?ts' \) \) -delete && \
     find ${SRC_PATH}/publish/web -type d -path '*/locales/.meta' -prune -exec rm -rf {} + && \
+    # File-trace manifests (.nft.json) and the build tools the trace pulls in (bundlers, Sass, the React compiler, sharp: image optimization is off or unused) are not loaded at runtime
+    find ${SRC_PATH}/publish/web -type f -name '*.nft.json' -delete && \
+    find ${SRC_PATH}/publish/web -type d -path '*/node_modules/.pnpm' -prune -exec sh -c 'cd "$1" && rm -rf @img+sharp* sharp@* @esbuild+* esbuild@* webpack@* sass@* babel-plugin-react-compiler@* terser@* minimizer-webpack-plugin@*' _ {} \; && \
     rm -rf "$(pnpm store path)" /root/.cache ${SRC_PATH}/client ${SRC_PATH}/buildtools
 
 RUN find "${SRC_PATH}/publish/web" -mindepth 4 -maxdepth 4 -name ".next" -type d | \
@@ -237,6 +288,20 @@ RUN set -eux; \
         ln -s "${BUILD_PATH}/node_modules" "${WEB}/${APP}/node_modules"; \
     done
 
+# The standalone image (deploy:preview) runs nginx and the Next.js apps together: nginx serves /var/www/build/<app>/static and the apps reach the same files through a symlink
+FROM build-node AS build-node-standalone
+ARG SRC_PATH
+ARG BUILD_PATH
+RUN set -eux; \
+    for NEXT_STATIC in "${SRC_PATH}"/publish/web/apps/packages/*/.next/static; do \
+        APP_NAME=$(basename "$(dirname "$(dirname "$NEXT_STATIC")")"); \
+        # The build manifests under static/<buildId> are served by Next.js only, the build copy gets them so that the symlink resolves them too
+        cp -a --update=none "${NEXT_STATIC}/." "${SRC_PATH}/publish/static/${APP_NAME}/static/"; \
+        diff -r "${NEXT_STATIC}" "${SRC_PATH}/publish/static/${APP_NAME}/static"; \
+        rm -rf "${NEXT_STATIC}"; \
+        ln -s "${BUILD_PATH}/build/${APP_NAME}/static" "${NEXT_STATIC}"; \
+    done
+
 # build plugins
 FROM --platform=$BUILDPLATFORM node:${NODE_VERSION} AS build-plugins
 ARG SRC_PATH
@@ -246,44 +311,74 @@ ENV PLUGIN_NODE_TYPES_VERSION=${PLUGIN_NODE_TYPES_VERSION}
 COPY --from=src ${SRC_PATH}/plugins ${SRC_PATH}/plugins
 COPY --from=src ${SRC_PATH}/buildtools/install/common/plugins-build.sh ${SRC_PATH}/buildtools/install/common/plugins-build.sh
 WORKDIR ${SRC_PATH}/buildtools/install/common
-RUN apt-get -y update && \
-    apt-get install --no-install-recommends -yq unzip jq && \
+# plugins-build.sh runs yarn 1 (--ignore-engines, --no-cache); Node.js 26+ images no longer ship yarn
+RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
+    retry apt-get -y update && \
+    retry apt-get install --no-install-recommends -yq unzip jq && \
+    { command -v yarn >/dev/null || { npm install -g yarn@1.22.22 && npm cache clean --force; }; } && \
     mkdir -p "${SRC_PATH}/plugins/publish" && \
     bash plugins-build.sh "${SRC_PATH}/plugins" && \
     find "${SRC_PATH}/plugins" -mindepth 1 -maxdepth 1 ! -name "publish" -exec rm -rf {} + && \
     rm -rf ${SRC_PATH}/buildtools
 
 # java build
+# Not used since ASC.Identity moved to .NET: no target depends on build-java or javarun, so BuildKit skips them.
+# Both stages and docker-identity-entrypoint.sh are removed in the next release.
 FROM --platform=$BUILDPLATFORM maven:${MAVEN_VERSION} AS build-java
 ARG SRC_PATH
 
 WORKDIR ${SRC_PATH}/server/common/ASC.Identity/
 COPY --from=src ${SRC_PATH}/server/common/ASC.Identity/ .
 
-RUN mkdir -p ${SRC_PATH}/publish/services/ASC.Identity.Registration && \
+# Maven Central answers CI runners with 429 for longer than the retries wait, so Central is read through Google's mirror of it
+COPY <<'EOF' /root/.m2/settings.xml
+<settings xmlns="http://maven.apache.org/SETTINGS/1.2.0">
+  <mirrors>
+    <mirror>
+      <id>google-maven-central</id>
+      <url>https://maven-central.storage-download.googleapis.com/maven2/</url>
+      <mirrorOf>central</mirrorOf>
+    </mirror>
+  </mirrors>
+</settings>
+EOF
+
+RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
+    mkdir -p ${SRC_PATH}/publish/services/ASC.Identity.Registration && \
     mkdir -p ${SRC_PATH}/publish/services/ASC.Identity.Authorization && \
     mkdir -p ${SRC_PATH}/publish/services/ASC.Identity.minified && \
-    mvn -Dmaven.repo.local=/tmp/m2/repository -B dependency:go-offline && \
-    mvn -Dmaven.repo.local=/tmp/m2/repository clean package -B -DskipTests -pl authorization/authorization-container,registration/registration-container -am && \
-    mvn clean package -Pminified -DskipTests -Dfmt.skip=true -T1 -pl minified -am -B && \
+    retry mvn -Dmaven.repo.local=/tmp/m2/repository -B dependency:go-offline && \
+    retry mvn -Dmaven.repo.local=/tmp/m2/repository clean package -B -DskipTests -pl authorization/authorization-container,registration/registration-container -am && \
+    retry mvn -Dmaven.repo.local=/tmp/m2/repository clean package -Pminified -DskipTests -Dfmt.skip=true -T1 -pl minified -am -B && \
     mv -f ${SRC_PATH}/server/common/ASC.Identity/authorization/authorization-container/target/*.jar ${SRC_PATH}/publish/services/ASC.Identity.Authorization/app.jar && \
     mv -f ${SRC_PATH}/server/common/ASC.Identity/registration/registration-container/target/*.jar ${SRC_PATH}/publish/services/ASC.Identity.Registration/app.jar && \
     mv -f ${SRC_PATH}/server/common/ASC.Identity/minified/target/*.jar ${SRC_PATH}/publish/services/ASC.Identity.minified/app.jar && \
     rm -rf ${SRC_PATH}/server /tmp/m2
 
-FROM $DOTNET_RUN AS dotnetrun
+FROM $DOTNET_RUN AS dotnet-runtime
+
+FROM $DOTNET_RUN_BASE AS dotnetrun
 ARG BUILD_PATH
 ARG SRC_PATH
 ARG TARGETARCH
+ARG DEBIAN_FRONTEND=noninteractive
 ENV BUILD_PATH=${BUILD_PATH}
 ENV SRC_PATH=${SRC_PATH}
 ENV TARGETARCH=${TARGETARCH}
 ENV APP_STORAGE_ROOT=/app/onlyoffice/data/ \
     LOG_DIR=/var/log/onlyoffice \
-    PATH_TO_CONF=/app/onlyoffice/config
+    PATH_TO_CONF=/app/onlyoffice/config \
+    ASPNETCORE_HTTP_PORTS=8080 \
+    DOTNET_RUNNING_IN_CONTAINER=true
 
-RUN apt-get -y update && \
-    apt-get install --no-install-recommends -yq adduser nano curl libgdiplus iproute2 python3-requests python3-netaddr python3-jsonpath-ng && \
+# The .NET runtime of the official image on top of its noble dependencies, as the noble aspnet images of MCR are built
+COPY --from=dotnet-runtime /usr/share/dotnet /usr/share/dotnet
+RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
+    retry apt-get -y update && \
+    retry apt-get install --no-install-recommends -yq ca-certificates libgcc-s1 libicu74 libssl3t64 libstdc++6 tzdata tzdata-legacy && \
+    ln -s /usr/share/dotnet/dotnet /usr/bin/dotnet && \
+    dotnet --list-runtimes && \
+    retry apt-get install --no-install-recommends -yq adduser nano curl libgdiplus iproute2 python3-requests python3-jsonpath-ng && \
     addgroup --system --gid 107 onlyoffice && \
     adduser -uid 104 --quiet --home /var/www/onlyoffice --system --gid 107 onlyoffice && \
     mkdir -p /var/log/onlyoffice /app/onlyoffice/data && \
@@ -312,8 +407,9 @@ ENV APP_STORAGE_ROOT=/app/onlyoffice/data/ \
     LOG_DIR=/var/log/onlyoffice \
     PATH_TO_CONF=/app/onlyoffice/config
 
-RUN apt-get -y update && \
-    apt-get install --no-install-recommends -yq adduser nano curl iproute2 python3-requests python3-netaddr python3-jsonpath-ng && \
+RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
+    retry apt-get -y update && \
+    retry apt-get install --no-install-recommends -yq adduser nano curl iproute2 python3-requests python3-jsonpath-ng && \
     addgroup --system --gid 107 onlyoffice && \
     adduser -uid 104 --quiet --home /var/www/onlyoffice --system --gid 107 onlyoffice && \
     mkdir -p /var/log/onlyoffice /app/onlyoffice/data /var/www /run && \
@@ -332,8 +428,9 @@ ARG SRC_PATH
 ENV BUILD_PATH=${BUILD_PATH}
 ENV LOG_DIR=/var/log/onlyoffice
 
-RUN apt-get -y update && \
-    apt-get install --no-install-recommends -yq adduser nano curl && \
+RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
+    retry apt-get -y update && \
+    retry apt-get install --no-install-recommends -yq adduser nano curl && \
     addgroup --system --gid 107 onlyoffice && \
     adduser -uid 104 --quiet --home /var/www/onlyoffice --system --gid 107 onlyoffice && \
     mkdir -p /var/log/onlyoffice /var/www/onlyoffice && \
@@ -351,13 +448,19 @@ ENTRYPOINT ["/bin/bash", "/usr/bin/docker-identity-entrypoint.sh"]
 FROM openresty/openresty:${OPENRESTY_VERSION}-bookworm-fat AS otel-build
 # Git tags and the luarocks registry are both mutable, so every dependency is
 # fetched as a tarball and checked against a pinned sha256 before it is used.
-# Refresh a checksum with: curl -sL <url> | sha256sum
+# Renovate bumps a "renovate:" version and ga-common's pin-checksums.mjs the checksum of its "checksum:" tarball; by hand: curl -sL <url> | sha256sum
+# renovate: datasource=github-tags depName=yangxikun/opentelemetry-lua extractVersion=^v(?<version>[0-9]+\.[0-9]+\.[0-9]+)$
 ARG OPENTELEMETRY_LUA_VERSION=0.2.6
+# checksum: yangxikun/opentelemetry-lua https://github.com/yangxikun/opentelemetry-lua/archive/refs/tags/v{{version}}.tar.gz
 ARG OPENTELEMETRY_LUA_SHA256=645259acbc5af7f5b374fdad102c961584aa831a20a7bc392e34ec557acf6314
-ARG LUA_RESTY_HTTP_VERSION=0.16.1
-ARG LUA_RESTY_HTTP_SHA256=d2f867ea8cacb406172d258ba5c17ca530b5deff56d58583e6c11f4f190be015
-ARG LUA_PROTOBUF_VERSION=0.3.3
-ARG LUA_PROTOBUF_SHA256=5df24cbff460d40a1de770486cb0cc74e0e0dd6950d9c61ec97559d2f5c504ef
+# renovate: datasource=github-tags depName=ledgetech/lua-resty-http extractVersion=^v(?<version>[0-9]+\.[0-9]+\.[0-9]+)$
+ARG LUA_RESTY_HTTP_VERSION=0.18.0
+# checksum: ledgetech/lua-resty-http https://github.com/ledgetech/lua-resty-http/archive/refs/tags/v{{version}}.tar.gz
+ARG LUA_RESTY_HTTP_SHA256=d84e87bfea7bc1b91c52a27c9464d1412823ce748fd13d3885308f21166f946b
+# renovate: datasource=github-tags depName=starwing/lua-protobuf extractVersion=^(?<version>[0-9]+\.[0-9]+\.[0-9]+)$
+ARG LUA_PROTOBUF_VERSION=0.6.0
+# checksum: starwing/lua-protobuf https://github.com/starwing/lua-protobuf/archive/refs/tags/{{version}}.tar.gz
+ARG LUA_PROTOBUF_SHA256=466b7baaaabc036cba8c5060736a2761cc3ef18de6f9d42efcf778b9df2e0e59
 
 RUN set -eu; \
     fetch_verified() { \
@@ -430,7 +533,6 @@ RUN sed -i 's/127.0.0.1:5010/$service_api_system/' /etc/nginx/conf.d/onlyoffice.
     sed -i 's/127.0.0.1:5000/$service_api/' /etc/nginx/conf.d/onlyoffice.conf && \
     sed -i 's/127.0.0.1:5003/$service_studio/' /etc/nginx/conf.d/onlyoffice.conf && \
     sed -i 's/127.0.0.1:5157/$service_ai/' /etc/nginx/conf.d/onlyoffice.conf && \
-    sed -i 's/127.0.0.1:9899/$service_socket/' /etc/nginx/conf.d/onlyoffice.conf && \
     sed -i 's/127.0.0.1:9837/$service_ai_chat/' /etc/nginx/conf.d/onlyoffice.conf && \
     sed -i 's/127.0.0.1:9834/$service_sso/' /etc/nginx/conf.d/onlyoffice.conf && \
     sed -i 's/127.0.0.1:5013/$service_doceditor/' /etc/nginx/conf.d/onlyoffice.conf && \
@@ -516,6 +618,8 @@ COPY --from=build-dotnet-store --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish
 
 CMD ["ASC.Files.dll", "ASC.Files"]
 
+FROM ${FFVIDEO_IMAGE} AS ffvideo
+
 ## ASC.Files.Worker ##
 FROM dotnetrun-store AS files_worker
 ENV LD_LIBRARY_PATH=/usr/local/lib:/usr/local/lib64
@@ -525,11 +629,12 @@ USER root
 COPY --from=build-dotnet-store --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Files.Worker/service/ .
 
 # Copy ffmpeg binary and essential libraries
-COPY --from=onlyoffice/ffvideo:7.1 --chown=onlyoffice:onlyoffice /app/src/ /
-RUN set -eux; \
+COPY --from=ffvideo --chown=onlyoffice:onlyoffice /app/src/ /
+RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
+  set -eux; \
   PKGS="libasound2t64 libv4l-0t64 libxml2 libgomp1"; \
   [ "$TARGETARCH" = "amd64" ] && PKGS="$PKGS libx11-xcb1 libxcb-dri3-0 libxcb-shape0 libxcb-xfixes0 libxfixes3 ocl-icd-libopencl1"; \
-  apt-get update && apt-get install -y --no-install-recommends $PKGS && rm -rf /var/lib/apt/lists/* /tmp/*
+  retry apt-get update && retry apt-get install -y --no-install-recommends $PKGS && rm -rf /var/lib/apt/lists/* /tmp/*
 
 USER onlyoffice
 
@@ -562,13 +667,6 @@ WORKDIR ${BUILD_PATH}/products/ASC.AI/service/
 COPY --from=build-dotnet-store --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.AI.Worker/service/ .
 
 CMD ["ASC.AI.Worker.dll", "ASC.AI.Worker", "core:eventBus:subscriptionClientName=asc_event_bus_ai_service_queue"] 
-
-## ASC.Socket.IO ##
-FROM noderun AS socket
-WORKDIR ${BUILD_PATH}/services/ASC.Socket.IO/
-COPY --from=build-node-services --chown=onlyoffice:onlyoffice ${SRC_PATH}/server/common/ASC.Socket.IO .
-
-CMD  ["server.js", "ASC.Socket.IO"]
 
 ## ASC.AI.Chat ##
 FROM noderun AS ai-chat
@@ -641,17 +739,15 @@ COPY --from=build-site-core --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${
 
 CMD ["ASC.Site.Core.dll", "ASC.Site.Core"]
 
-## ASC.Identity.Authorization ##
-FROM javarun AS identity-authorization
-WORKDIR ${BUILD_PATH}/services/ASC.Identity.Authorization/
-COPY --from=build-java --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish/services/ASC.Identity.Authorization/app.jar .
-CMD ["ASC.Identity.Authorization"]
+## ASC.Identity ##
+# One service under two image names; only the log name differs
+FROM dotnetrun AS identity-api
+WORKDIR ${BUILD_PATH}/services/ASC.Identity/
+COPY --from=build-dotnet --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Identity/service/ .
+CMD ["ASC.Identity.dll", "ASC.Identity.Registration"]
 
-## ASC.Identity.Registration ##
-FROM javarun AS identity-api
-WORKDIR ${BUILD_PATH}/services/ASC.Identity.Registration/
-COPY --from=build-java --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish/services/ASC.Identity.Registration/app.jar .
-CMD ["ASC.Identity.Registration"]
+FROM identity-api AS identity-authorization
+CMD ["ASC.Identity.dll", "ASC.Identity.Authorization"]
 
 ## image for k8s bin-share ##
 FROM busybox:${BUSYBOX_VERSION} AS bin_share
@@ -680,41 +776,32 @@ COPY --from=src --chown=onlyoffice:onlyoffice ${SRC_PATH}/buildtools/install/doc
 ENTRYPOINT ["/bin/sh", "/usr/bin/docker-entrypoint.sh"]
 
 ## Dotnet Services ##
-FROM dotnetrun-store AS dotnet-services
+# One ASC.Monolith process hosts every .NET service, as in the standalone image (see supervisor/stack/dotnet_services.conf), so the shared dotnetstore is not needed
+FROM dotnetrun AS dotnet-services
 USER root
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends supervisor && \
+RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
+    retry apt-get update && \
+    retry apt-get install -y --no-install-recommends supervisor && \
     mkdir -p /var/log/supervisor && chown -R onlyoffice:onlyoffice /var/log/supervisor && \
     rm -rf /var/lib/apt/lists/*
 
 ENV LD_LIBRARY_PATH=/usr/local/lib:/usr/local/lib64
-COPY --from=build-dotnet-store --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Files.Worker/service/ ${BUILD_PATH}/products/ASC.Files/service/
 
-COPY --from=onlyoffice/ffvideo:7.1 --chown=onlyoffice:onlyoffice /app/src/ /
-RUN set -eux; \
+# The Monolith runs the Files worker, which converts video with the ffvideo build
+COPY --from=ffvideo --chown=onlyoffice:onlyoffice /app/src/ /
+RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
+  set -eux; \
   PKGS="libasound2t64 libv4l-0t64 libxml2 libgomp1"; \
   [ "$TARGETARCH" = "amd64" ] && PKGS="$PKGS libx11-xcb1 libxcb-dri3-0 libxcb-shape0 libxcb-xfixes0 libxfixes3 ocl-icd-libopencl1"; \
-  apt-get update && apt-get install -y --no-install-recommends $PKGS && rm -rf /var/lib/apt/lists/* /tmp/*
+  retry apt-get update && retry apt-get install -y --no-install-recommends $PKGS && rm -rf /var/lib/apt/lists/* /tmp/*
 
 USER onlyoffice
 
 COPY --from=src --chown=onlyoffice:onlyoffice ${SRC_PATH}/buildtools/install/docker/build/supervisor/stack/dotnet_services.conf /etc/supervisor/conf.d/supervisord.conf
 COPY --from=src --chown=onlyoffice:onlyoffice ${SRC_PATH}/buildtools/install/docker/build/supervisor/stack/start-after-migration.py /usr/local/bin/start-after-migration.py
-COPY --from=build-dotnet-store --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.AI/service/ ${BUILD_PATH}/products/ASC.AI/server/
-COPY --from=build-dotnet-store --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.AI.Worker/service/ ${BUILD_PATH}/products/ASC.AI/service/
-COPY --from=build-dotnet-store --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.ApiSystem/service/  ${BUILD_PATH}/services/ASC.ApiSystem/service/
-COPY --from=build-dotnet-store --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.ClearEvents/service/  ${BUILD_PATH}/services/ASC.ClearEvents/service/
-COPY --from=build-dotnet-store --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Data.Backup/service/ ${BUILD_PATH}/services/ASC.Data.Backup/service/
-COPY --from=build-dotnet-store --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Data.Backup.Worker/service/  ${BUILD_PATH}/services/ASC.Data.Backup.Worker/service
-COPY --from=build-dotnet-store --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Files/service/ ${BUILD_PATH}/products/ASC.Files/server/
-COPY --from=build-dotnet-store --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Migration.Runner/service/ ${BUILD_PATH}/services/ASC.Migration.Runner/service/
-COPY --from=build-dotnet-store --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Notify/service/ ${BUILD_PATH}/services/ASC.Notify/service/
-COPY --from=build-dotnet-store --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.People/service/ ${BUILD_PATH}/products/ASC.People/server/
-COPY --from=build-dotnet-store --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Studio.Notify/service/ ${BUILD_PATH}/services/ASC.Studio.Notify/service/
-COPY --from=build-dotnet-store --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.TelegramService/service/ ${BUILD_PATH}/services/ASC.TelegramService/service/
-COPY --from=build-dotnet-store --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Web.Api/service/ ${BUILD_PATH}/services/ASC.Web.Api/service/
-COPY --from=build-dotnet-store --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Web.HealthChecks.UI/service/ ${BUILD_PATH}/services/ASC.Web.HealthChecks.UI/service/
-COPY --from=build-dotnet-store --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Web.Studio/service/ ${BUILD_PATH}/services/ASC.Web.Studio/service/
+COPY --from=build-dotnet-standalone --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Monolith/service/ ${BUILD_PATH}/services/ASC.Monolith/service/
+# docker-entrypoint.py writes the connection string into appsettings.runner.json at this path
+COPY --from=build-dotnet-standalone --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Migration.Runner/service/ ${BUILD_PATH}/services/ASC.Migration.Runner/service/
 COPY --from=build-plugins --chown=onlyoffice:onlyoffice ${SRC_PATH}/plugins/publish/ ${BUILD_PATH}/studio/plugins
 
 CMD ["supervisord", "-n"]
@@ -722,8 +809,9 @@ CMD ["supervisord", "-n"]
 ## Node Services ##
 FROM noderun AS node-services
 USER root
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends supervisor && \
+RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
+    retry apt-get update && \
+    retry apt-get install -y --no-install-recommends supervisor && \
     mkdir -p /var/log/supervisor && chown -R onlyoffice:onlyoffice /var/log/supervisor && \
     rm -rf /var/lib/apt/lists/*
 USER onlyoffice
@@ -734,28 +822,20 @@ COPY --from=build-node-shared --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish/
 COPY --from=build-node-shared --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish/web/management/ ${BUILD_PATH}/products/ASC.Management/management/
 COPY --from=build-node-shared --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish/web/sdk/ ${BUILD_PATH}/products/ASC.Sdk/sdk/
 COPY --from=build-node-shared --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish/web/node_modules/ ${BUILD_PATH}/node_modules/
-COPY --from=build-node-services --chown=onlyoffice:onlyoffice ${SRC_PATH}/server/common/ASC.Socket.IO ${BUILD_PATH}/services/ASC.Socket.IO/
 COPY --from=build-node-services --chown=onlyoffice:onlyoffice ${SRC_PATH}/server/common/ASC.AI.Chat ${BUILD_PATH}/services/ASC.AI.Chat/
 COPY --from=build-node-services --chown=onlyoffice:onlyoffice ${SRC_PATH}/server/common/ASC.SsoAuth ${BUILD_PATH}/services/ASC.SsoAuth/
 
 CMD ["supervisord", "-n"]
 
-## Java Services ##
-FROM javarun AS java-services
-USER root
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends supervisor && \
-    mkdir -p /var/log/supervisor && chown -R onlyoffice:onlyoffice /var/log/supervisor && \
-    rm -rf /var/lib/apt/lists/*
-USER onlyoffice
-
-COPY --from=src --chown=onlyoffice:onlyoffice ${SRC_PATH}/buildtools/install/docker/build/supervisor/stack/java_services.conf /etc/supervisor/conf.d/supervisord.conf
-COPY --from=build-java --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish/services/ASC.Identity.Authorization/app.jar ${BUILD_PATH}/services/ASC.Identity.Authorization/app.jar
-COPY --from=build-java --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish/services/ASC.Identity.Registration/app.jar ${BUILD_PATH}/services/ASC.Identity.Registration/app.jar
-
-CMD ["supervisord", "-n"]
-
 FROM node:${NODE_PATCH_VERSION}-bookworm-slim AS node-bin
+# The symbol table is for debuggers only; the dynamic symbols native addons link against stay
+RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
+    set -eux; \
+    retry apt-get update; \
+    retry apt-get install -y --no-install-recommends binutils; \
+    strip --strip-unneeded /usr/local/bin/node; \
+    # Node runs under QEMU here for arm64 and now and then dies there with SIGILL
+    retry node --version
 
 FROM ${MCP_IMAGE} AS mcp
 
@@ -769,21 +849,32 @@ ENV DNS_NAMESERVER=127.0.0.11 \
     COUNT_WORKER_CONNECTIONS=1024 \
     MAP_HASH_BUCKET_SIZE= ENV_EXTENSION=
 
-RUN set -eux; \
-    apt-get update && \
-    apt-get install -y --no-install-recommends \
+RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
+    set -eux; \
+    # Separate commands, not "update && install": set -e ignores a failure before && and the step used to stop later at "gpg: not found"
+    retry apt-get update; \
+    retry apt-get install -y --no-install-recommends \
         mysql-client ca-certificates wget gnupg \
-        gettext-base supervisor libcap2-bin certbot; \
-    curl -fsSL https://raw.githubusercontent.com/trentm/json/a8baa02b5d6fc5f0c16521372ee89674a4706d82/lib/json.js -o /usr/local/bin/json && echo "811b93d71309041da77761ffdbb7a20d4a56e6a842823d0727262252f14461fb  /usr/local/bin/json" | sha256sum -c - && chmod +x /usr/local/bin/json || exit 1; \
-    wget -qO- https://openresty.org/package/pubkey.gpg | gpg --dearmor -o /usr/share/keyrings/openresty.gpg; \
+        gettext-base supervisor libcap2-bin certbot libatomic1; \
+    retry curl -fsSL https://raw.githubusercontent.com/trentm/json/a8baa02b5d6fc5f0c16521372ee89674a4706d82/lib/json.js -o /usr/local/bin/json && echo "811b93d71309041da77761ffdbb7a20d4a56e6a842823d0727262252f14461fb  /usr/local/bin/json" | sha256sum -c - && chmod +x /usr/local/bin/json || exit 1; \
+    retry wget -qO /tmp/openresty-pubkey.gpg https://openresty.org/package/pubkey.gpg; \
+    gpg --dearmor -o /usr/share/keyrings/openresty.gpg /tmp/openresty-pubkey.gpg; \
     [ "$(gpg --show-keys --with-colons /usr/share/keyrings/openresty.gpg | awk -F: '/^fpr:/ {print $10; exit}')" = "E52218E7087897DC6DEA6D6D97DB7443D5EDEB74" ] || exit 1; \
     echo "deb [arch=$TARGETARCH signed-by=/usr/share/keyrings/openresty.gpg] https://openresty.org/package/$([ "$TARGETARCH" = arm64 ] && echo arm64/)ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") main" > /etc/apt/sources.list.d/openresty.list; \
-    apt-get update && apt-get install -y --no-install-recommends openresty; \
+    retry apt-get update; \
+    retry apt-get install -y --no-install-recommends openresty; \
+    # gnupg and wget were needed for the OpenResty key only; of the MySQL client tools the entrypoint runs just mysql
+    apt-get purge -y --auto-remove gnupg wget; \
+    find /usr/bin -maxdepth 1 \( -name 'mysql?*' -o -name 'myisam*' \) -delete; \
+    mysql --version; \
     # let the unprivileged onlyoffice user bind :80, then prepare nginx dirs
     setcap 'cap_net_bind_service=+ep' /usr/local/openresty/nginx/sbin/nginx; \
     mkdir -p /var/log/nginx /var/log/openresty /var/log/supervisor /etc/nginx/conf.d /etc/nginx/includes /etc/nginx/templates /etc/letsencrypt /letsencrypt; \
     # The entrypoint runs as root and generates dhparam.pem itself, so /etc/ssl/certs and the openresty binaries stay root-owned; onlyoffice only writes the nginx logs under /usr/local/openresty
-    chown -R onlyoffice:onlyoffice /etc/nginx /var/log/nginx /var/log/openresty /var/log/supervisor /etc/letsencrypt /letsencrypt /usr/local/openresty/nginx/logs; \
+    # certbot writes /etc/letsencrypt and the /letsencrypt webroot as root, openresty only reads them
+    chown -R onlyoffice:onlyoffice /var/log/nginx /var/log/openresty /usr/local/openresty/nginx/logs; \
+    # supervisord runs as root and writes its logs, pid and socket under /var/log and /run, so onlyoffice must not be able to plant a symlink there
+    chown root:root /var/log /run; \
     # onlyoffice-document-server shares app_data/log_data with this container (docker-compose.yml) and owns its own Data dir as "ds", gid 102 in its own image - confirmed live. It only chowns that directory's own inode (not recursively), never its mode, so membership here plus the entrypoint's one-time chmod g+w survives any number of its restarts, no ongoing fixup needed. Keep gid 102 in sync if onlyoffice/documentserver's own "ds" group ever changes.
     groupadd -g 102 dsdata && usermod -aG 102 onlyoffice; \
     rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*.deb /tmp/*
@@ -793,54 +884,50 @@ RUN set -eux; \
 COPY --from=src ${SRC_PATH}/buildtools/install/docker/build/entrypoints/docker-standalone-entrypoint.sh /docker-entrypoint.sh
 COPY --from=src ${SRC_PATH}/buildtools/install/docker/build/entrypoints/entrypoint-functions.sh /usr/bin/entrypoint-functions.sh
 # COPY --chown=onlyoffice:onlyoffice entrypoints/docker-standalone-entrypoint.sh /docker-entrypoint.sh
-COPY --from=src --chown=onlyoffice:onlyoffice ${SRC_PATH}/buildtools/install/docker/build/supervisor/standalone.conf /etc/supervisor/conf.d/supervisord.conf
+COPY --from=src ${SRC_PATH}/buildtools/install/docker/build/supervisor/standalone.conf /etc/supervisor/conf.d/supervisord.conf
 # COPY --chown=onlyoffice:onlyoffice supervisor/standalone.conf /etc/supervisor/conf.d/supervisord.conf
 
-# nginx config, static files, router scripts
-COPY --from=src --exclude=onlyoffice-login.conf --exclude=onlyoffice-management.conf --chown=onlyoffice:onlyoffice /etc/nginx/conf.d /etc/nginx/conf.d
-COPY --from=src --chown=onlyoffice:onlyoffice /etc/nginx/includes /etc/nginx/includes
-COPY --from=src --chown=onlyoffice:onlyoffice ${SRC_PATH}/buildtools/config/nginx/html /etc/nginx/html
+# nginx config, static files, router scripts (root-owned: the entrypoint renders them as root, openresty only reads them)
+COPY --from=src --exclude=onlyoffice-login.conf --exclude=onlyoffice-management.conf /etc/nginx/conf.d /etc/nginx/conf.d
+COPY --from=src /etc/nginx/includes /etc/nginx/includes
+COPY --from=src ${SRC_PATH}/buildtools/config/nginx/html /etc/nginx/html
 COPY --from=src --chown=onlyoffice:onlyoffice ${SRC_PATH}/campaigns/src/campaigns ${BUILD_PATH}/public/campaigns
 COPY --from=src ${SRC_PATH}/buildtools/install/docker/config/nginx/router/docker-entrypoint.d /docker-entrypoint.d
 COPY --from=src ${SRC_PATH}/buildtools/install/docker/config/nginx/router/docker-entrypoint.sh /nginx/docker-entrypoint.sh
-COPY --from=src --chown=onlyoffice:onlyoffice ${SRC_PATH}/buildtools/install/docker/config/nginx/nginx.conf.template /etc/nginx/nginx.conf.template
+COPY --from=src ${SRC_PATH}/buildtools/install/docker/config/nginx/nginx.conf.template /etc/nginx/nginx.conf.template
 COPY --from=src ${SRC_PATH}/buildtools/install/docker/build/entrypoints/prepare-nginx-router.sh /docker-entrypoint.d/prepare-nginx-router.sh
-COPY --from=src --chown=onlyoffice:onlyoffice ${SRC_PATH}/buildtools/install/docker/config/nginx/router/templates/standalone-upstream.conf.template /etc/nginx/templates/upstream.conf.template
+COPY --from=src ${SRC_PATH}/buildtools/install/docker/config/nginx/router/templates/standalone-upstream.conf.template /etc/nginx/templates/upstream.conf.template
 # Same front-proxy configs the microservices proxy container and the DEB/RPM packages use; the RUN below adapts them the way packages-build.sh does.
-COPY --from=src --chown=onlyoffice:onlyoffice ${SRC_PATH}/buildtools/install/docker/config/nginx/proxy/onlyoffice-proxy.conf /app/onlyoffice/template/nginx/onlyoffice-proxy.conf
-COPY --from=src --chown=onlyoffice:onlyoffice ${SRC_PATH}/buildtools/install/docker/config/nginx/proxy/onlyoffice-proxy-ssl.conf /app/onlyoffice/template/nginx/onlyoffice-proxy-ssl.conf
-COPY --from=src --chown=onlyoffice:onlyoffice ${SRC_PATH}/buildtools/install/docker/config/nginx/proxy/letsencrypt.conf /etc/nginx/includes/letsencrypt.conf
+COPY --from=src ${SRC_PATH}/buildtools/install/docker/config/nginx/proxy/onlyoffice-proxy.conf /app/onlyoffice/template/nginx/onlyoffice-proxy.conf
+COPY --from=src ${SRC_PATH}/buildtools/install/docker/config/nginx/proxy/onlyoffice-proxy-ssl.conf /app/onlyoffice/template/nginx/onlyoffice-proxy-ssl.conf
+COPY --from=src ${SRC_PATH}/buildtools/install/docker/config/nginx/proxy/letsencrypt.conf /etc/nginx/includes/letsencrypt.conf
 
 # nodejs static and dynamic files
 COPY --from=node-bin /usr/local/bin/node /usr/local/bin/node
-COPY --from=build-node --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish/web/ ${BUILD_PATH}/
-COPY --from=build-node --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish/static ${BUILD_PATH}/build
-COPY --from=build-node-services --chown=onlyoffice:onlyoffice ${SRC_PATH}/server/common/ASC.Socket.IO ${SRC_PATH}/publish/services/ASC.Socket.IO
+COPY --from=build-node-standalone --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish/web/ ${BUILD_PATH}/
+COPY --from=build-node-standalone --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish/static ${BUILD_PATH}/build
 COPY --from=build-node-services --chown=onlyoffice:onlyoffice ${SRC_PATH}/server/common/ASC.SsoAuth ${SRC_PATH}/publish/services/ASC.SsoAuth
 COPY --from=build-node-services --chown=onlyoffice:onlyoffice ${SRC_PATH}/server/common/ASC.AI.Chat ${SRC_PATH}/publish/services/ASC.AI.Chat
 # Release plugins stay outside the app_data volume; the entrypoint syncs them into it
 COPY --from=build-plugins --chown=onlyoffice:onlyoffice ${SRC_PATH}/plugins/publish/ ${BUILD_PATH}/studio/plugins
 
-# .NET Monolith and Migration Runner
-COPY --from=build-dotnet-standalone --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Monolith/service ${SRC_PATH}/publish/services/backend/
-COPY --from=build-dotnet-standalone --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Migration.Runner/service ${SRC_PATH}/publish/services/backend/
-
-# java Identity (OAuth)
-ENV JAVA_HOME=/opt/java
-ENV PATH=/opt/java/bin:${PATH}
-
-COPY --from=javarun /opt/java/openjdk /opt/java
-COPY --from=build-java --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish/services/ASC.Identity.minified/app.jar ${SRC_PATH}/publish/services/ASC.Identity.minified/app.jar
+# .NET Monolith and Migration Runner (root-owned: the services only read them; the RUN below leaves just temp/ writable)
+COPY --from=build-dotnet-standalone ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Monolith/service ${SRC_PATH}/publish/services/backend/
+COPY --from=build-dotnet-standalone ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Migration.Runner/service ${SRC_PATH}/publish/services/backend/
 
 # mcp
 COPY --from=mcp --chown=onlyoffice:onlyoffice  /srv/onlyoffice-docspace-mcp/bin ${SRC_PATH}/publish/services/onlyoffice-apps-mcp/bin
 COPY --from=mcp --chown=onlyoffice:onlyoffice  /srv/onlyoffice-docspace-mcp/LICENSE ${SRC_PATH}/publish/services/onlyoffice-apps-mcp/LICENSE
 
 RUN set -eux; \
+    # The Monolith creates temp/ under its content root and the Node.js services write their logs to Logs/ (logPath ../../Logs/); the parents stay root-owned so onlyoffice cannot swap the directories root runs from or renders
+    install -d -o onlyoffice -g onlyoffice "${SRC_PATH}/publish/services/backend/temp" "${SRC_PATH}/Logs"; \
+    chown root:root /app /app/onlyoffice "${SRC_PATH}" "${SRC_PATH}/publish" "${SRC_PATH}/publish/services" "${SRC_PATH}/publish/services/backend" /app/onlyoffice/template /app/onlyoffice/template/nginx; \
+    # The entrypoint edits the configuration as onlyoffice, and json -I and sed -i write a temporary file next to it
+    chown onlyoffice:onlyoffice /app/onlyoffice/config; \
     sed -i -e 's#$public_root#/var/www/public/#' -e "/map \$scheme \$document_server {/,/}/ s|default \"http://[^\"]*\";|default \$document_server_vs_path;|" /etc/nginx/conf.d/onlyoffice.conf; \
     # route every .NET backend upstream to the single monolith port
-    sed -i -E "s#default \"(http://127.0.0.1):(5000|5003|5004|5007|5010|5012|5157)\";#default \"\1:5051\";#g" "/etc/nginx/conf.d/onlyoffice.conf"; \
-    sed -i 's#http://127.0.0.1:9090#http://127.0.0.1:8080#g' /etc/nginx/conf.d/onlyoffice.conf && \
+    sed -i -E "s#default \"(http://127.0.0.1):(5000|5003|5004|5007|5010|5012|5157|8080|9090)\";#default \"\1:5051\";#g" "/etc/nginx/conf.d/onlyoffice.conf" && \
     # The router runs in this same openresty, as in the DEB/RPM packages, and the main config sits under /usr/local/openresty, so relative includes would miss /etc/nginx.
     sed -i -e 's/\$router_host/127.0.0.1/g' -e 's#include includes/#include /etc/nginx/includes/#' /app/onlyoffice/template/nginx/onlyoffice-proxy.conf /app/onlyoffice/template/nginx/onlyoffice-proxy-ssl.conf && \
     # Paths are fixed in the shared config (proxy-ssl.yml bind-mounts a host cert there); the entrypoint envsubst's them per SSL_CERT_PATH/SSL_KEY_PATH instead, since standalone takes its certificate from a mounted directory, not a fixed host path.

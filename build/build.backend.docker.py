@@ -73,7 +73,9 @@ node_version = "dev"
 node_image_name = "onlyoffice/4testing-apps-nodejs-runtime"
 proxy_version = "dev"
 proxy_image_name = "onlyoffice/4testing-apps-proxy-runtime"
-dotnet_version = "dev"
+# The tag names the .NET major of Dockerfile.runtime (DOTNET_RUN): the image is built only when the tag is missing
+# (or with -f), so a new major needs a new tag, or an image of the old runtime is reused.
+dotnet_version = "dev-11.0"
 dotnet_image_name = "onlyoffice/4testing-apps-dotnet-runtime"
 bin_dir = "bin/Debug"
 
@@ -233,7 +235,7 @@ if skip_build == False:
     DOCKER_ENTRYPOINT_PATH = os.path.join(
         dir, "buildtools", "install", "docker", "build", "entrypoints", DOCKER_ENTRYPOINT)
 
-    BACKEND_NODEJS_SERVICES = ["ASC.Socket.IO", "ASC.SsoAuth", "ASC.AI.Chat"]
+    BACKEND_NODEJS_SERVICES = ["ASC.SsoAuth", "ASC.AI.Chat"]
     for service in BACKEND_NODEJS_SERVICES:
         # print(f"== Build {service} project ==")
         src = os.path.join(dir, "server", "common", service)
@@ -258,6 +260,7 @@ if skip_build == False:
         "common/services/ASC.ClearEvents",
         "common/services/ASC.ApiSystem",
         "common/services/ASC.TelegramService",
+        "common/services/ASC.Identity",
     ]
 
     for service in BACKEND_DOTNETCORE_SERVICES:
@@ -350,8 +353,8 @@ subprocess.run(["docker", "compose", "--env-file", os.path.join(dockerDir, ".env
 
 if identity:
     print("Run identity")
-    subprocess.run(["docker-compose", "--env-file", os.path.join(dockerDir, ".env"), "-f",
-                   os.path.join(dockerDir, "build", "dev", "build-identity.yml"), "up", "-d"])
+    subprocess.run(["docker", "compose", "--env-file", os.path.join(dockerDir, ".env"), "-f",
+                   os.path.join(dockerDir, "build", "dev", "identity.dev.yml"), "up", "-d"])
 
 if opensearch:
     print("Run opensearch")

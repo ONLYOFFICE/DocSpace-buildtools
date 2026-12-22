@@ -15,7 +15,7 @@ if containers or images:
 
     print("Remove all backend containers")
 
-    os.environ["Baseimage_Dotnet_Run"] = "onlyoffice/4testing-apps-dotnet-runtime:dev"
+    os.environ["Baseimage_Dotnet_Run"] = "onlyoffice/4testing-apps-dotnet-runtime:dev-11.0"
     os.environ["Baseimage_Nodejs_Run"] = "onlyoffice/4testing-apps-nodejs-runtime:dev"
     os.environ["Baseimage_Proxy_Run"] = "onlyoffice/4testing-apps-proxy-runtime:dev"
     os.environ["DOCUMENT_SERVER_IMAGE_NAME"] = "onlyoffice/documentserver-de:latest"
@@ -32,7 +32,7 @@ if containers or images:
     subprocess.run(db_command, shell=True)
 
     print("Remove docker contatiners 'Identity'")
-    identity_command = f"docker compose -f {os.path.join(docker_dir, 'identity.yml')} down --volumes"
+    identity_command = f"docker compose --env-file {os.path.join(docker_dir, '.env')} -f {os.path.join(docker_dir, 'build', 'dev', 'identity.dev.yml')} down --volumes"
     subprocess.run(identity_command, shell=True)
 
     print("Remove docker base images (onlyoffice/4testing-apps)")

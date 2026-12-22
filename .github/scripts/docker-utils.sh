@@ -9,9 +9,11 @@
 #   docker-utils.sh restart SERVICES          — recreate the installed containers, keeping volumes
 #   docker-utils.sh log-audit                 — fail on OOM kills and crashed containers, warn on restarts and log errors
 #   docker-utils.sh summary                   — add a container table to the job summary
-#   docker-utils.sh install-previous          — install the latest released DocSpace (env: PREVIOUS_VERSION)
+#   docker-utils.sh install-previous          — install the latest released DocSpace, once more after removing all Docker state on a failure (env: PREVIOUS_VERSION, DOCKERHUB_USERNAME_PAT, DOCKERHUB_TOKEN_PAT)
 #   docker-utils.sh update-install [ARGS]     — update the installed release with install-Docker.sh from this branch
 #   docker-utils.sh verify-update             — check that no container still runs the previous release
+#   docker-utils.sh switch-mode MODE          — switch the installed deployment to MODE with install-Docker.sh from this branch
+#   docker-utils.sh verify-switch MODE        — check the mode, leftover containers of the other mode and the event bus queues
 
 set -e
 
@@ -130,6 +132,13 @@ run_installer() {
     [ -n "$DOCKER_TAG" ] && echo "4testing image tag of ${GITHUB_REF_NAME}: ${DOCKER_TAG}"
   fi
   [ -n "${DOCKER_TAG:-}" ] && INSTALL_ARGS+=(-dsv "$DOCKER_TAG")
+
+  # The outbound-proxy of GitHub holds 127.0.0.2:443 on some runners (actions/runner-images#15496), so HTTPS gets another port there; a port published by Docker does not count
+  local PORT_OWNER; PORT_OWNER=$(sudo ss -Hltnp 'sport = :443' | grep -v docker-proxy | tr -s ' ' | paste -sd';' || true)
+  if [ -n "$PORT_OWNER" ]; then
+    echo "::notice::Port 443 is taken on this runner, HTTPS is installed on port 8443. Owner: ${PORT_OWNER}"
+    INSTALL_ARGS+=(-eph 8443)
+  fi
 
   sed -i "1i set -x" "$PATCHED_SCRIPT"
 
@@ -346,21 +355,50 @@ write_summary() {
   publish_summary
 }
 
+# One run of the released installer; it carries on after a failed pull, so only a created onlyoffice-api counts as success
+try_released_install() {
+  RELEASED_INSTALL_ERROR=""
+  # The released script is the final DocSpace one and asks for confirmation, which has to be given up front without a terminal
+  sudo env COMPOSE_PROGRESS=quiet DOCSPACE_LEGACY_CONFIRMED=true bash "$@" || { RELEASED_INSTALL_ERROR="The released installer failed."; return 1; }
+  wait_for_containers
+  docker inspect onlyoffice-api >/dev/null 2>&1 || { RELEASED_INSTALL_ERROR="onlyoffice-api was not created by the released installer."; return 1; }
+}
+
+# Clears a failed released install so that the next run starts as on a fresh runner, where nothing else uses Docker yet
+remove_released_install() {
+  local FAILED=0 CONTAINERS
+  # a pipe would hide a failed docker ps behind the status of xargs
+  CONTAINERS=$(docker ps --all --quiet) || FAILED=1
+  xargs -r sudo docker rm --force >/dev/null <<< "$CONTAINERS" || FAILED=1
+  sudo docker volume prune --all --force >/dev/null || FAILED=1
+  sudo docker network prune --force >/dev/null || FAILED=1
+  sudo rm -rf "$INSTALL_DIR" || FAILED=1
+  return "$FAILED"
+}
+
 install_previous() {
   local OLD_SCRIPT; OLD_SCRIPT=$(mktemp --suffix=.sh)
   local ARGS=(-skiphc true -noni true)
   [ -n "${PREVIOUS_VERSION:-}" ] && ARGS+=(-dsv "$PREVIOUS_VERSION")
+  # The installer pulls as root, where the login of the job does not apply; -un/-p would also put the token on its command line
+  if [ -n "${DOCKERHUB_USERNAME_PAT:-}" ] && [ -n "${DOCKERHUB_TOKEN_PAT:-}" ]; then
+    printf '%s' "$DOCKERHUB_TOKEN_PAT" | sudo docker login --username "$DOCKERHUB_USERNAME_PAT" --password-stdin >/dev/null \
+      || echo "::warning::Docker Hub login as root failed; the released installer pulls anonymously."
+  fi
 
   # the latest release still ships under the DocSpace name
   curl -fsSL --retry 3 --retry-delay 2 "https://download.onlyoffice.com/docspace/install-Docker.sh" -o "$OLD_SCRIPT" || \
     { echo "::error::Could not download the released install-Docker.sh."; return 1; }
-  # The released script is the final DocSpace one and asks for confirmation, which has to be given up front without a terminal
-  sudo env COMPOSE_PROGRESS=quiet DOCSPACE_LEGACY_CONFIRMED=true bash "$OLD_SCRIPT" "${ARGS[@]}" || { echo "::error::The released installer failed."; return 1; }
-  wait_for_containers
+  if ! try_released_install "$OLD_SCRIPT" "${ARGS[@]}"; then
+    # Docker Hub fails now and then (500 on manifests, TLS timeouts, tag lookups), and the released installer has no retries of its own
+    echo "::warning::${RELEASED_INSTALL_ERROR} Retrying once on a clean host in 60 s."
+    remove_released_install || echo "::warning::Could not clear the failed install completely."
+    sleep 60
+    try_released_install "$OLD_SCRIPT" "${ARGS[@]}" || { echo "::error::${RELEASED_INSTALL_ERROR}"; return 1; }
+  fi
 
   local IMAGE
-  IMAGE=$(docker inspect --format '{{.Config.Image}}' onlyoffice-api 2>/dev/null || true)
-  [ -n "$IMAGE" ] || { echo "::error::onlyoffice-api was not created by the released installer."; return 1; }
+  IMAGE=$(docker inspect --format '{{.Config.Image}}' onlyoffice-api) || { echo "::error::Could not read the image of onlyoffice-api."; return 1; }
   echo "${IMAGE##*:}" > "${STATE_DIR}/previous-image-tag"
   echo "Installed release: ${IMAGE}"
 }
@@ -394,6 +432,67 @@ verify_update() {
   } | summary_append
 }
 
+switch_mode() {
+  run_installer "-dm ${1:?mode}"
+}
+
+# Event bus queues of the bundled RabbitMQ as "name messages consumers" lines
+event_bus_queues() {
+  local VHOST; VHOST=$(env_value RABBIT_VIRTUAL_HOST)
+  docker exec onlyoffice-rabbitmq rabbitmqctl list_queues -p "${VHOST:-/}" --quiet --no-table-headers name messages consumers \
+    | awk '$1 ~ /^asc_event_bus_/' | sort
+  return "${PIPESTATUS[0]}"  # a failed rabbitmqctl, not the sort after it
+}
+
+# Run after some traffic (a smoke test): a queue bound to the exchange that no service reads fills up, which is what an incomplete cleanup of a switch leaves.
+verify_switch() {
+  local MODE="${1:?mode}" ACTUAL LEFTOVERS QUEUES ORPHANS EXTRA FAILED=0
+  ACTUAL=$(detect_mode)
+  [ "$ACTUAL" = "$MODE" ] || { echo "::error::The deployment mode is ${ACTUAL}, expected ${MODE}."; return 1; }
+
+  case "$MODE" in
+    stack)
+      LEFTOVERS=$(docker ps --all --format '{{.Names}}' | grep -xE 'onlyoffice-(api|api-system|studio|studio-notify|files|files-worker|people-server|notify|backup|backup-worker|clear-events|ai|ai-worker|ai-chat|telegram|healthchecks|migration-runner|identity-api|identity-authorization|socket|ssoauth|doceditor|login|management|sdk)' || true) ;;
+    microservices)
+      LEFTOVERS=$(docker ps --all --format '{{.Names}}' | grep -xE 'onlyoffice-(dotnet|node|java)-services' || true) ;;
+    *) echo "::error::verify-switch supports stack and microservices, not ${MODE}."; return 1 ;;
+  esac
+  if [ -n "$LEFTOVERS" ]; then
+    echo "::error::Containers of the previous mode are left:"; echo "$LEFTOVERS"; FAILED=1
+  fi
+
+  QUEUES=$(event_bus_queues) || { echo "::error::Could not list the RabbitMQ queues."; return 1; }
+  [ -n "$QUEUES" ] || { echo "::error::RabbitMQ has no event bus queues."; return 1; }
+  echo "Event bus queues (name messages consumers):"; echo "$QUEUES"
+  ORPHANS=$(awk '$1 !~ /_dlx$/ && $2 > 0 && $3 == 0' <<< "$QUEUES")
+  if [ -n "$ORPHANS" ]; then
+    echo "::error::Event bus queues hold messages that no service reads:"; echo "$ORPHANS"; FAILED=1
+  fi
+  if [ "$MODE" = "stack" ]; then
+    # ASC.Monolith reads every event from the default queue; the installer deletes the per-service queues
+    EXTRA=$(awk '$1 != "asc_event_bus_default_queue" && $1 != "asc_event_bus_default_queue_dlx"' <<< "$QUEUES")
+    if [ -n "$EXTRA" ]; then
+      echo "::error::Per-service event bus queues are left in the stack:"; echo "$EXTRA"; FAILED=1
+    fi
+    awk '$1 == "asc_event_bus_default_queue" && $3 > 0 { found = 1 } END { exit !found }' <<< "$QUEUES" || \
+      { echo "::error::asc_event_bus_default_queue has no consumer in the stack."; FAILED=1; }
+  fi
+  awk '$1 ~ /_dlx$/ && $2 > 0 { printf "::warning::%s holds %d dead-lettered message(s).\n", $1, $2 }' <<< "$QUEUES"
+
+  {
+    echo "<details$([ "$FAILED" = 0 ] || echo " open")><summary><code>$(summary_title "Switch to ${MODE}") — $([ "$FAILED" = 0 ] && echo passed || echo FAILED)</code></summary>"
+    echo
+    echo '```'
+    echo "name messages consumers"
+    echo "$QUEUES"
+    echo '```'
+    echo
+    echo "</details>"
+    echo
+  } | summary_append
+  return "$FAILED"
+}
+
 case "$COMMAND" in
   test-install)     test_install "$2" ;;
   check-services)   check_services "$2" ;;
@@ -407,5 +506,7 @@ case "$COMMAND" in
   install-previous) install_previous ;;
   update-install)   update_install "$2" ;;
   verify-update)    verify_update ;;
+  switch-mode)      switch_mode "$2" ;;
+  verify-switch)    verify_switch "$2" ;;
   *)                echo "Unknown command: $COMMAND"; exit 1 ;;
 esac

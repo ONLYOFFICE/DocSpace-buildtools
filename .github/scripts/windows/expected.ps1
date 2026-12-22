@@ -11,11 +11,19 @@ $ErrorActionPreference = 'Stop'
 # .NET file calls resolve relative paths against the process folder, not the PowerShell location
 $BuildTools = (Resolve-Path -LiteralPath $BuildTools).Path
 $installWin = Join-Path $BuildTools 'install\win'
-$aipText = [IO.File]::ReadAllText((Join-Path $installWin 'Apps.aip'))
-$prerequisitesText = [IO.File]::ReadAllText((Join-Path $installWin 'Apps.Prerequisites.aip'))
-$batchText = [IO.File]::ReadAllText((Join-Path $installWin 'build-batch.bat'))
-$utilsText = [IO.File]::ReadAllText((Join-Path $installWin 'utils.ps1'))
-$mysqlRunnerText = [IO.File]::ReadAllText((Join-Path $installWin 'MySQL Server Installer Runner.iss'))
+# install/win is split into build, installer and runtime since 4.1; older commits (the released version of an update test) keep everything flat
+if (Test-Path -LiteralPath (Join-Path $installWin 'installer\Apps.aip')) {
+    $installerDir = Join-Path $installWin 'installer'
+    $buildDir = Join-Path $installWin 'build'
+    $winswDir = Join-Path $installWin 'runtime\winsw'
+} else {
+    $installerDir = $buildDir = $installWin
+    $winswDir = Join-Path $installWin 'tools'
+}
+$aipText = [IO.File]::ReadAllText((Join-Path $installerDir 'Apps.aip'))
+$prerequisitesText = [IO.File]::ReadAllText((Join-Path $installerDir 'Apps.Prerequisites.aip'))
+$utilsText = [IO.File]::ReadAllText((Join-Path $installerDir 'utils.ps1'))
+$mysqlRunnerText = [IO.File]::ReadAllText((Join-Path $installerDir 'MySQL Server Installer Runner.iss'))
 
 function Get-AipProperty([string]$Name) {
     $match = [regex]::Match($aipText, "<ROW Property=`"$([regex]::Escape($Name))`" Value=`"([^`"]*)`"")
@@ -25,6 +33,25 @@ function Get-FirstMatch([string]$Text, [string]$Pattern, [string]$What) {
     $match = [regex]::Match($Text, $Pattern)
     if (-not $match.Success) { throw "Cannot find $What (pattern $Pattern)" }
     $match.Groups[1].Value
+}
+
+# The -Xms value OpenSearchSetup writes: a literal in older utils.ps1, else GetOpenSearchHeapSize of utils.ps1 for the memory of this runner
+function Get-OpenSearchHeap {
+    $literal = [regex]::Match($utilsText, '"-Xms\.\*" "(-Xms\w+)"')
+    if ($literal.Success) { return $literal.Groups[1].Value }
+    $utilsAst = [Management.Automation.Language.Parser]::ParseInput($utilsText, [ref]$null, [ref]$null)
+    $definition = $utilsAst.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'GetOpenSearchHeapSize' }, $true)
+    if (-not $definition) { throw 'Cannot find the OpenSearch heap size in utils.ps1' }
+    . ([scriptblock]::Create($definition.Extent.Text))
+    '-Xms' + (GetOpenSearchHeapSize ([math]::Floor((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1000000)))
+}
+
+# Component versions: build\versions.ps1 since the PowerShell build, the set lines of build-batch.bat before it
+$versionsFile = Join-Path $buildDir 'versions.ps1'
+$opensearchVersion = if (Test-Path -LiteralPath $versionsFile) {
+    Get-FirstMatch ([IO.File]::ReadAllText($versionsFile)) "OpenSearch\s*=\s*'([^']+)'" 'OpenSearch in build\versions.ps1'
+} else {
+    Get-FirstMatch ([IO.File]::ReadAllText((Join-Path $buildDir 'build-batch.bat'))) 'set "opensearch_version=([^"]+)"' 'opensearch_version in build-batch.bat'
 }
 
 if (-not $Commit) {
@@ -52,7 +79,7 @@ $services = @($serviceAccounts.Keys | Sort-Object)
 
 # WinSW wrappers: Apps.* run from APPDIR\tools, the rest are infrastructure services; the priority is the process priority class
 $servicePriorities = [ordered]@{}
-$infraServices = foreach ($wrapper in Get-ChildItem (Join-Path $installWin 'tools\*.xml')) {
+$infraServices = foreach ($wrapper in Get-ChildItem (Join-Path $winswDir '*.xml')) {
     $service = ([xml](Get-Content $wrapper.FullName -Raw)).service
     if (-not $service.id) { continue }
     if ($service.priority) { $servicePriorities[$service.id] = "$($service.priority)".Trim() }
@@ -67,7 +94,7 @@ $registryKey = "HKLM:\Software\$(Get-AipProperty 'Manufacturer')\$(Get-AipProper
 
 # Prerequisites with their minimal versions, as the Prerequisites EXE ships them
 $prerequisites = [regex]::Matches($prerequisitesText, '<ROW PrereqKey="([^"]+)" DisplayName="([^"]+)" VersionMin="([^"]*)" SetupFileUrl="([^"]+)"') |
-    ForEach-Object { [ordered]@{ key = $_.Groups[1].Value; name = $_.Groups[2].Value; versionMin = $_.Groups[3].Value; file = $_.Groups[4].Value } }
+    ForEach-Object { [ordered]@{ key = $_.Groups[1].Value; name = $_.Groups[2].Value; versionMin = $_.Groups[3].Value; file = Split-Path $_.Groups[4].Value -Leaf } }
 
 # Hardening of the installer (LockSecrets in utils.ps1): ACLs, own database and broker users; $null for a build without it
 $hardening = $null
@@ -116,11 +143,13 @@ $expected = [ordered]@{
     servicesMayStop  = @('Apps.Files.Worker', 'OpenSearchDashboards')
     mysqlService     = (Get-FirstMatch $mysqlRunnerText '(MySQL\d{2,})' 'MySQL service name in MySQL Server Installer Runner.iss')
     opensearch       = [ordered]@{
-        version  = (Get-FirstMatch $batchText 'set "opensearch_version=([^"]+)"' 'opensearch_version in build-batch.bat')
+        version  = $opensearchVersion
         indexDir = (Get-FirstMatch $utilsText 'Join-Path \$AppDir "(Data\\Index\\v[^"\\]+)\\?"' 'index directory in utils.ps1')
         yml      = 'C:\OpenSearch\config\opensearch.yml'
         jvm      = 'C:\OpenSearch\config\jvm.options'
-        heap     = (Get-FirstMatch $utilsText '"-Xms\.\*" "(-Xms\w+)"' 'heap size in utils.ps1')
+        heap     = (Get-OpenSearchHeap)
+        # The Fluent Bit index the installer makes a Dashboards index pattern for
+        index    = (Get-AipProperty 'OPENSEARCH_INDEX')
     }
     fluentBitConfDir = $fluentBitConfDir
     openRestyConfDir = (Get-FirstMatch $utilsText '\$TargetFolder = "([^"]+)"' 'OpenResty conf folder in utils.ps1')

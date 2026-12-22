@@ -101,6 +101,9 @@ function Get-RabbitMqUsers {
         $startInfo.EnvironmentVariables['HOMEDRIVE'] = Split-Path -Qualifier $ctlHome
         $startInfo.EnvironmentVariables['HOMEPATH'] = Split-Path -NoQualifier $ctlHome
         if (-not $env:ERLANG_HOME) { $startInfo.EnvironmentVariables['ERLANG_HOME'] = [Environment]::GetEnvironmentVariable('ERLANG_HOME', 'Machine') }
+        # A fresh install may move the broker to rabbit@localhost and set the node name for the machine only, which this job does not inherit
+        $nodeName = [Environment]::GetEnvironmentVariable('RABBITMQ_NODENAME', 'Machine')
+        if ($nodeName) { $startInfo.EnvironmentVariables['RABBITMQ_NODENAME'] = $nodeName }
         $process = [System.Diagnostics.Process]::Start($startInfo)
         $stdout = $process.StandardOutput.ReadToEndAsync()
         $stderr = $process.StandardError.ReadToEndAsync()
@@ -141,9 +144,8 @@ $prerequisitePatterns = [ordered]@{
     'RabbitMQ'             = 'RabbitMQ'
     'Erlang'               = 'Erlang'
     'Redis'                = '^Redis'
-    '.NET Runtime 10'      = 'Microsoft \.NET Runtime - 10\.'
-    'ASP.NET Core 10'      = 'ASP\.NET Core.* 10\.'
-    'JDK'                  = 'OpenJDK|Java\(TM\) SE Development Kit|JDK'
+    '.NET Runtime 11'      = 'Microsoft \.NET Runtime - 11\.'
+    'ASP.NET Core 11'      = 'ASP\.NET Core.* 11\.'
     'Node.js'              = '^Node\.js'
     'FFmpeg'               = 'FFmpeg'
     'OpenSSL'              = 'OpenSSL'
@@ -250,6 +252,36 @@ $fluentBitConfDir = Get-Item -Path $expectation.fluentBitConfDir -ErrorAction Si
     Sort-Object { ($_.Parent.Name -replace '^\D*(\d+(\.\d+)+).*$', '$1') -as [version] } | Select-Object -Last 1
 $fluentBitConf = if ($fluentBitConfDir) { Join-Path $fluentBitConfDir.FullName 'fluent-bit.conf' }
 Add-Result '10' 'fluent-bit.conf moved' $(if ($fluentBitConf -and (Test-Path -LiteralPath $fluentBitConf)) { 'PASS' } else { 'FAIL' }) $(if ($fluentBitConf) { $fluentBitConf } else { $expectation.fluentBitConfDir })
+# The installer creates the index pattern of the Fluent Bit logs; Dashboards may not start on a hosted runner, then the check only warns
+$patternIndex = if ($expectation.opensearch.index) { $expectation.opensearch.index } else { 'onlyoffice-fluent-bit' }
+$patternCheck = "Dashboards index pattern $patternIndex on @timestamp"
+$dashboardsService = Get-Service -Name 'OpenSearchDashboards' -ErrorAction SilentlyContinue
+if (-not $dashboardsService -or $dashboardsService.Status -ne 'Running') {
+    Add-Result '10' $patternCheck $(if ($mayStop -contains 'OpenSearchDashboards') { 'WARN' } else { 'FAIL' }) "OpenSearchDashboards $(if ($dashboardsService) { $dashboardsService.Status } else { 'missing' }), not checked"
+} else {
+    $patterns = $null; $lastError = ''
+    # A short wait: the whole Checklist step has a 10-minute budget, and its results are written only at the end
+    $deadline = (Get-Date).AddSeconds(90)
+    do {
+        try {
+            $patterns = Invoke-RestMethod -Uri 'http://127.0.0.1:5601/dashboards/api/saved_objects/_find?type=index-pattern&per_page=10000' -NoProxy -TimeoutSec 20
+        } catch { $lastError = $_.Exception.Message; Start-Sleep -Seconds 10 }
+    } while (-not $patterns -and (Get-Date) -lt $deadline)
+    if (-not $patterns) {
+        Add-Result '10' $patternCheck 'FAIL' "saved objects API does not answer: $lastError"
+    } else {
+        $pattern = @($patterns.saved_objects | Where-Object { $_.attributes.title -eq $patternIndex }) | Select-Object -First 1
+        $status = if ($pattern -and $pattern.attributes.timeFieldName -eq '@timestamp') { 'PASS' } else { 'FAIL' }
+        $detail = if ($pattern) { "id $($pattern.id), timeFieldName $($pattern.attributes.timeFieldName)" } else {
+            # The installer prints one line on the result of CreateDashboardsIndexPattern into the MSI log
+            $installerLine = if ($MsiLog -and (Test-Path $MsiLog)) {
+                Select-String -Path $MsiLog -SimpleMatch -Pattern "$patternIndex index pattern" | Where-Object { $_.Line -notmatch 'Write-Output' } | Select-Object -Last 1 | ForEach-Object { $_.Line.Trim() }
+            }
+            "not found among $(@($patterns.saved_objects).Count) patterns; MSI log: $installerLine"
+        }
+        Add-Result '10' $patternCheck $status $detail
+    }
+}
 
 # ---- 11. firewall
 foreach ($ruleName in $expectation.firewallRules) {
@@ -417,7 +449,9 @@ if ($hardening -and $Mode -eq 'Fresh') {
     $brokerUsers = Get-RabbitMqUsers
     $listed = "$brokerUsers" -match "(^|\s)$([regex]::Escape($hardening.rabbitMqUser))(\s|$)"
     $ok = $amqpUser -eq $hardening.rabbitMqUser -and $amqpPassword -and $listed
-    Add-Result '16' "RabbitMQ user '$($hardening.rabbitMqUser)' for Apps" $(if ($ok) { 'PASS' } else { 'FAIL' }) "AMQP_USER=$amqpUser, password length $($amqpPassword.Length), rabbitmqctl list_users: $(("$brokerUsers" -replace '\s+', ' ').Trim())"
+    $brokerNode = [Environment]::GetEnvironmentVariable('RABBITMQ_NODENAME', 'Machine')
+    if (-not $brokerNode) { $brokerNode = 'default' }
+    Add-Result '16' "RabbitMQ user '$($hardening.rabbitMqUser)' for Apps" $(if ($ok) { 'PASS' } else { 'FAIL' }) "AMQP_USER=$amqpUser, password length $($amqpPassword.Length), node $brokerNode, rabbitmqctl list_users: $(("$brokerUsers" -replace '\s+', ' ').Trim())"
 } else {
     $query = Invoke-MySqlQuery $dbUser $dbPassword 'SELECT 1' $dbPort
     Add-Result '16' "MySQL DB_USER ($dbUser) with DB_PWD" $(if ($query.Code -eq 0) { 'PASS' } else { 'FAIL' }) "exit $($query.Code)"

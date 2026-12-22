@@ -2,8 +2,7 @@ Source: {{package_name}}
 Section: web
 Priority: optional
 Maintainer: Ascensio System SIA <support@onlyoffice.com>
-Build-Depends: debhelper (>= 11), po-debconf, nodejs (>= {{node_version}}~), dotnet-sdk-{{dotnet_version}}, yarn, unzip, maven, python3, rsync,
-	openjdk-{{java_version}}-jdk-headless | temurin-{{java_version}}-jdk | jdk-{{java_version}} | jdk-{{java_version}}-headless | zulu{{java_version}}-jdk-headless | java-{{java_version}}-amazon-corretto-jdk
+Build-Depends: debhelper (>= 11), po-debconf, nodejs (>= {{node_version}}~), dotnet-sdk-{{dotnet_version}}, yarn, unzip, python3, rsync
 Standards-Version: {{package_header_tag_version}}
 Homepage: https://www.onlyoffice.com/
 Architecture: all 
@@ -30,7 +29,6 @@ Depends: debconf, openssl,
          {{package_name}}-people-server (= {{package_header_tag_version}}),
          {{package_name}}-proxy (= {{package_header_tag_version}}),
          {{package_name}}-plugins (= {{package_header_tag_version}}),
-         {{package_name}}-socket (= {{package_header_tag_version}}),
          {{package_name}}-ai-chat (= {{package_header_tag_version}}),
          {{package_name}}-ssoauth (= {{package_header_tag_version}}),
          {{package_name}}-studio (= {{package_header_tag_version}}),
@@ -73,9 +71,9 @@ Architecture: all
 Multi-Arch: foreign
 Depends: nodejs (>= {{node_min_version}}~), ${misc:Depends}, ${shlibs:Depends}
 Description: {{package_name}}-node-modules
-	The Node.js packages that the login, doceditor, sdk and management
-	services of {{product_name}} share, kept once instead of in every
-	service folder.
+	The Node.js packages that the login, document editor, SDK and
+	management services of {{product_name}} share, kept once instead of
+	in every service folder.
 
 Package: {{package_name}}-backup
 Architecture: all
@@ -139,18 +137,6 @@ Depends: {{package_name}}-common (= {{package_header_tag_version}}), {{package_n
 Description: {{package_name}}-people-server
 	The service which handles API requests related to the People module.
 
-Package: {{package_name}}-socket
-Architecture: all
-Multi-Arch: foreign
-Provides: {{legacy_product}}-socket
-Replaces: {{legacy_product}}-socket
-Breaks: {{legacy_product}}-socket (<< {{package_header_tag_version}})
-Depends: {{package_name}}-common (= {{package_header_tag_version}}), nodejs (>= {{node_min_version}}~), ${misc:Depends}, ${shlibs:Depends}
-Recommends: redis-server
-Description: {{package_name}}-socket
-	The service which provides two-way communication between a web browser
-	and the server.
-
 Package: {{package_name}}-ai-chat
 Architecture: all
 Multi-Arch: foreign
@@ -201,7 +187,9 @@ Architecture: all
 Multi-Arch: foreign
 Provides: {{legacy_product}}-studio
 Replaces: {{legacy_product}}-studio
-Breaks: {{legacy_product}}-studio (<< {{package_header_tag_version}})
+Breaks: {{legacy_product}}-studio (<< {{package_header_tag_version}}),
+	{{legacy_product}}-socket (<< {{package_header_tag_version}}),
+	{{package_name}}-socket (<< {{package_header_tag_version}})
 Depends: {{package_name}}-common (= {{package_header_tag_version}}), {{package_name}}-dotnet-store (= {{package_header_tag_version}}), aspnetcore-runtime-{{dotnet_version}}, ${misc:Depends}, ${shlibs:Depends}
 Description: {{package_name}}-studio
 	The service which processes storage handlers.
@@ -236,8 +224,7 @@ Multi-Arch: foreign
 Provides: {{legacy_product}}-identity-api
 Replaces: {{legacy_product}}-identity-api
 Breaks: {{legacy_product}}-identity-api (<< {{package_header_tag_version}})
-Depends: {{package_name}}-common (= {{package_header_tag_version}}), ${misc:Depends}, ${shlibs:Depends},
-	openjdk-{{java_version}}-jre-headless | temurin-{{java_version}}-jre | jdk-{{java_version}} | jdk-{{java_version}}-headless | zulu{{java_version}}-jre-headless | java-{{java_version}}-amazon-corretto-jdk
+Depends: {{package_name}}-common (= {{package_header_tag_version}}), aspnetcore-runtime-{{dotnet_version}}, ${misc:Depends}, ${shlibs:Depends}
 Description: {{package_name}}-identity-api
 	The service responsible for managing user identities and authentication
 	within {{product_name}} by using the OAuth technology.
@@ -248,8 +235,7 @@ Multi-Arch: foreign
 Provides: {{legacy_product}}-identity-authorization
 Replaces: {{legacy_product}}-identity-authorization
 Breaks: {{legacy_product}}-identity-authorization (<< {{package_header_tag_version}})
-Depends: {{package_name}}-common (= {{package_header_tag_version}}), ${misc:Depends}, ${shlibs:Depends},
-	openjdk-{{java_version}}-jre-headless | temurin-{{java_version}}-jre | jdk-{{java_version}} | jdk-{{java_version}}-headless | zulu{{java_version}}-jre-headless | java-{{java_version}}-amazon-corretto-jdk
+Depends: {{package_name}}-common (= {{package_header_tag_version}}), aspnetcore-runtime-{{dotnet_version}}, ${misc:Depends}, ${shlibs:Depends}
 Description: {{package_name}}-identity-authorization
 	The service responsible for authentication methods used to access
 	{{product_name}}, e.g., the OAuth technology.
@@ -407,3 +393,12 @@ Depends: {{package_name}} (= {{package_header_tag_version}}), ${misc:Depends}
 Description: transitional package
 	This is a transitional package left after the rename to {{package_name}}.
 	It can be safely removed once it no longer has any reverse dependencies.
+
+Package: {{package_name}}-socket
+Architecture: all
+Multi-Arch: foreign
+Section: oldlibs
+Depends: {{package_name}}-studio (= {{package_header_tag_version}}), ${misc:Depends}
+Description: transitional package
+	This is a transitional package left after the Socket.IO service moved into
+	{{package_name}}-studio. It can be safely removed.

@@ -35,12 +35,10 @@ Source6:        https://codeload.github.com/ONLYOFFICE/%{legacy_product}-plugins
 Source7:        https://codeload.github.com/ONLYOFFICE/document-formats/tar.gz/master#/document-formats.tar.gz
 Source8:        https://codeload.github.com/ONLYOFFICE/%{legacy_product}-mcp/tar.gz/main#/mcp.tar.gz
 
-BuildRequires:  nodejs >= %{node_version}.0
+BuildRequires:  (nodejs(engine) >= %{node_version}.0 with /usr/bin/node)
 BuildRequires:  yarn
 BuildRequires:  dotnet-sdk-%{dotnet_version}
 BuildRequires:  unzip
-BuildRequires:  java-%{java_version}-openjdk-headless
-BuildRequires:  maven
 BuildRequires:  python3
 BuildRequires:  rsync
 
@@ -63,7 +61,6 @@ Requires:       %name-notify = %version-%release
 Requires:       %name-people-server = %version-%release
 Requires:       %name-proxy = %version-%release
 Requires:       %name-plugins = %version-%release
-Requires:       %name-socket = %version-%release
 Requires:       %name-ai-chat = %version-%release
 Requires:       %name-ssoauth = %version-%release
 Requires:       %name-telegram = %version-%release
@@ -112,6 +109,8 @@ cp -rf %{SOURCE0} .
 
 if [ "$1" -eq 2 ]; then
     systemctl stop '%{product}-*.service' >/dev/null 2>&1 || true
+    # (DS v4.1.0) Socket.IO moved into the studio service: the obsoleted socket package leaves its unit enabled
+    systemctl disable %{product}-socket.service >/dev/null 2>&1 || true
     systemctl daemon-reload >/dev/null 2>&1 || true
 fi
 

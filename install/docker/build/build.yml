@@ -48,13 +48,6 @@ services:
       target: people_server
     image: "${REPO}/${DOCKER_IMAGE_PREFIX}-people-server:${DOCKER_TAG}"
 
-  onlyoffice-socket:
-    build:
-      context:  ./
-      dockerfile: "${DOCKERFILE}"
-      target: socket
-    image: "${REPO}/${DOCKER_IMAGE_PREFIX}-socket:${DOCKER_TAG}"
-
   onlyoffice-ai-chat:
     build:
       context:  ./
@@ -201,13 +194,6 @@ services:
       dockerfile: "${DOCKERFILE}"
       target: dotnet-services
     image: "${REPO}/${DOCKER_IMAGE_PREFIX}-dotnet:${DOCKER_TAG}"
-
-  onlyoffice-java-services:
-    build:
-      context:  ./
-      dockerfile: "${DOCKERFILE}"
-      target: java-services
-    image: "${REPO}/${DOCKER_IMAGE_PREFIX}-java:${DOCKER_TAG}"
 
   onlyoffice-node-services:
     build:

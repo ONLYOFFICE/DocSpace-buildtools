@@ -13,7 +13,8 @@ BUILDTOOLS_PATH=${BUILD_PATH}/buildtools
 PUBLISH_DIR=${BUILD_PATH}/publish
 
 # Frontend build
-export NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=4096}"
+# The Next.js build of @docspace/sdk needs more than 4 GB of heap, as client's packages/sdk/Dockerfile allows; keep in sync with the build-node stage of install/docker/build/Dockerfile
+export NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=8192}"
 echo "== Frontend build =="; FRONTEND_START_TIMER=$(date +%s)
 cd ${CLIENT_PATH}; pnpm install
 GITHUB_STEP_SUMMARY='' pnpm run deploy; FRONTEND_END_TIMER=$(date +%s)
@@ -27,17 +28,12 @@ PUBLISH_ARGS='-c Release --self-contained false -p:DebugType=None -p:DebugSymbol
 dotnet publish common/Tools/ASC.Migration.Runner/ASC.Migration.Runner.csproj $PUBLISH_ARGS -o ${PUBLISH_DIR}/services/ASC.Migration.Runner/service/
 dotnet publish ASC.Web.slnx $PUBLISH_ARGS -p:PublishProfile=ReleaseProfile
 # The node services keep only production dependencies: the lockfile is checked first, then dev dependencies are dropped
-for NODE_SERVICE in ASC.Socket.IO ASC.AI.Chat ASC.SsoAuth; do
+for NODE_SERVICE in ASC.AI.Chat ASC.SsoAuth; do
   cd "${SERVER_PATH}/common/${NODE_SERVICE}"
   yarn install --immutable
   yarn workspaces focus --production
   mv -f "${SERVER_PATH}/common/${NODE_SERVICE}" ${PUBLISH_DIR}/services/
 done
-cd "${SERVER_PATH}/common/ASC.Identity" && mkdir -p ${PUBLISH_DIR}/services/{ASC.Identity.Registration,ASC.Identity.Authorization}
-mvn -B dependency:go-offline -Dorg.slf4j.simpleLogger.defaultLogLevel=warn
-mvn clean package -B -DskipTests -pl authorization/authorization-container,registration/registration-container -am
-mv -f ${SERVER_PATH}/common/ASC.Identity/authorization/authorization-container/target/*.jar ${PUBLISH_DIR}/services/ASC.Identity.Authorization/app.jar
-mv -f ${SERVER_PATH}/common/ASC.Identity/registration/registration-container/target/*.jar ${PUBLISH_DIR}/services/ASC.Identity.Registration/app.jar
 mv -f ${SERVER_PATH}/LICENSE ${BUILD_PATH}/LICENSE
 BACKEND_END_TIMER=$(date +%s)
 echo "::notice::Backend build completed in $((BACKEND_END_TIMER - BACKEND_START_TIMER)) seconds"
@@ -55,8 +51,8 @@ mkdir -p "${PUBLISH_DIR}/services/ASC.AI.MCP/service"
 cp -a bin "${PUBLISH_DIR}/services/ASC.AI.MCP/service/"
 
 # Deleting unused files
-rm -rf ${PUBLISH_DIR}/services/{ASC.Socket.IO,ASC.AI.Chat,ASC.SsoAuth}/.yarn
-rm -f ${PUBLISH_DIR}/services/{ASC.Socket.IO,ASC.AI.Chat,ASC.SsoAuth}/{.yarnrc.yml,yarn.lock}
+rm -rf ${PUBLISH_DIR}/services/{ASC.AI.Chat,ASC.SsoAuth}/.yarn
+rm -f ${PUBLISH_DIR}/services/{ASC.AI.Chat,ASC.SsoAuth}/{.yarnrc.yml,yarn.lock}
 rm -f ${PUBLISH_DIR}/services/ASC.AI.Chat/{onlyoffice-ai-chat-*.tgz,.prettierrc.json,.prettierignore,README.md,Dockerfile,Procfile}
 # unix and linux hold the Linux builds of some packages (System.Data.Odbc, System.IO.Ports, ...), the host loads them on x64 and arm64
 find ${PUBLISH_DIR} -type d -name "runtimes" | \
@@ -118,7 +114,6 @@ sed -i 's_app/onlyoffice/data_var/www/onlyoffice/Data_g' ${BUILDTOOLS_PATH}/conf
 # Configuring ${PRODUCT} services  
 json -I -f "${BUILDTOOLS_PATH}/config/appsettings.services.json" \
      -e "this.logPath=\"/var/log/onlyoffice/${PRODUCT}\"" \
-     -e "this.socket={ 'path': '../ASC.Socket.IO/' }" \
      -e "this.ssoauth={ 'path': '../ASC.SsoAuth/' }" \
      -e "this.logLevel=\"warning\"" \
      -e "this.core={ 'products': { 'folder': '${PRODUCT_DIR}/products', 'subfolder': 'server'} }"
@@ -142,7 +137,6 @@ sed -i '/weixinRedirectUrl/!s/teamlab.info/onlyoffice.com/g' ${BUILDTOOLS_PATH}/
 sed -e 's_etc/nginx_etc/openresty_g' \
     -e 's/listen\s\+\([0-9]\+\);/listen 127.0.0.1:\1;/g' \
     -i ${BUILDTOOLS_PATH}/config/nginx/*.conf ${BUILDTOOLS_PATH}/config/nginx/includes/*.conf
-sed -E 's_(http://)[^:]+(:5601)_\1localhost\2_g' -i ${BUILDTOOLS_PATH}/config/nginx/onlyoffice.conf
 sed -e 's/\$router_host/127.0.0.1/g' \
     -e 's_includes_/etc/openresty/includes_g' \
     -i ${BUILDTOOLS_PATH}/install/docker/config/nginx/proxy/onlyoffice-proxy*.conf
