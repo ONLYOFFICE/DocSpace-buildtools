@@ -225,8 +225,7 @@ Multi-Arch: foreign
 Provides: {{legacy_product}}-identity-api
 Replaces: {{legacy_product}}-identity-api
 Breaks: {{legacy_product}}-identity-api (<< {{package_header_tag_version}})
-Depends: {{package_name}}-common (= {{package_header_tag_version}}), ${misc:Depends}, ${shlibs:Depends},
-	openjdk-{{java_version}}-jre-headless | temurin-{{java_version}}-jre | jdk-{{java_version}} | jdk-{{java_version}}-headless | zulu{{java_version}}-jre-headless | java-{{java_version}}-amazon-corretto-jdk
+Depends: {{package_name}}-common (= {{package_header_tag_version}}), aspnetcore-runtime-{{dotnet_version}}, ${misc:Depends}, ${shlibs:Depends}
 Description: {{package_name}}-identity-api
 	The service responsible for managing user identities and authentication
 	within {{product_name}} by using the OAuth technology.
@@ -237,8 +236,7 @@ Multi-Arch: foreign
 Provides: {{legacy_product}}-identity-authorization
 Replaces: {{legacy_product}}-identity-authorization
 Breaks: {{legacy_product}}-identity-authorization (<< {{package_header_tag_version}})
-Depends: {{package_name}}-common (= {{package_header_tag_version}}), ${misc:Depends}, ${shlibs:Depends},
-	openjdk-{{java_version}}-jre-headless | temurin-{{java_version}}-jre | jdk-{{java_version}} | jdk-{{java_version}}-headless | zulu{{java_version}}-jre-headless | java-{{java_version}}-amazon-corretto-jdk
+Depends: {{package_name}}-common (= {{package_header_tag_version}}), aspnetcore-runtime-{{dotnet_version}}, ${misc:Depends}, ${shlibs:Depends}
 Description: {{package_name}}-identity-authorization
 	The service responsible for authentication methods used to access
 	{{product_name}}, e.g., the OAuth technology.

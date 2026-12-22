@@ -34,11 +34,6 @@ for NODE_SERVICE in ASC.AI.Chat ASC.SsoAuth; do
   yarn workspaces focus --production
   mv -f "${SERVER_PATH}/common/${NODE_SERVICE}" ${PUBLISH_DIR}/services/
 done
-cd "${SERVER_PATH}/common/ASC.Identity" && mkdir -p ${PUBLISH_DIR}/services/{ASC.Identity.Registration,ASC.Identity.Authorization}
-mvn -B dependency:go-offline -Dorg.slf4j.simpleLogger.defaultLogLevel=warn
-mvn clean package -B -DskipTests -pl authorization/authorization-container,registration/registration-container -am
-mv -f ${SERVER_PATH}/common/ASC.Identity/authorization/authorization-container/target/*.jar ${PUBLISH_DIR}/services/ASC.Identity.Authorization/app.jar
-mv -f ${SERVER_PATH}/common/ASC.Identity/registration/registration-container/target/*.jar ${PUBLISH_DIR}/services/ASC.Identity.Registration/app.jar
 mv -f ${SERVER_PATH}/LICENSE ${BUILD_PATH}/LICENSE
 BACKEND_END_TIMER=$(date +%s)
 echo "::notice::Backend build completed in $((BACKEND_END_TIMER - BACKEND_START_TIMER)) seconds"

@@ -25,11 +25,8 @@ MYSQL_CONTAINER_NAME=${MYSQL_CONTAINER_NAME:-"localhost"}
 MYSQL_HOST=${MYSQL_HOST:-${MYSQL_CONTAINER_NAME}}
 MYSQL_PORT=${MYSQL_PORT:-"3306"}
 export MYSQL_SSL_MODE=${MYSQL_SSL_MODE:-"none"}
-# ASC.Identity (Java) reads this; computed here rather than left to docker-compose.yml's own interpolation, which doesn't nest ${} inside a default anywhere else in the codebase.
-export JDBC_URL="${MYSQL_HOST}:${MYSQL_PORT}"
-# Only the modes that enforce TLS reach Connector/J, so none and preferred keep its default behaviour
-JDBC_SSL_MODE=$(jdbc_ssl_mode "${MYSQL_SSL_MODE}") || exit 1
-[ -z "${JDBC_SSL_MODE}" ] || export JDBC_PARAMETERS="${JDBC_PARAMETERS:+${JDBC_PARAMETERS}&}sslMode=${JDBC_SSL_MODE}"
+# Fails on an unknown mode before anything is configured
+jdbc_ssl_mode "${MYSQL_SSL_MODE}" >/dev/null || exit 1
 MYSQL_DATABASE=${MYSQL_DATABASE:-"onlyoffice_apps"}
 MYSQL_USER=${MYSQL_USER:-"onlyoffice_user"}
 MYSQL_PASSWORD=${MYSQL_PASSWORD:?MYSQL_PASSWORD must be set}
@@ -663,7 +660,6 @@ main() {
     chmod g+w /var/log/onlyoffice
     update_nlog_level
     ensure_secret APP_CORE_MACHINEKEY 32
-    export SPRING_APPLICATION_SIGNATURE_SECRET="$APP_CORE_MACHINEKEY"
     ensure_secret SPRING_APPLICATION_ENCRYPTION_SECRET 32
     update_configs
     run_migrations || { log "❌ Migration failed - exiting"; exit 1; }
