@@ -740,7 +740,7 @@ COPY --from=build-site-core --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${
 CMD ["ASC.Site.Core.dll", "ASC.Site.Core"]
 
 ## ASC.Identity ##
-# One .NET service under the two image names of the Java services; only the log name differs
+# One service under two image names; only the log name differs
 FROM dotnetrun AS identity-api
 WORKDIR ${BUILD_PATH}/services/ASC.Identity/
 COPY --from=build-dotnet --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Identity/service/ .
@@ -827,21 +827,6 @@ COPY --from=build-node-services --chown=onlyoffice:onlyoffice ${SRC_PATH}/server
 
 CMD ["supervisord", "-n"]
 
-## Java Services ##
-FROM dotnetrun AS java-services
-USER root
-RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
-    retry apt-get update && \
-    retry apt-get install -y --no-install-recommends supervisor && \
-    mkdir -p /var/log/supervisor && chown -R onlyoffice:onlyoffice /var/log/supervisor && \
-    rm -rf /var/lib/apt/lists/*
-USER onlyoffice
-
-COPY --from=src --chown=onlyoffice:onlyoffice ${SRC_PATH}/buildtools/install/docker/build/supervisor/stack/identity_services.conf /etc/supervisor/conf.d/supervisord.conf
-COPY --from=build-dotnet --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Identity/service/ ${BUILD_PATH}/services/ASC.Identity/service/
-
-CMD ["supervisord", "-n"]
-
 FROM node:${NODE_PATCH_VERSION}-bookworm-slim AS node-bin
 # The symbol table is for debuggers only; the dynamic symbols native addons link against stay
 RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
@@ -851,11 +836,6 @@ RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retr
     strip --strip-unneeded /usr/local/bin/node; \
     # Node runs under QEMU here for arm64 and now and then dies there with SIGILL
     retry node --version
-
-# The CDS archives for heaps without compressed oops and for compact object headers serve JVM flags the Identity service does not use
-FROM eclipse-temurin:${JAVA_RUN_VERSION} AS jre-standalone
-RUN rm -f /opt/java/openjdk/lib/server/classes_coh.jsa /opt/java/openjdk/lib/server/classes_nocoops.jsa /opt/java/openjdk/lib/server/classes_nocoops_coh.jsa && \
-    test -f /opt/java/openjdk/lib/server/classes.jsa
 
 FROM ${MCP_IMAGE} AS mcp
 
@@ -946,7 +926,7 @@ RUN set -eux; \
     # The entrypoint edits the configuration as onlyoffice, and json -I and sed -i write a temporary file next to it
     chown onlyoffice:onlyoffice /app/onlyoffice/config; \
     sed -i -e 's#$public_root#/var/www/public/#' -e "/map \$scheme \$document_server {/,/}/ s|default \"http://[^\"]*\";|default \$document_server_vs_path;|" /etc/nginx/conf.d/onlyoffice.conf; \
-    # route every .NET backend upstream to the single monolith port, Identity (8080, 9090) included: the monolith hosts it
+    # route every .NET backend upstream to the single monolith port
     sed -i -E "s#default \"(http://127.0.0.1):(5000|5003|5004|5007|5010|5012|5157|8080|9090)\";#default \"\1:5051\";#g" "/etc/nginx/conf.d/onlyoffice.conf" && \
     # The router runs in this same openresty, as in the DEB/RPM packages, and the main config sits under /usr/local/openresty, so relative includes would miss /etc/nginx.
     sed -i -e 's/\$router_host/127.0.0.1/g' -e 's#include includes/#include /etc/nginx/includes/#' /app/onlyoffice/template/nginx/onlyoffice-proxy.conf /app/onlyoffice/template/nginx/onlyoffice-proxy-ssl.conf && \

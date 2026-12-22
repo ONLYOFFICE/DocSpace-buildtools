@@ -1363,9 +1363,9 @@ install_product () {
 
 			if [ "$LOCAL_CONTAINER_TAG" != "$DOCKER_TAG" ]; then
 				# (DS v3.7.0) Remove legacy service containers after renaming
-				# (DS v4.1.0) socket: Socket.IO moved into ASC.Web.Studio
-				for _svc in "files-services" "backup-background-tasks" "ai-service" "socket"; do
-					docker ps -q --filter "name=^${PACKAGE_SYSNAME}-${_svc}$" | xargs -r docker rm -f
+				# (DS v4.1.0) socket: Socket.IO moved into ASC.Web.Studio; java-services: Identity of the stack moved into ASC.Monolith
+				for _svc in "files-services" "backup-background-tasks" "ai-service" "socket" "java-services"; do
+					docker ps -aq --filter "name=^${PACKAGE_SYSNAME}-${_svc}$" | xargs -r docker rm -f
 				done
 
 				if [ "${DEPLOYMENT_MODE}" = "stack" ]; then

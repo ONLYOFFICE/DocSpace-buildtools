@@ -191,8 +191,19 @@ restart_services() {
 	systemctl restart openresty
 
 	echo -n "Updating database... "
-	systemctl start "${PRODUCT}-migration-runner" || true
-	timeout 60 bash -c "while systemctl is-active "${PRODUCT}-migration-runner" &>/dev/null; do sleep 1; done" && echo "OK" || echo "Timeout reached"
+	local MIGRATION_RUNNER="${PRODUCT}-migration-runner" MIGRATION_RESTARTS MIGRATION_STATUS="OK" DEADLINE=$((SECONDS + 600))
+	systemctl start "${MIGRATION_RUNNER}" || true
+	MIGRATION_RESTARTS=$(systemctl show -p NRestarts --value "${MIGRATION_RUNNER}") || true
+	# Identity exits while the tables of the migration are missing, so a long migration has to finish first; systemd restarting a failed run ends the wait
+	while systemctl is-active --quiet "${MIGRATION_RUNNER}" && [ "$(systemctl show -p NRestarts --value "${MIGRATION_RUNNER}")" = "${MIGRATION_RESTARTS}" ]; do
+		[ "${SECONDS}" -lt "${DEADLINE}" ] || { MIGRATION_STATUS="Timeout reached"; break; }
+		sleep 1
+	done
+	if [ "$(systemctl show -p NRestarts --value "${MIGRATION_RUNNER}")" -gt "${MIGRATION_RESTARTS:-0}" ] || \
+		[ "$(systemctl show -p Result --value "${MIGRATION_RUNNER}")" != "success" ]; then
+		MIGRATION_STATUS="FAILED, see journalctl -u ${MIGRATION_RUNNER}"
+	fi
+	echo "${MIGRATION_STATUS}"
 
 	echo -n "Restarting services... "
 	systemctl enable "${SERVICES_LIST[@]}" >/dev/null 2>&1

@@ -146,7 +146,6 @@ $prerequisitePatterns = [ordered]@{
     'Redis'                = '^Redis'
     '.NET Runtime 11'      = 'Microsoft \.NET Runtime - 11\.'
     'ASP.NET Core 11'      = 'ASP\.NET Core.* 11\.'
-    'JDK'                  = 'OpenJDK|Java\(TM\) SE Development Kit|JDK'
     'Node.js'              = '^Node\.js'
     'FFmpeg'               = 'FFmpeg'
     'OpenSSL'              = 'OpenSSL'

@@ -207,13 +207,6 @@ target "onlyoffice-site-core" {
   tags       = ["${REPO}/${DOCKER_IMAGE_PREFIX}-site-core:${DOCKER_TAG}"]
 }
 
-target "onlyoffice-java-services" {
-  context    = "build"
-  dockerfile = "${DOCKERFILE}"
-  target     = "java-services"
-  tags       = ["${REPO}/${DOCKER_IMAGE_PREFIX}-java:${DOCKER_TAG}"]
-}
-
 target "onlyoffice-node-services" {
   context    = "build"
   dockerfile = "${DOCKERFILE}"
@@ -248,7 +241,6 @@ group "default" {
     "onlyoffice-healthchecks",
     "onlyoffice-identity-api",
     "onlyoffice-identity-authorization",
-    "onlyoffice-java-services",
     "onlyoffice-login",
     "onlyoffice-management",
     "onlyoffice-migration-runner",
@@ -281,6 +273,8 @@ group "dotnet-services" {
     "onlyoffice-files",
     "onlyoffice-files-worker",
     "onlyoffice-healthchecks",
+    "onlyoffice-identity-api",
+    "onlyoffice-identity-authorization",
     "onlyoffice-migration-runner",
     "onlyoffice-notify",
     "onlyoffice-people-server",
@@ -304,11 +298,10 @@ group "node-services" {
   ]
 }
 
+# dotnet-services builds the Identity images; this group stays only for main-build.yml of master, which asks every branch for it, so it holds one light image
 group "java-services" {
   targets = [
-    "onlyoffice-identity-api",
-    "onlyoffice-identity-authorization",
-    "onlyoffice-java-services",
+    "onlyoffice-wait-bin-share",
   ]
 }
 

@@ -4,7 +4,7 @@ ONLYOFFICE Apps Build Tools — build scripts, Docker configurations, installati
 
 ## Tech Stack
 
-.NET (C#), Node.js, Java, Python 3, Bash/PowerShell, Docker/BuildX, Nginx, Supervisor, MySQL, Redis, RabbitMQ, OpenSearch
+.NET (C#), Node.js, Python 3, Bash/PowerShell, Docker/BuildX, Nginx, Supervisor, MySQL, Redis, RabbitMQ, OpenSearch
 
 ## Common Commands
 
@@ -79,7 +79,7 @@ install/
         dnsmasq.yml           — DNS for local dev
         identity.dev.yml      — ASC.Identity from the local build (-i)
       supervisor/           — Supervisor configs baked into images:
-        stack/                — apps-stack.yml services (dotnet/node/java; dotnet runs the one ASC.Monolith process, port SERVICE_MONOLITH_PORT); start-after-migration.py starts
+        stack/                — apps-stack.yml services (dotnet/node; dotnet runs the one ASC.Monolith process, port SERVICE_MONOLITH_PORT); start-after-migration.py starts
                                 ASC.Migration.Runner once MySQL is reachable, then the other services
         standalone.conf       — standalone image
     config/                 — Mounted by the Compose files: apps-ssl-setup, mysql.cnf, fluent-bit.conf, nginx/ (proxy, router)
@@ -151,7 +151,7 @@ docker compose --env-file .env -f apps.yml -f build/dev/apps.overcome.yml up -d
 
 | Workflow | Purpose |
 |----------|---------|
-| `main-build.yml` | Multi-arch Docker build (dotnet + node + java + standalone); the `prepare` job computes the tag of every branch once; cron builds (or the `trivy` input) call `trivy-scan.yml` per branch |
+| `main-build.yml` | Multi-arch Docker build (dotnet + node + standalone); the `prepare` job computes the tag of every branch once; cron builds (or the `trivy` input) call `trivy-scan.yml` per branch |
 | `build_packages.yml` | DEB/RPM packages |
 | `config-build.yml` | Config-triggered builds |
 | `cron-build.yml` | Nightly scheduled builds |
@@ -169,7 +169,7 @@ docker compose --env-file .env -f apps.yml -f build/dev/apps.overcome.yml up -d
 | `ci-oci-update.yml` | Update mechanism tests |
 | `ci-windows-install.yml` | Windows EXE tests of a ready Jenkins `appserver.exe` build (no build in CI) on `windows-2022`: clean install of Prerequisites + edition, checklist (incl. the installer hardening: LocalService services, APPDIR and settings-key ACLs, own DB/broker users on a fresh install, no secrets on sampled command lines) and state scripts in `.github/scripts/windows/`, smoke test (`smoke.ps1` turns known failures into warnings), update from the released Community; secrets `JENKINS_AUTH`, `JENKINS_HOST` (host name only, kept out of the logs), `LICENSE_ENTERPRISE`, `LICENSE_DEVELOPER` (wizard licenses of the editions) |
 | `rebuild-boxes.yml` | Rebuild Vagrant boxes for install tests |
-| `trivy-scan.yml` | Trivy scan of the `dotnet`/`node`/`java`/standalone images of a tag (HIGH/CRITICAL with a fix, secrets): the repository is public, so the log and the job summary get counts only and the findings go only to code scanning (SARIF under the source branch, write access); never fails the build; Trivy pinned in `TRIVY_VERSION`, accepted findings in `.github/trivyignore.yaml`; the daily ga-common Telegram digest (`workflows-notify.yaml`) reads the counts from the `Trivy <tag> (<branch>)` annotation of the `Scan` job, so keep that title, the message format and the job name in sync |
+| `trivy-scan.yml` | Trivy scan of the `dotnet`/`node`/standalone images of a tag (HIGH/CRITICAL with a fix, secrets): the repository is public, so the log and the job summary get counts only and the findings go only to code scanning (SARIF under the source branch, write access); never fails the build; Trivy pinned in `TRIVY_VERSION`, accepted findings in `.github/trivyignore.yaml`; the daily ga-common Telegram digest (`workflows-notify.yaml`) reads the counts from the `Trivy <tag> (<branch>)` annotation of the `Scan` job, so keep that title, the message format and the job name in sync |
 
 ## Smoke Tests
 
@@ -186,7 +186,7 @@ Examples: `-m "bootstrap or seed"` before an update, `-m "bootstrap or verify"` 
 - All config via `.env` in `install/docker/` (~200 vars) and JSON in `config/`
 - Three editions: Community, Enterprise, Developer (toggled via env vars and appsettings overrides)
 - `run/` contains per-service launchers; `start/` orchestrates all services together
-- Windows services: dev via `run/` (WinSW `.xml` + `sc` for `.bat`); `Apps.aip` installs all Apps services as `NT AUTHORITY\LocalService` (node/Java ones wrapped by WinSW, configs in `install/win/runtime/winsw/*.xml`, `Normal` priority); OpenResty and OpenSearch come from their own `.aip`. Linux uses Supervisor (Docker) or systemd (packages)
+- Windows services: dev via `run/` (WinSW `.xml` + `sc` for `.bat`); `Apps.aip` installs all Apps services as `NT AUTHORITY\LocalService` (those with a config in `install/win/runtime/winsw/*.xml` are wrapped by WinSW, `Normal` priority); OpenResty and OpenSearch come from their own `.aip`. Linux uses Supervisor (Docker) or systemd (packages)
 - Secrets stay off command lines, xtrace and logs: installers pass them through the environment, stdin or files; package configs are `root:onlyoffice` (640/750, `.private` 700); the Windows settings key and install directory are locked to SYSTEM/Administrators
 - Installers use dedicated DB/broker accounts on a fresh install (MySQL `<db>_user`, a generated RabbitMQ password instead of `guest`); upgrades keep the working credentials
 

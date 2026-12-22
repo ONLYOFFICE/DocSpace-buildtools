@@ -238,19 +238,6 @@ if [ "${DIST}" = "redhat" ] && [ "${REV}" = "8" ]; then
   install_signed_rpm "https://download1.rpmfusion.org/free/el/rpmfusion-free-release-${REV}.noarch.rpm" ${package_manager} "${DOCS_RPM_OPTIONS[@]}" -y install || exit 1
 fi
 
-if [ "$DIST" = "fedora" ] && [ "$REV" -ge 44 ]; then
-cat > /etc/yum.repos.d/adoptium.repo <<END
-[Adoptium]
-name=Adoptium
-baseurl=https://packages.adoptium.net/artifactory/rpm/fedora/$REV/\$basearch
-enabled=1
-gpgcheck=1
-gpgkey=https://packages.adoptium.net/artifactory/api/gpg/key/public
-END
-fi
-
-JAVA_VERSION=25
-JAVA_PKG=$([ "$DIST" = "fedora" ] && [ "$REV" -ge 44 ] && echo "jre-${JAVA_VERSION}-headless" || echo "java-${JAVA_VERSION}-openjdk-headless")
 DOTNET_VERSION="11.0"
 # RabbitMQ gets the loopback-only settings of setup_rabbitmq (install/common/product-configuration, keep in sync) before its package starts it, so it never listens on all interfaces
 if [ "${PRESERVE_DOCS}" != true ] && ! package_installed rabbitmq-server; then
@@ -271,7 +258,7 @@ if [ "${PRESERVE_DOCS}" != true ] && ! package_installed rabbitmq-server; then
 fi
 PREREQUISITE_PACKAGES=(
 	python3 nodejs "aspnetcore-runtime-${DOTNET_VERSION}" "opensearch-${OPENSEARCH_VERSION}"
-	mysql-community-server rabbitmq-server "${REDIS_PACKAGE}" SDL2 expect "${JAVA_PKG}"
+	mysql-community-server rabbitmq-server "${REDIS_PACKAGE}" SDL2 expect
 )
 [ "$DIST" = fedora ] || PREREQUISITE_PACKAGES+=(epel-release)
 if [ "${PRESERVE_DOCS}" = true ]; then
@@ -289,10 +276,6 @@ if [ "${#PREREQUISITE_PACKAGES[@]}" -gt 0 ]; then
 fi
 # These packages can upgrade OpenSSL past the installed OpenSSH; repair it now so a failure below does not leave the host without SSH
 repair_openssh_after_openssl_upgrade
-
-# Set Java ${JAVA_VERSION} as the default version
-JAVA_PATH=$(find /usr/lib/jvm/ -name "java" -path "*java-${JAVA_VERSION}*" | head -1)
-alternatives --install /usr/bin/java java "$JAVA_PATH" 100 && alternatives --set java "$JAVA_PATH"
 
 # Add repo and install Fluent Bit.
 if [ "${INSTALL_FLUENT_BIT}" == "true" ]; then 
