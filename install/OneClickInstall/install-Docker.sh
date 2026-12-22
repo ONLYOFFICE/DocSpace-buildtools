@@ -325,7 +325,7 @@ uninstall() {
         [ "${RESTORE_DOCS}" = true ] || read -p "Uninstall all dependencies (mysql, opensearch and others)? (y/N): " REMOVE_DATA_SERVICES
 
         if [ "${RESTORE_DOCS}" = true ] || [[ "${REMOVE_DATA_SERVICES,,}" =~ ^(y|yes)$ ]]; then
-            SERVICES+=("db" "rabbitmq" "redis" "opensearch" "dashboards" "fluent")
+            SERVICES+=("db" "postgres" "rabbitmq" "redis" "opensearch" "dashboards" "fluent")
             [ "${RESTORE_DOCS}" = true ] || DOWN_ARGS+=(-v)
         fi
 
@@ -1320,6 +1320,10 @@ uuid_lower () {
 	fi
 }
 
+# Kept between runs: the databases took the passwords when first created, and the deployment id ties the portals to their data
+MEET_CHAT_PARAMS=(DOCSPACE_DEPLOYMENT_ID POSTGRES_PASSWORD MEET_PUBLIC_URL MEET_PORTAL_SCHEME MEET_MEDIA_PORT MEET_ADVERTISE_IPS
+	MEET_GATE_APP_PASSWORD MEET_GATE_ADMIN_PASSWORD CHAT_APP_DATABASE_PASSWORD CHAT_ADMIN_DATABASE_PASSWORD CHAT_ADMIN_TOKEN)
+
 set_meet_chat_params () {
 	local NAME
 	if [ -z "${INSTALL_MEET}" ]; then
@@ -1329,36 +1333,48 @@ set_meet_chat_params () {
 		INSTALL_CHAT=$([ -n "$(docker ps -aq -f "name=^${PACKAGE_SYSNAME}-chat$" 2>/dev/null)" ] && echo true || echo false)
 	fi
 	if [ "${DEPLOYMENT_MODE}" = "standalone" ] && { [ "${INSTALL_MEET}" != "false" ] || [ "${INSTALL_CHAT}" != "false" ]; }; then
-		echo "Note: meetings and chat are not available in --deployment-mode standalone; --installmeet/--installchat are ignored."
+		echo "Note: meetings and chat are not available in --deployment-mode standalone; --installmeet/--installchat are ignored, the data of installed ones is kept."
 		INSTALL_MEET="false"
 		INSTALL_CHAT="false"
 	fi
 
-	# Secrets are kept between updates: the databases took them when their data was first created
-	for NAME in DOCSPACE_DEPLOYMENT_ID MEET_PUBLIC_URL MEET_PORTAL_SCHEME MEET_MEDIA_PORT MEET_ADVERTISE_IPS \
-		MEET_GATE_APP_PASSWORD MEET_GATE_ADMIN_PASSWORD CHAT_APP_DATABASE_PASSWORD CHAT_ADMIN_DATABASE_PASSWORD CHAT_ADMIN_TOKEN; do
+	# An address given for this run wins over the portal's domain, the saved one is only a fallback
+	MEET_PUBLIC_URL_GIVEN="${MEET_PUBLIC_URL}"
+	POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-$(get_env_parameter "POSTGRES_PASSWORD" "${PACKAGE_SYSNAME}-postgres")}
+	for NAME in "${MEET_CHAT_PARAMS[@]}"; do
 		[ -n "${!NAME}" ] || printf -v "${NAME}" '%s' "$(get_env_parameter "${NAME}")"
 	done
-	MEET_POSTGRES_PASSWORD=${MEET_POSTGRES_PASSWORD:-$(get_env_parameter "POSTGRES_PASSWORD" "${PACKAGE_SYSNAME}-meet-postgres")}
-	MEET_POSTGRES_PASSWORD=${MEET_POSTGRES_PASSWORD:-$(get_env_parameter "MEET_POSTGRES_PASSWORD")}
-	CHAT_POSTGRES_PASSWORD=${CHAT_POSTGRES_PASSWORD:-$(get_env_parameter "POSTGRES_PASSWORD" "${PACKAGE_SYSNAME}-chat-postgres")}
-	CHAT_POSTGRES_PASSWORD=${CHAT_POSTGRES_PASSWORD:-$(get_env_parameter "CHAT_POSTGRES_PASSWORD")}
 
 	if [ "${INSTALL_MEET}" = "true" ] || [ "${INSTALL_CHAT}" = "true" ]; then
 		DOCSPACE_DEPLOYMENT_ID=${DOCSPACE_DEPLOYMENT_ID:-$(uuid_lower)}
+		POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-$(get_random_str 20)}
 	fi
 	if [ "${INSTALL_MEET}" = "true" ]; then
 		MEET_MEDIA_PORT=${MEET_MEDIA_PORT:-10000}
-		MEET_POSTGRES_PASSWORD=${MEET_POSTGRES_PASSWORD:-$(get_random_str 20)}
 		MEET_GATE_APP_PASSWORD=${MEET_GATE_APP_PASSWORD:-$(get_random_str 20)}
 		MEET_GATE_ADMIN_PASSWORD=${MEET_GATE_ADMIN_PASSWORD:-$(get_random_str 20)}
 	fi
 	if [ "${INSTALL_CHAT}" = "true" ]; then
-		CHAT_POSTGRES_PASSWORD=${CHAT_POSTGRES_PASSWORD:-$(get_random_str 20)}
 		CHAT_APP_DATABASE_PASSWORD=${CHAT_APP_DATABASE_PASSWORD:-$(get_random_str 20)}
 		CHAT_ADMIN_DATABASE_PASSWORD=${CHAT_ADMIN_DATABASE_PASSWORD:-$(get_random_str 20)}
 		CHAT_ADMIN_TOKEN=${CHAT_ADMIN_TOKEN:-$(get_random_str 40)}
 	fi
+}
+
+# Writes the kept settings to the refreshed .env in every mode, also when this run does not touch meetings and chat
+save_meet_chat_params () {
+	local NAME PORT_SUFFIX=""
+	# Empty until meetings or chat are installed for the first time
+	[ -n "${DOCSPACE_DEPLOYMENT_ID}" ] || return 0
+	if [ "${INSTALL_MEET}" = "true" ]; then
+		[ "${EXTERNAL_PORT_HTTPS:-443}" = "443" ] || PORT_SUFFIX=":${EXTERNAL_PORT_HTTPS}"
+		# The meeting server's own address is the portal's: its meetings are served under /meet/ of the portal's host
+		[ -n "${MEET_PUBLIC_URL_GIVEN}" ] || [ -z "${APP_DOMAIN_PORTAL}" ] || MEET_PUBLIC_URL="https://${APP_DOMAIN_PORTAL}${PORT_SUFFIX}"
+		MEET_PUBLIC_URL="${MEET_PUBLIC_URL:-https://localhost}"
+	fi
+	for NAME in "${MEET_CHAT_PARAMS[@]}"; do
+		reconfigure "${NAME}" "${!NAME}"
+	done
 }
 
 # The routes of the services the router includes (config/nginx/services/, mounted by apps.yml and apps-stack.yml):
@@ -1376,8 +1392,22 @@ prepare_meet_chat_routes () {
 	chmod 644 "${ROUTES_DIR}"/* 2>/dev/null || true
 }
 
+# The chat runs as nonroot (65532) and cannot write to a directory that Docker creates for root
+prepare_chat_files_dir () {
+	[ -n "${VOLUMES_DIR}" ] || return 0
+	mkdir -p "${VOLUMES_DIR}/chat_files" || return 1
+	if is_macos; then
+		chown_from_container "${VOLUMES_DIR}/chat_files" "65532:65532"
+	else
+		chown -R 65532:65532 "${VOLUMES_DIR}/chat_files"
+	fi
+}
+
 install_meet_chat () {
 	local ROUTER="${PACKAGE_SYSNAME}-router"
+	if [ "${INSTALL_MEET}" = "pull" ] || [ "${INSTALL_CHAT}" = "pull" ]; then
+		${DOCKER_COMPOSE} -f "${BASE_DIR}/postgres.yml" pull
+	fi
 	if [ "${INSTALL_MEET}" = "pull" ]; then
 		${DOCKER_COMPOSE} -f "${BASE_DIR}/meet.yml" pull
 	fi
@@ -1386,36 +1416,24 @@ install_meet_chat () {
 	fi
 	[ "${INSTALL_MEET}" = "true" ] || [ "${INSTALL_CHAT}" = "true" ] || return 0
 
-	reconfigure DOCSPACE_DEPLOYMENT_ID "${DOCSPACE_DEPLOYMENT_ID}"
+	# --wait: both services migrate their databases as soon as they start
+	${DOCKER_COMPOSE} -f "${BASE_DIR}/postgres.yml" up -d --wait || return 1
 
 	if [ "${INSTALL_CHAT}" = "true" ]; then
-		reconfigure CHAT_POSTGRES_PASSWORD "${CHAT_POSTGRES_PASSWORD}"
-		reconfigure CHAT_APP_DATABASE_PASSWORD "${CHAT_APP_DATABASE_PASSWORD}"
-		reconfigure CHAT_ADMIN_DATABASE_PASSWORD "${CHAT_ADMIN_DATABASE_PASSWORD}"
-		reconfigure CHAT_ADMIN_TOKEN "${CHAT_ADMIN_TOKEN}"
+		prepare_chat_files_dir || return 1
 		${DOCKER_COMPOSE} -f "${BASE_DIR}/chat.yml" up -d || return 1
 	fi
 
 	if [ "${INSTALL_MEET}" = "true" ]; then
-		# The meeting server's own address is the portal's: its meetings are served under /meet/ of the portal's host
-		MEET_PUBLIC_URL=${MEET_PUBLIC_URL:-https://${APP_DOMAIN_PORTAL:-localhost}}
-		reconfigure MEET_PUBLIC_URL "${MEET_PUBLIC_URL}"
-		reconfigure MEET_PORTAL_SCHEME "${MEET_PORTAL_SCHEME}"
-		reconfigure MEET_MEDIA_PORT "${MEET_MEDIA_PORT}"
-		reconfigure MEET_ADVERTISE_IPS "${MEET_ADVERTISE_IPS}"
-		reconfigure MEET_POSTGRES_PASSWORD "${MEET_POSTGRES_PASSWORD}"
-		reconfigure MEET_GATE_APP_PASSWORD "${MEET_GATE_APP_PASSWORD}"
-		reconfigure MEET_GATE_ADMIN_PASSWORD "${MEET_GATE_ADMIN_PASSWORD}"
 		# The invitations to a room's meeting go through the chat's bot, when there is a chat
 		if [ "${INSTALL_CHAT}" = "true" ] || [ -n "$(docker ps -aq -f "name=^${PACKAGE_SYSNAME}-chat$")" ]; then
 			reconfigure MEET_GATE_CHAT_ADMIN_URL "http://chat-server:8081"
-			reconfigure CHAT_ADMIN_TOKEN "${CHAT_ADMIN_TOKEN}"
 		fi
 		# The keys service runs once per start: a new chat token reaches the gate's volume
 		${DOCKER_COMPOSE} -f "${BASE_DIR}/meet.yml" up -d --force-recreate onlyoffice-meet-keys || return 1
 		${DOCKER_COMPOSE} -f "${BASE_DIR}/meet.yml" up -d || return 1
 		if [[ ! "${MEET_PUBLIC_URL}" =~ ^https:// ]] || [[ "${MEET_PUBLIC_URL}" = "https://localhost" ]]; then
-			echo "Note: meetings need the portal on HTTPS (camera and microphone); set it up with ${BASE_DIR}/config/${PRODUCT}-ssl-setup, then MEET_PUBLIC_URL in ${BASE_DIR}/.env, and run the update."
+			echo "Note: meetings need the portal on HTTPS (camera and microphone); set it up with ${BASE_DIR}/config/${PRODUCT}-ssl-setup and run the update."
 		fi
 		echo "Note: open UDP port ${MEET_MEDIA_PORT} in the firewall for the meetings' media."
 	fi
@@ -1602,19 +1620,33 @@ backup_before_update () {
 
 	[ "${BACKUP_BEFORE_UPDATE}" = "true" ] || return 0
 
-	if [ -z "$(docker ps -q --filter "name=${MYSQL_CONTAINER}")" ]; then
+	if [ -n "$(docker ps -q --filter "name=${MYSQL_CONTAINER}")" ]; then
+		# shellcheck disable=SC2016 # the variables expand inside the container
+		dump_databases "${PRODUCT_NAME} database" "${MYSQL_CONTAINER}" "${BACKUP_DIR}/mysql.sql.gz" \
+			'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqldump -uroot --single-transaction --routines --triggers --no-tablespaces --databases "$MYSQL_DATABASE"'
+	else
 		echo "Warning: the bundled MySQL container is not running, the database backup is skipped." >&2
-		return 0
 	fi
 
-	echo -n "Dumping the ${PRODUCT_NAME} database to ${BACKUP_DIR}/mysql.sql.gz..."
-	if ( umask 077; docker exec "${MYSQL_CONTAINER}" sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqldump -uroot --single-transaction --routines --triggers --no-tablespaces --databases "$MYSQL_DATABASE"' \
-		| gzip > "${BACKUP_DIR}/mysql.sql.gz"; [ "${PIPESTATUS[*]}" = "0 0" ] ); then
+	# Only there when meetings or chat are installed
+	if [ -n "$(docker ps -q --filter "name=^${PACKAGE_SYSNAME}-postgres$")" ]; then
+		dump_databases "meetings and chat databases" "${PACKAGE_SYSNAME}-postgres" "${BACKUP_DIR}/postgres.sql.gz" \
+			"pg_dumpall -U postgres --clean --if-exists"
+	elif [ -n "$(docker ps -aq --filter "name=^${PACKAGE_SYSNAME}-postgres$")" ]; then
+		echo "Warning: the bundled Postgres container is not running, the backup of meetings and chat is skipped." >&2
+	fi
+}
+
+# Dumps the databases of a bundled container to a file; a failure only warns, because the update continues without it
+dump_databases () {
+	local TITLE="$1" CONTAINER="$2" DUMP_FILE="$3" DUMP_COMMAND="$4"
+	echo -n "Dumping the ${TITLE} to ${DUMP_FILE}..."
+	if ( umask 077; docker exec "${CONTAINER}" sh -c "${DUMP_COMMAND}" | gzip > "${DUMP_FILE}"; [ "${PIPESTATUS[*]}" = "0 0" ] ); then
 		echo "OK"
 	else
 		echo "FAILED"
-		rm -f "${BACKUP_DIR}/mysql.sql.gz"
-		echo "Warning: the database backup was not created, the update continues." >&2
+		rm -f "${DUMP_FILE}"
+		echo "Warning: the backup of the ${TITLE} was not created, the update continues." >&2
 	fi
 }
 
@@ -1649,6 +1681,11 @@ teardown_previous_deployment_mode () {
 		[ -f "${BASE_DIR}/rabbitmq.yml" ] && ${DOCKER_COMPOSE} -f "${BASE_DIR}/rabbitmq.yml" down
 		[ -f "${BASE_DIR}/fluent.yml" ] && [ -f "${BASE_DIR}/dashboards.yml" ] && \
 			${DOCKER_COMPOSE} -f "${BASE_DIR}/fluent.yml" -f "${BASE_DIR}/dashboards.yml" down
+		# The standalone router has no routes to meetings and chat; their volumes stay for a switch back
+		local OPTIONAL_SERVICE
+		for OPTIONAL_SERVICE in meet chat postgres; do
+			[ -f "${BASE_DIR}/${OPTIONAL_SERVICE}.yml" ] && ${DOCKER_COMPOSE} -f "${BASE_DIR}/${OPTIONAL_SERVICE}.yml" down
+		done
 	fi
 
 	# ASC.Monolith bound every event to asc_event_bus_default_queue; the microservices that read this queue handle only some of them and
@@ -1831,6 +1868,7 @@ check_docker_image () {
 			[ "$INSTALL_FLUENT_BIT" == "true" ]         && offline_check_docker_image ${BASE_DIR}/dashboards.yml
 			[ "$INSTALL_ELASTICSEARCH" == "true" ]      && offline_check_docker_image ${BASE_DIR}/opensearch.yml
 			[ "$INSTALL_DOCUMENT_SERVER" == "true" ]    && offline_check_docker_image ${BASE_DIR}/ds.yml
+			{ [ "$INSTALL_MEET" == "true" ] || [ "$INSTALL_CHAT" == "true" ]; } && offline_check_docker_image "${BASE_DIR}/postgres.yml"
 			[ "$INSTALL_MEET" == "true" ]              && offline_check_docker_image ${BASE_DIR}/meet.yml
 			[ "$INSTALL_CHAT" == "true" ]              && offline_check_docker_image ${BASE_DIR}/chat.yml
 
@@ -1955,6 +1993,7 @@ start_installation () {
 	fi
 
 	download_files || exit 1
+	save_meet_chat_params
 	[ "${UPDATE}" != "true" ] || pin_certbot_in_renewal_job
 
 	check_docker_image

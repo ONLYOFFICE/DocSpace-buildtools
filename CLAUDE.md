@@ -92,6 +92,7 @@ install/
     opensearch.yml          — OpenSearch
     identity.yml            — OAuth2 identity service
     ds.yml                  — ONLYOFFICE Document Server
+    postgres.yml            — Postgres with the databases of the optional meetings (gate) and team chat (chat)
     meet.yml · chat.yml     — Optional meetings (/meet/) and team chat (/chat/) of the portals (--installmeet,
                               --installchat); their router routes (config/meet/router/, config/chat/router/) are
                               copied into config/nginx/services/, which apps.yml and apps-stack.yml mount into the

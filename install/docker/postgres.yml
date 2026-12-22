@@ -1,0 +1,28 @@
+# Database server of the optional services: the meetings (meet.yml, database gate) and the team chat (chat.yml, database chat).
+services:
+  onlyoffice-postgres:
+    image: ${REGISTRY}${POSTGRES_IMAGE_NAME}
+    container_name: ${POSTGRES_CONTAINER_NAME}
+    restart: always
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    expose:
+      - "5432"
+    healthcheck:
+      # Over TCP: the temporary server that runs the init script listens on the socket only
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    volumes:
+      - ${VOLUMES_DIR:+${VOLUMES_DIR}/}postgres_data:/var/lib/postgresql/data
+      - ./config/postgres:/docker-entrypoint-initdb.d:ro
+
+networks:
+  default:
+    name: ${NETWORK_NAME}
+    external: true
+
+volumes:
+  postgres_data:

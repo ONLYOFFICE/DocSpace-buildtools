@@ -136,7 +136,7 @@ while [ "$1" != "" ]; do
             echo "INSTALL / UPGRADE MODE:"
             help_opt "--installationtype"    "<edition>"      "Edition to install: community, developer, enterprise (default: enterprise)"
             help_opt "--update"              "<true|false>"   "true to upgrade existing components"
-            help_opt "--backup"              "<true|false>"   "true to also dump the bundled MySQL database before an update (the configuration is always saved)"
+            help_opt "--backup"              "<true|false>"   "true to also dump the bundled MySQL and Postgres databases before an update (the configuration is always saved)"
             help_opt "--uninstall"           "<true|false>"   "true to remove existing ${PRODUCT_NAME} (containers, volumes, configs)"
             help_opt "--noninteractive"      "<true|false>"   "true to auto-confirm prompts (default: false)"
 
