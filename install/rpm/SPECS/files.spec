@@ -80,21 +80,21 @@
 %dir %{buildpath}/products/ASC.People/
 
 %files chat
-%defattr(-, root, root, -)
+%defattr(-, %{package_sysname}, %{package_sysname}, -)
 %{buildpath}/services/Chat/
 %dir %attr(755, root, root) %{_sysconfdir}/openresty/includes/services/
 %config %attr(644, root, root) %{_sysconfdir}/openresty/includes/services/*-chat.*
 %attr(644, root, root) /usr/lib/systemd/system/%{product}-chat.service
-%dir %attr(-, %{package_sysname}, %{package_sysname}) %{buildpath}/services/
+%dir %{buildpath}/services/
 
 %files meet
-%defattr(-, root, root, -)
+%defattr(-, %{package_sysname}, %{package_sysname}, -)
 %{buildpath}/services/Meet/
 %dir %attr(755, root, root) %{_sysconfdir}/openresty/includes/services/
 %config %attr(644, root, root) %{_sysconfdir}/openresty/includes/services/*-meet.*
 %config %attr(644, root, root) %{_sysconfdir}/openresty/conf.d/onlyoffice-meet.conf
 %attr(644, root, root) /usr/lib/systemd/system/%{product}-meet-*.service
-%dir %attr(-, %{package_sysname}, %{package_sysname}) %{buildpath}/services/
+%dir %{buildpath}/services/
 
 %files ai-chat
 %defattr(-, %{package_sysname}, %{package_sysname}, -)

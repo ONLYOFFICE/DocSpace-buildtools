@@ -70,3 +70,6 @@ addFilter(r'log-files-without-logrotate')
 
 # The JAR index (META-INF/INDEX.LIST) is ignored at run-time since JDK 18
 addFilter(r'jar-not-indexed')
+
+# Jitsi Meet includes these empty pages in its own pages, an administrator may fill them
+addFilter(r'E: zero-length .*/services/Meet/web/')

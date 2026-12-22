@@ -47,6 +47,7 @@ npm ci --no-audit --no-fund
 make source-package
 tar -xjf jitsi-meet.tar.bz2 -C "${MEET_DIR}/web" --strip-components=1
 cp manifest.json "${MEET_DIR}/web/" # The archive lacks it, and index.html asks for it
+chmod -R a-x+X "${MEET_DIR}/web" # Some libraries come from npm as executable files
 # Browsers keep the bundles by the version in their address, so it is the hash of this build, as in the Docker image
 WEB_VERSION=$(cat "${MEET_DIR}"/web/libs/*.min.js | sha256sum | cut -c1-16)
 sed -i -E "s/(\.min\.js)\?v=[0-9a-z]+/\1?v=${WEB_VERSION}/g" "${MEET_DIR}/web/index.html" "${MEET_DIR}"/web/static/*.html
