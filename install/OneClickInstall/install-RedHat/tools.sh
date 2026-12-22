@@ -113,9 +113,6 @@ if [ "$DIST" == "fedora" ]; then
 	OPENRESTY_REV=$([ "$REV" -ge 37 ] && echo 36 || echo "$REV")
 fi
 
-# Disable Cockpit to free 9090 for identity-api.
-systemctl list-sockets | awk '$1 ~ /:9090$/ && $2 ~ /cockpit/ {print $2; exit}' | xargs -r systemctl disable --now 2>/dev/null || true
-
 # Check unsupported CentOS/Fedora releases.
 if { [[ "${DIST}" == "centos" && "${REV}" -lt 9 ]] || \
      [[ "${DIST}" == "redhat" && "${REV}" -lt 8 ]] || \
@@ -124,6 +121,9 @@ if { [[ "${DIST}" == "centos" && "${REV}" -lt 9 ]] || \
     echo "Please consider upgrading your operating system or using a Docker installation."
     exit 1
 fi
+
+# Disable Cockpit to free 9090 for identity-api.
+systemctl list-sockets | awk '$1 ~ /:9090$/ && $2 ~ /cockpit/ {print $2; exit}' | xargs -r systemctl disable --now 2>/dev/null || true
 
 # A dependency can upgrade openssl-libs past the version the installed OpenSSH was built for; sshd then drops every new connection
 openssh_openssl_mismatch () {

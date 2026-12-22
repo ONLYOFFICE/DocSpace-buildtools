@@ -122,7 +122,7 @@ if ! rpm -q rabbitmq-server >/dev/null 2>&1; then
 fi
 # MySQL leaves its databases and the log with their temporary root password behind, and a new installation cannot use them without their root password
 [ "${DELETE_MYSQL_DATA}" != true ] || rm -rf /var/lib/mysql /var/log/mysqld.log
-[ "${KEEP_DOCS}" = true ] || yum autoremove -y
+[ "${KEEP_DOCS}" = true ] || [ "${UNINSTALL_DEPENDENCIES}" != true ] || yum autoremove -y
 yum clean all
 
 rm -f -- "/etc/cron.weekly/${product}-renew-letsencrypt" "/etc/cron.weekly/${legacy_product}-renew-letsencrypt" \
