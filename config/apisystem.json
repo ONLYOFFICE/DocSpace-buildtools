@@ -7,7 +7,7 @@
         },
 		"payment-partners" : "",
 		"username" : {
-			"regex" : "^[\\p{L}\\p{M}' \\-]+$"
+			"regex" : "^[\\p{L}\\p{M}'’ \\-]+$"
 		}
 	},
 	"web": {
