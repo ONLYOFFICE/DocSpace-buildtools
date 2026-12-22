@@ -139,6 +139,10 @@ enabled=1
 gpgcheck=0
 EOF
       fi
+
+      # Repositories with a mirror list drop a mirror that stays below 100 kB/s for 15 seconds, the dnf default is 1 kB/s
+      sed -i -e '/^\(minrate\|timeout\)=/d' -e '/^metalink=/a minrate=100k\ntimeout=15' /etc/yum.repos.d/*.repo
+      grep -Hc '^minrate=' /etc/yum.repos.d/*.repo || true
       ;;
 
   *)
