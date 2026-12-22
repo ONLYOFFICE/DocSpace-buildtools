@@ -56,6 +56,7 @@ override_dh_auto_build: check_archives
 	cd ${BUILDTOOLS_PATH}/install/common && \
 	bash systemd/build.sh -bp "${CURDIR}/debian/" -pm deb && \
 	bash plugins-build.sh ${BUILD_PATH}/plugins && \
+	bash meet-chat-build.sh ${BUILD_PATH} && \
 	bash packages-build.sh deb ${BUILD_PATH} ${PRODUCT} "{{package_header_tag_version}}"
 	grep -q "GNU AFFERO GENERAL PUBLIC LICENSE" ${CURDIR}/debian/copyright || \
 		awk 'NF==0{print " ."} NF>0{print " " $$0}' ${BUILD_PATH}/LICENSE >> ${CURDIR}/debian/copyright
@@ -79,10 +80,10 @@ override_dh_installsystemd:
 override_dh_auto_install:
 
 override_dh_strip:
-	dh_strip -Xarm -Xaarch64 --no-automatic-dbgsym
+	dh_strip -Xarm --no-automatic-dbgsym
 
 override_dh_shlibdeps:
-	dh_shlibdeps -Xarm -Xaarch64 -Xkafka -- -xlibgcc-s1 --ignore-missing-info -xlibgcc1
+	dh_shlibdeps -Xarm -Xkafka -- -xlibgcc-s1 --ignore-missing-info -xlibgcc1
 
 override_dh_builddeb:
 	dh_builddeb -- -Zxz

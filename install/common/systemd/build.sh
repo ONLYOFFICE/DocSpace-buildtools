@@ -87,7 +87,7 @@ SERVICE_NAME=(
 
 reassign_values (){
   SYSTEMD_ENVIRONMENT_FILE="${PATH_TO_CONF}/systemd.env"
-  unset SERVICE_SETTINGS EXEC_ARGUMENTS
+  unset SERVICE_SETTINGS
   if [[ "${PACKAGE_MANAGER}" = "deb" ]]; then
 	DEPENDENCY_LIST="mysql.service redis-server.service rabbitmq-server.service"
   else
@@ -254,9 +254,6 @@ reassign_values (){
 		# Its ports 5222 and 5280 are open on every address and only the services of this server need them
 		SERVICE_SETTINGS="IPAddressDeny=any\nIPAddressAllow=localhost"
 	;;
-	meet-focus )
-		EXEC_ARGUMENTS=" --config ${PATH_TO_CONF}/meet/jicofo.conf"
-	;;
 	meet-bridge )
 		# It looks for custom-jvb.conf in /config only
 		SERVICE_SETTINGS="BindReadOnlyPaths=${PRODUCT_DIR}/services/Meet/config:/config"
@@ -270,8 +267,8 @@ reassign_values (){
 	EXEC_START="${NODE_RUN} ${WORK_DIR}${EXEC_FILE}"
   elif [[ "${SERVICE_NAME}" = "chat" || "${SERVICE_NAME}" = meet-* ]]; then
 	SERVICE_TYPE="simple"
-	# The program is a script that picks the platform; started through the shell, it needs no SELinux label of its own
-	EXEC_START="/bin/sh ${WORK_DIR}${EXEC_FILE}${EXEC_ARGUMENTS}"
+	# The package holds the programs of all platforms; started through the shell, they need no SELinux label of their own
+	EXEC_START="/bin/sh -c 'exec ${WORK_DIR}bin/\$\$(uname -m)/${EXEC_FILE}'"
   elif [[ "${EXEC_FILE}" == *".js" ]]; then
 	SERVICE_TYPE="simple"
 	EXEC_START="${NODE_RUN} ${WORK_DIR}${EXEC_FILE} --app.hostname=127.0.0.1 --app.port=${SERVICE_PORT} --app.appsettings=${PATH_TO_CONF} --app.environment=\${ENVIRONMENT}"

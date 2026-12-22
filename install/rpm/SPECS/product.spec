@@ -98,11 +98,11 @@ tar -xf %{SOURCE3} --transform='s,^[^/]\+,server,'           -C %{_builddir} &
 tar -xf %{SOURCE4} --transform='s,^[^/]\+,DocStore,'         -C %{_builddir} &
 tar -xf %{SOURCE5} --transform='s,^[^/]\+,campaigns,'        -C %{_builddir} &
 tar -xf %{SOURCE6} --transform='s,^[^/]\+,plugins,'          -C %{_builddir} &
+tar -xf %{SOURCE9} --transform='s,^[^/]\+,chat,'             -C %{_builddir} &
+tar -xf %{SOURCE10} --transform='s,^[^/]\+,meet,'            -C %{_builddir} &
 wait
 tar -xf %{SOURCE7} --wildcards --strip-components=1 -C %{_builddir}/buildtools/config/document-formats '*/onlyoffice-docs-formats.json'
 tar -xf %{SOURCE8} --transform='s,^[^/]\+,mcp,'              -C %{_builddir}
-tar -xf %{SOURCE9} -C %{_builddir}
-tar -xf %{SOURCE10} -C %{_builddir}
 cp -rf %{SOURCE0} .
 
 %include build.spec

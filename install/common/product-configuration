@@ -447,7 +447,7 @@ setup_openresty(){
 		if command -v getenforce >/dev/null 2>&1; then
 			case "$(getenforce)" in
 				enforcing|permissive)
-					PORTS=(5000 5001 5003 5004 5005 5006 5007 5009 5010 5011 5012 5013 5014 5015 5027 5032 5033 5034 5075 5099 5100 5124 5157 5158 5180 5181 5182 5183 5184 5185 8080 9090 9834 9837)
+					PORTS=(5000 5001 5003 5004 5005 5006 5007 5009 5010 5011 5012 5013 5014 5015 5027 5032 5033 5034 5075 5099 5100 5124 5157 5158 5182 8080 9090 9834 9837)
 					setsebool -P httpd_can_network_connect on
 					EXISTING_PORTS="$(semanage port -l | awk '$1=="http_port_t" && $2=="tcp"{for(i=3;i<=NF;i++)print $i}' | tr ',' '\n' | tr -d ' ')"
 					for PORT in "${PORTS[@]}"; do
@@ -824,31 +824,44 @@ run_as_postgres() {
 
 # The optional services keep their data on the local PostgreSQL server
 setup_postgresql() {
-	local SETUP_OUTPUT
+	[ -z "$POSTGRES_ADMIN_URL" ] || return 0
+	local SETUP_OUTPUT DEADLINE=$((SECONDS + 60))
 	[ "$DIST" != "RedHat" ] || [ -s /var/lib/pgsql/data/PG_VERSION ] || SETUP_OUTPUT=$(postgresql-setup --initdb 2>&1) || { echo "ERROR: PostgreSQL is not set up: ${SETUP_OUTPUT}"; return 1; }
-	systemctl enable postgresql >/dev/null 2>&1
-	systemctl start postgresql
-	(cd / && timeout 60 bash -c 'until runuser -u postgres -- psql -qtAc "SELECT 1" >/dev/null 2>&1; do sleep 1; done') || { echo "ERROR: PostgreSQL is not responding"; return 1; }
+	systemctl enable --now postgresql >/dev/null 2>&1
+	until run_as_postgres psql -qtAc "SELECT 1" >/dev/null 2>&1; do
+		[ "$SECONDS" -lt "$DEADLINE" ] || { echo "ERROR: PostgreSQL is not responding"; return 1; }
+		sleep 1
+	done
 	POSTGRES_PORT=$(run_as_postgres psql -tAc "SHOW port")
 	# Over the local socket as the postgres user, so no superuser password exists
 	POSTGRES_ADMIN_URL="postgresql:///DATABASE?host=/var/run/postgresql&port=${POSTGRES_PORT}&user=postgres"
 }
 
-# Creates the database and lets the service's own program create the logins <database>_app and <database>_admin and apply pending schema changes
+# Whether PostgreSQL lets the login <database>_app in with its password
+can_sign_in() {
+	PGPASSWORD="$2" psql -h 127.0.0.1 -p "$POSTGRES_PORT" -U "$1_app" -d "$1" -c '' >/dev/null 2>&1
+}
+
+# Creates the database, has the service's own program create the logins <database>_app and <database>_admin and update the schema, and sets the addresses for both
 prepare_database() {
-	local DATABASE=$1 PROGRAM=$2 APP_PASSWORD=$3 MIGRATE_OUTPUT HBA_FILE HBA_RULES
+	local DATABASE=$1 PROGRAM=$2 APP_PASSWORD=$3 ADMIN_PASSWORD=$4 MIGRATE_OUTPUT HBA_FILE HBA_RULES DEADLINE
+	APP_DATABASE_URL="postgresql://${DATABASE}_app:${APP_PASSWORD}@127.0.0.1:${POSTGRES_PORT}/${DATABASE}"
+	ADMIN_DATABASE_URL="postgresql://${DATABASE}_admin:${ADMIN_PASSWORD}@127.0.0.1:${POSTGRES_PORT}/${DATABASE}"
 	[ "$(run_as_postgres psql -tAc "SELECT 1 FROM pg_database WHERE datname = '${DATABASE}'")" = "1" ] || run_as_postgres createdb -T template0 -E UTF8 --locale=C.UTF-8 "$DATABASE" || return 1
-	MIGRATE_OUTPUT=$(run_as_postgres /bin/sh "$PROGRAM" migrate 2>&1) || { echo "ERROR: the database ${DATABASE} was not updated: ${MIGRATE_OUTPUT}"; return 1; }
+	MIGRATE_OUTPUT=$(run_as_postgres "$PROGRAM" migrate 2>&1) || { echo "ERROR: the database ${DATABASE} was not updated: ${MIGRATE_OUTPUT}"; return 1; }
 
 	# The default access rules of RHEL refuse password logins, so such a database gets a rule of its own
-	! PGPASSWORD="$APP_PASSWORD" psql -h 127.0.0.1 -p "$POSTGRES_PORT" -U "${DATABASE}_app" -d "$DATABASE" -c '' >/dev/null 2>&1 || return 0
+	! can_sign_in "$DATABASE" "$APP_PASSWORD" || return 0
 	HBA_FILE=$(run_as_postgres psql -tAc "SHOW hba_file")
 	# The first matching rule wins, so this one goes on top; md5 accepts passwords stored in either format
 	HBA_RULES=$(printf 'host %s %s 127.0.0.1/32 md5\n' "$DATABASE" "${DATABASE}_app,${DATABASE}_admin"; cat "$HBA_FILE")
 	printf '%s\n' "$HBA_RULES" > "$HBA_FILE"
 	run_as_postgres psql -qtAc "SELECT pg_reload_conf()" >/dev/null
-	PGPASSWORD="$APP_PASSWORD" timeout 15 bash -c 'until psql -h 127.0.0.1 -p "$1" -U "$2_app" -d "$2" -c "" >/dev/null 2>&1; do sleep 1; done' _ "$POSTGRES_PORT" "$DATABASE" \
-		|| { echo "ERROR: ${DATABASE}_app cannot sign in to PostgreSQL"; return 1; }
+	DEADLINE=$((SECONDS + 15))
+	until can_sign_in "$DATABASE" "$APP_PASSWORD"; do
+		[ "$SECONDS" -lt "$DEADLINE" ] || { echo "ERROR: ${DATABASE}_app cannot sign in to PostgreSQL"; return 1; }
+		sleep 1
+	done
 }
 
 # Writes the settings that come with the package, then those given as NAME=value; the lines an administrator added stay
@@ -871,18 +884,18 @@ deployment_id() {
 # The team chat, an optional package
 setup_chat() {
 	echo -n "Configuring chat... "
-	local CHAT_DIR="${PRODUCT_DIR}/services/Chat" CHAT_DATA_DIR="/var/www/${PACKAGE_SYSNAME}/Data/Chat" APP_PASSWORD ADMIN_PASSWORD
+	local CHAT_DIR="${PRODUCT_DIR}/services/Chat" CHAT_DATA_DIR="/var/www/${PACKAGE_SYSNAME}/Data/Chat" APP_PASSWORD ADMIN_PASSWORD APP_DATABASE_URL ADMIN_DATABASE_URL
 	APP_PASSWORD=$(generate_key "chat-app-password" 24)
 	ADMIN_PASSWORD=$(generate_key "chat-admin-password" 24)
 
 	setup_postgresql || return 1
 	CHAT_MIGRATE_DATABASE_URL="${POSTGRES_ADMIN_URL/DATABASE/chat}" CHAT_APP_DATABASE_PASSWORD="$APP_PASSWORD" CHAT_ADMIN_DATABASE_PASSWORD="$ADMIN_PASSWORD" \
-		prepare_database chat "${CHAT_DIR}/${PACKAGE_SYSNAME}-chat-server" "$APP_PASSWORD" || return 1
+		prepare_database chat "${CHAT_DIR}/bin/$(uname -m)/${PACKAGE_SYSNAME}-chat-server" "$APP_PASSWORD" "$ADMIN_PASSWORD" || return 1
 
 	mkdir -p "$CHAT_DATA_DIR" && chown -R ${PACKAGE_SYSNAME}:${PACKAGE_SYSNAME} "$CHAT_DATA_DIR"
 	service_settings "${APP_DIR}/chat.env" "${CHAT_DIR}/chat.env" \
-		"CHAT_DATABASE_URL=postgresql://chat_app:${APP_PASSWORD}@127.0.0.1:${POSTGRES_PORT}/chat" \
-		"CHAT_ADMIN_DATABASE_URL=postgresql://chat_admin:${ADMIN_PASSWORD}@127.0.0.1:${POSTGRES_PORT}/chat" \
+		"CHAT_DATABASE_URL=${APP_DATABASE_URL}" \
+		"CHAT_ADMIN_DATABASE_URL=${ADMIN_DATABASE_URL}" \
 		"CHAT_ADMIN_TOKEN=$(generate_key "chat-admin-token" 40)" \
 		"CHAT_DOCSPACE_API_BASE_URL=http://127.0.0.1:8092" \
 		"CHAT_DOCSPACE_DEPLOYMENT_ID=$(deployment_id)"
@@ -893,51 +906,46 @@ setup_chat() {
 setup_meet() {
 	echo -n "Configuring meetings... "
 	local MEET_DIR="${PRODUCT_DIR}/services/Meet" MEET_CONF_DIR="${APP_DIR}/meet" MEET_DATA_DIR="/var/www/${PACKAGE_SYSNAME}/Data/Meet"
-	local APP_PASSWORD ADMIN_PASSWORD FOCUS_PASSWORD FOCUS_CONF KEY_NAME PORTAL_URL MEDIA_PORT CHAT_URL="" CHAT_TOKEN_FILE="${APP_DIR}/meet/chat-admin.token"
+	local APP_PASSWORD ADMIN_PASSWORD APP_DATABASE_URL ADMIN_DATABASE_URL KEY_NAME PORTAL_URL MEDIA_PORT CHAT_URL="" CHAT_TOKEN_FILE="${APP_DIR}/meet/chat-admin.token"
 	APP_PASSWORD=$(generate_key "meet-app-password" 24)
 	ADMIN_PASSWORD=$(generate_key "meet-admin-password" 24)
-	FOCUS_PASSWORD=$(generate_key "meet-focus-password" 24)
 
 	setup_postgresql || return 1
 	MEET_GATE_MIGRATE_DATABASE_URL="${POSTGRES_ADMIN_URL/DATABASE/gate}" MEET_GATE_APP_PASSWORD="$APP_PASSWORD" MEET_GATE_ADMIN_PASSWORD="$ADMIN_PASSWORD" \
-		prepare_database gate "${MEET_DIR}/meet-gate" "$APP_PASSWORD" || return 1
+		prepare_database gate "${MEET_DIR}/bin/$(uname -m)/meet-gate" "$APP_PASSWORD" "$ADMIN_PASSWORD" || return 1
 
-	mkdir -p "$MEET_CONF_DIR" "$MEET_DATA_DIR"/{certs,signal} && chown -R ${PACKAGE_SYSNAME}:${PACKAGE_SYSNAME} "$MEET_DATA_DIR"
+	mkdir -p "$MEET_CONF_DIR" "$MEET_DATA_DIR/certs" && chown -R ${PACKAGE_SYSNAME}:${PACKAGE_SYSNAME} "$MEET_DATA_DIR"
 	# The keys the gate signs its tokens with, and the secret of the names of the rooms' meetings
 	for KEY_NAME in login system; do
 		[ -s "${MEET_CONF_DIR}/${KEY_NAME}.key" ] || openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "${MEET_CONF_DIR}/${KEY_NAME}.key" 2>/dev/null || return 1
 		openssl pkey -in "${MEET_CONF_DIR}/${KEY_NAME}.key" -pubout -out "${MEET_CONF_DIR}/${KEY_NAME}.pub" || return 1
 	done
-	[ -s "${MEET_CONF_DIR}/room-names.key" ] || openssl rand -hex 32 | tr -d '\n' > "${MEET_CONF_DIR}/room-names.key"
-	FOCUS_CONF=$(cat "${MEET_DIR}/config/jicofo.conf.template")
-	printf '%s\n' "${FOCUS_CONF//MEET_FOCUS_PASSWORD/${FOCUS_PASSWORD}}" > "${MEET_CONF_DIR}/jicofo.conf"
+	[ -s "${MEET_CONF_DIR}/room-names.key" ] || openssl rand -hex 32 > "${MEET_CONF_DIR}/room-names.key"
 
 	# The invitations to a room's meeting go through the chat's bot, when there is a chat
 	if [ -d "${PRODUCT_DIR}/services/Chat/bin" ]; then
 		CHAT_URL="http://127.0.0.1:5181"
-		generate_key "chat-admin-token" 40 | tr -d '\n' > "$CHAT_TOKEN_FILE"
+		generate_key "chat-admin-token" 40 > "$CHAT_TOKEN_FILE"
 	fi
 	PORTAL_URL=$(json -f "${USER_CONF}" files.docservice.url.portal 2>/dev/null)
 	[[ "$PORTAL_URL" =~ ^https:// ]] || PORTAL_URL="https://${APP_HOST}"
 	MEDIA_PORT=$(sed -n 's/^JVB_PORT=//p' "${APP_DIR}/meet.env" 2>/dev/null)
 	MEDIA_PORT=${MEDIA_PORT:-10000}
 	service_settings "${APP_DIR}/meet.env" "${MEET_DIR}/meet.env" \
-		"MEET_GATE_DATABASE_URL=postgresql://gate_app:${APP_PASSWORD}@127.0.0.1:${POSTGRES_PORT}/gate" \
-		"MEET_GATE_ADMIN_DATABASE_URL=postgresql://gate_admin:${ADMIN_PASSWORD}@127.0.0.1:${POSTGRES_PORT}/gate" \
+		"MEET_GATE_DATABASE_URL=${APP_DATABASE_URL}" \
+		"MEET_GATE_ADMIN_DATABASE_URL=${ADMIN_DATABASE_URL}" \
 		"MEET_GATE_DOCSPACE_API_BASE_URL=http://127.0.0.1:8092" \
 		"MEET_GATE_DOCSPACE_DEPLOYMENT_ID=$(deployment_id)" \
 		"MEET_GATE_MEETING_URL=${PORTAL_URL%/}" \
-		"MEET_GATE_PORTAL_SCHEME=https" \
 		"MEET_GATE_CHAT_ADMIN_URL=${CHAT_URL}" \
 		"MEET_GATE_CHAT_ADMIN_TOKEN_FILE=${CHAT_URL:+${CHAT_TOKEN_FILE}}" \
 		"MEET_GATE_CHAT_BOT_ID=${CHAT_URL:+5f1e7d2a-6c3b-4e8a-9d0f-1b2c3d4e5f60}" \
 		"MEET_GATE_CHAT_BOT_USERNAME=${CHAT_URL:+meetings}" \
 		"MEET_GATE_CHAT_BOT_NAME=${CHAT_URL:+Meetings}" \
-		"PUBLIC_URL=${PORTAL_URL%/}" \
 		"JVB_PORT=${MEDIA_PORT}" \
 		"JVB_AUTH_PASSWORD=$(generate_key "meet-bridge-password" 24)" \
-		"JICOFO_AUTH_PASSWORD=${FOCUS_PASSWORD}"
-	if [ "$(systemctl is-active firewalld.service 2>/dev/null)" = "active" ]; then
+		"JICOFO_AUTH_PASSWORD=$(generate_key "meet-focus-password" 24)"
+	if [ "$(systemctl is-active firewalld.service 2>/dev/null)" = "active" ] && ! firewall-cmd --permanent --zone=public --query-port="${MEDIA_PORT}/udp" >/dev/null 2>&1; then
 		firewall-cmd --permanent --zone=public --add-port="${MEDIA_PORT}/udp" >/dev/null && firewall-cmd --reload >/dev/null
 	fi
 	echo "OK"

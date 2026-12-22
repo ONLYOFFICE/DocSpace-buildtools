@@ -109,8 +109,8 @@ install/
                               kept only on failure), check-ports.sh, preserve-docs.sh, swap.sh; a new file here must also be added
                               to the oci-release.yml upload list and the ci-oci-docker-install.yml path filter
   common/                   — Shared packaging: build-services.py/sh, build-linux-package.sh, changelog.sh,
-                              packages-build.sh, plugins-build.sh, offline-self-extracting.sh, systemd/, run-native.sh (meet/chat packages:
-                              starts the program of the machine's platform; their files come from the 4testing-meet/-chat images),
+                              packages-build.sh, plugins-build.sh, offline-self-extracting.sh, systemd/, meet-chat-{sources,build}.sh (the meet/chat
+                              packages) with their settings in meet-chat/ (a changed option of docker/meet.yml or chat.yml goes there too),
                               product-configuration, product-ssl-setup (installed as apps-configuration / apps-ssl-setup)
   win/                      — Windows installer, installation in win/README.md: build/ (PowerShell:
                               build.ps1 runs the stages and holds the small ones, download.ps1, package.ps1, versions.ps1 the component versions;
