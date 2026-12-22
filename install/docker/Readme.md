@@ -48,7 +48,7 @@ install/docker/
 │   │   ├── apps.profiles.yml     #   local-dev application stack
 │   │   ├── apps.overcome.yml     #   local-dev overrides
 │   │   ├── dnsmasq.yml           #   local DNS for development
-│   │   └── build-identity.yml    #   ASC.Identity (Java) build
+│   │   └── identity.dev.yml      #   ASC.Identity from the local build
 │   └── supervisor/            #   supervisor configs baked into images
 │       ├── stack/                 #   apps-stack.yml services (dotnet/node/java)
 │       └── standalone.conf        #   standalone image
@@ -278,5 +278,5 @@ Supervisor configs baked into the images, under `build/supervisor/`:
 |------|---------|
 | `stack/dotnet_services.conf` | Supervisor daemon settings, the migration runner and the one ASC.Monolith process that hosts every .NET service |
 | `stack/node_services.conf` | Node.js service management |
-| `stack/java_services.conf` | Java service management |
+| `stack/identity_services.conf` | Identity service management |
 | `standalone.conf` | Supervisor daemon + all services, for the single-container standalone image |

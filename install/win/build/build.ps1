@@ -85,7 +85,7 @@ function Build-Frontend {
 }
 
 # ---------------------------------------------------------------- backend
-# Production node_modules of the node services and the Identity jars of DocSpace-server; stage publish builds the .NET services once in Release
+# Production node_modules of the node services of DocSpace-server; stage publish builds the .NET services once in Release
 function Build-Backend {
     $common = Join-Path $Paths.Work 'server\common'
     foreach ($service in 'ASC.AI.Chat', 'ASC.SsoAuth') {
@@ -97,20 +97,12 @@ function Build-Backend {
         }
         finally { Pop-Location }
     }
-
-    Push-Location -LiteralPath (Join-Path $common 'ASC.Identity')
-    try {
-        Invoke-Tool 'mvn' @('clean', 'package', '-DskipTests', '-pl', 'authorization/authorization-container', '-am') 'mvn package (Identity authorization)'
-        Invoke-Tool 'mvn' @('clean', 'package', '-DskipTests', '-pl', 'registration/registration-container', '-am') 'mvn package (Identity registration)'
-    }
-    finally { Pop-Location }
-    Assert-Paths 'backend' @('server\common\ASC.AI.Chat\node_modules', 'server\common\ASC.SsoAuth\node_modules',
-        'server\common\ASC.Identity\authorization\authorization-container\target\*.jar', 'server\common\ASC.Identity\registration\registration-container\target\*.jar')
+    Assert-Paths 'backend' @('server\common\ASC.AI.Chat\node_modules', 'server\common\ASC.SsoAuth\node_modules')
 }
 
 # ---------------------------------------------------------------- publish
 # The .NET services of DocSpace-server published once in Release, as install/common/packages-build.sh does, the NuGet packages several
-# services share in a .NET package store, and every service (.NET, node, Java) laid out in out\Files
+# services share in a .NET package store, and every service (.NET, node) laid out in out\Files
 function Publish-Services {
     $server = Join-Path $Paths.Work 'server'
     $files = $Paths.Files
@@ -127,6 +119,11 @@ function Publish-Services {
         Invoke-Tool 'dotnet' (@('publish', (Join-Path $server 'common\Tools\ASC.Migration.Runner\ASC.Migration.Runner.csproj')) + $publishArgs + $Manifest + @('-o', $runner)) 'dotnet publish ASC.Migration.Runner'
         Invoke-Tool 'dotnet' (@('publish', (Join-Path $server 'ASC.Web.slnx')) + $publishArgs + $Manifest + @('-p:PublishProfile=ReleaseProfile')) 'dotnet publish ASC.Web.slnx'
     }
+
+    # Identity stays outside the package store, so the folders of an earlier run must be gone before SetProbingPaths checks every service
+    $identity = Join-Path $files 'services\ASC.Identity.Authorization\service'
+    $identityRegistration = Join-Path $files 'services\ASC.Identity.Registration\service'
+    Remove-Folder $identity, $identityRegistration
 
     Publish-Dotnet @()
     & (Join-Path $Paths.Lib 'dotnet-store.ps1') -Action Build -PublishRoot $dotnetPublish -RunnerDir $runner -StoreDir $store
@@ -160,14 +157,9 @@ function Publish-Services {
     $apps = [ordered]@{ 'login' = 'products\ASC.Login\login'; 'editor' = 'products\ASC.Files\editor'; 'sdk' = 'products\ASC.Sdk\sdk'; 'management' = 'products\ASC.Management\management' }
     foreach ($app in $apps.Keys) { Copy-Tree (Join-Path $webPublish $app) (Join-Path $files $apps[$app]) }
 
-    # Java services: the jar of each Identity container as app.jar
-    foreach ($part in @{ 'authorization' = 'ASC.Identity.Authorization'; 'registration' = 'ASC.Identity.Registration' }.GetEnumerator()) {
-        $jar = Get-ChildItem -Path (Join-Path $server "common\ASC.Identity\$($part.Key)\$($part.Key)-container\target\*.jar") | Select-Object -Last 1
-        if (-not $jar) { throw "No jar of ASC.Identity $($part.Key); run stage backend first" }
-        $target = Join-Path $files "services\$($part.Value)\service"
-        New-Folder $target
-        Copy-Item -LiteralPath $jar.FullName -Destination (Join-Path $target 'app.jar') -Force
-    }
+    # Identity is published on its own, outside the package store, and runs as both Identity services
+    Invoke-Tool 'dotnet' (@('publish', (Join-Path $server 'common\services\ASC.Identity\ASC.Identity.csproj')) + $publishArgs + @('-o', $identity)) 'dotnet publish ASC.Identity'
+    Copy-Tree $identity $identityRegistration
 
     $expected = @($services.Values | ForEach-Object { "buildtools\install\win\out\Files\$_\*.dll" }) + @(
         'buildtools\install\win\out\Files\services\ASC.Migration.Runner\service\ASC.Migration.Runner.exe',
@@ -176,7 +168,7 @@ function Publish-Services {
         'buildtools\install\win\out\Files\services\ASC.SsoAuth\service\*', 'buildtools\install\win\out\Files\products\ASC.Login\login\*',
         'buildtools\install\win\out\Files\products\ASC.Files\editor\*', 'buildtools\install\win\out\Files\products\ASC.Sdk\sdk\*',
         'buildtools\install\win\out\Files\products\ASC.Management\management\*',
-        'buildtools\install\win\out\Files\services\ASC.Identity.Authorization\service\app.jar', 'buildtools\install\win\out\Files\services\ASC.Identity.Registration\service\app.jar')
+        'buildtools\install\win\out\Files\services\ASC.Identity.Authorization\service\ASC.Identity.exe', 'buildtools\install\win\out\Files\services\ASC.Identity.Registration\service\ASC.Identity.exe')
     Assert-Paths 'publish' $expected
 }
 

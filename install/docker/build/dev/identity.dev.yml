@@ -1,0 +1,66 @@
+# ASC.Identity for local development: both services run the server's own build (${BIN_DIR}),
+# as the backend-local services of apps.overcome.yml do. Started by build/build.backend.docker.py -i.
+x-service: &x-service-base
+  image: ${Baseimage_Dotnet_Run}
+  restart: always
+  working_dir: ${BUILD_PATH}/services/ASC.Identity/service/
+  volumes:
+    - ${ROOT_DIR}/data:/app/onlyoffice/data
+    - ${ROOT_DIR}/logs:/var/log/onlyoffice
+    - ${ROOT_DIR}/server/common/services/ASC.Identity/${BIN_DIR}:${BUILD_PATH}/services/ASC.Identity/service/
+    - ${ROOT_DIR}/buildtools/config/appsettings${ENV_EXTENSION:+.${ENV_EXTENSION}}.json:/app/onlyoffice/config/appsettings${ENV_EXTENSION:+.${ENV_EXTENSION}}.json
+
+x-common-environment: &x-common-environment
+  BUILD_PATH: "/var/www"
+  ENV_EXTENSION: ${ENV_EXTENSION}
+  INSTALLATION_TYPE: ${INSTALLATION_TYPE}
+  APP_DOTNET_ENV: ${APP_DOTNET_ENV}
+  APP_CORE_BASE_DOMAIN: ${APP_CORE_BASE_DOMAIN}
+  APP_CORE_MACHINEKEY: ${APP_CORE_MACHINEKEY}
+  APP_URL_PORTAL: ${APP_URL_PORTAL}
+  DOCUMENT_SERVER_JWT_SECRET: ${DOCUMENT_SERVER_JWT_SECRET}
+  SPRING_APPLICATION_ENCRYPTION_SECRET: ${IDENTITY_ENCRYPTION_SECRET}
+  MYSQL_CONTAINER_NAME: ${MYSQL_CONTAINER_NAME}
+  MYSQL_HOST: ${MYSQL_HOST}
+  MYSQL_DATABASE: ${MYSQL_DATABASE}
+  MYSQL_USER: ${MYSQL_USER}
+  MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+  RABBIT_CONTAINER_NAME: ${RABBIT_CONTAINER_NAME}
+  RABBIT_PROTOCOL: ${RABBIT_PROTOCOL}
+  RABBIT_HOST: ${RABBIT_HOST}
+  RABBIT_PORT: ${RABBIT_PORT}
+  RABBIT_VIRTUAL_HOST: ${RABBIT_VIRTUAL_HOST}
+  RABBIT_USER_NAME: ${RABBIT_USER_NAME}
+  RABBIT_PASSWORD: ${RABBIT_PASSWORD}
+  REDIS_CONTAINER_NAME: ${REDIS_CONTAINER_NAME}
+  REDIS_HOST: ${REDIS_HOST}
+  REDIS_PORT: ${REDIS_PORT}
+  REDIS_USER_NAME: ${REDIS_USER_NAME}
+  REDIS_PASSWORD: ${REDIS_PASSWORD}
+  REDIS_SSL: ${REDIS_SSL}
+
+services:
+  onlyoffice-identity-authorization:
+    <<: *x-service-base
+    container_name: ${IDENTITY_AUTHORIZATION_CONTAINER_NAME}
+    command: ["ASC.Identity.dll", "ASC.Identity.Authorization"]
+    ports:
+      - 127.0.0.1:${IDENTITY_AUTHORIZATION_SERVER_PORT}:${IDENTITY_AUTHORIZATION_SERVER_PORT}
+    environment:
+      <<: *x-common-environment
+      SERVICE_PORT: ${IDENTITY_AUTHORIZATION_SERVER_PORT}
+
+  onlyoffice-identity-api:
+    <<: *x-service-base
+    container_name: ${IDENTITY_API_CONTAINER_NAME}
+    command: ["ASC.Identity.dll", "ASC.Identity.Registration"]
+    ports:
+      - 127.0.0.1:${IDENTITY_API_SERVER_PORT}:${IDENTITY_API_SERVER_PORT}
+    environment:
+      <<: *x-common-environment
+      SERVICE_PORT: ${IDENTITY_API_SERVER_PORT}
+
+networks:
+  default:
+    name: ${NETWORK_NAME}
+    external: true
