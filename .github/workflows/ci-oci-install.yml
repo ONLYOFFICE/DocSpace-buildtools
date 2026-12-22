@@ -496,6 +496,19 @@ jobs:
           docker run -d --name selenium --network host --shm-size 2g selenium/standalone-chromium:latest
           timeout 90 bash -c 'until curl -sf http://localhost:4444/status | grep -qE "\"ready\":\s*true"; do sleep 2; done'
 
+          # Basic auth of /dashboards/ for test_dashboards, read without xtrace so the password stays out of the log
+          set +x
+          if [[ -n "$GUEST_DISTRO" ]]; then
+            DASHBOARDS_CREDENTIALS=$(bash tests/arm/package-install.sh dashboards-credentials | tail -1)
+          else
+            DASHBOARDS_CREDENTIALS=$(sudo bash "$GITHUB_WORKSPACE/tests/vagrant/post-install.sh" dashboards-credentials | tail -1)
+          fi
+          if [[ -n "$DASHBOARDS_CREDENTIALS" ]]; then
+            export DASHBOARDS_USERNAME="${DASHBOARDS_CREDENTIALS%%:*}" DASHBOARDS_PASSWORD="${DASHBOARDS_CREDENTIALS#*:}"
+            echo "::add-mask::${DASHBOARDS_PASSWORD}"
+          fi
+          set -x
+
           SELENIUM_REMOTE_URL=http://localhost:4444 SERVER_URL=http://localhost python3 -m pytest tests/smoke/smoke_test.py -v -s
 
       # Run even when the health check or the smoke test failed, as long as the install itself succeeded

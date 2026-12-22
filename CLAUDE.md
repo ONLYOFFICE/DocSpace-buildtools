@@ -49,7 +49,7 @@ config/                     — Application configuration (~30 JSON + nginx)
   autofac*.json             — DI container (base, consumers, products)
   storage.json              — Storage backend
   externalresources*.json   — CDN/external URLs (base, developer, enterprise)
-  redis.json / rabbitmq.json / elastic.json / socket.json / notify.json
+  redis.json / rabbitmq.json / elastic.json / notify.json
   nlog.config               — Structured logging (NLog)
   dnsmasq.conf              — DNS for local dev
   nginx/                    — Nginx configs + includes/ + sites-enabled/
@@ -119,7 +119,7 @@ install/
 
 run/                        — Per-service dev launchers (~25 services, .bat + WinSW .xml; macos/ launchd .plist)
                               WebApi, Files, People, Notify, Backup, AI, Identity, etc.
-scripts/                    — Service startup: aichat, identity, socketio, ssoauth, webdav (.sh + .bat)
+scripts/                    — Service startup: aichat, identity, ssoauth, webdav (.sh + .bat)
 start/                      — Dev lifecycle: start/stop/restart (.sh + .bat + .py)
 build/                      — Build and deploy scripts: build*.sh/.bat, build.backend.docker.py, buildAndDeploy, publish
 migrations/                 — runMigrations*.sh/.bat, createMigrations.bat
@@ -177,6 +177,7 @@ docker compose --env-file .env -f apps.yml -f build/dev/apps.overcome.yml up -d
 Tests run in file order and share state. Markers select phases: `bootstrap` (settings, wizard, auth), `seed` (creates data, writes `SMOKE_STATE_FILE`), `verify` (checks the data after a restart or update).
 Examples: `-m "bootstrap or seed"` before an update, `-m "bootstrap or verify"` after it. `DEPLOYMENT_MODE` (set by docker-utils.sh) gates mode-specific tests.
 `SMOKE_SUMMARY_FILE` receives a result line written by `tests/smoke/conftest.py`. The job summary is published only when the job failed or a section is open (failed tests, audit findings, unhealthy containers).
+`test_dashboards` runs wherever `DASHBOARDS_USERNAME`/`DASHBOARDS_PASSWORD` are set (`docker-utils.sh` in stack/microservices, `tests/vagrant/smoke-test.sh` and the ARM job via `post-install.sh dashboards-credentials`, `smoke.ps1` from the registry): it checks the basic auth, the `onlyoffice-fluent-bit` index with a date `@timestamp`, logs of the last 15 minutes and a temporary index pattern.
 `docker-utils.sh smoke-test` first waits for the Document Server font generation (it restarts docservice and drops editor sessions) and prints the Document Server container logs when the tests fail; editor tests also wait for Document Server themselves.
 
 ## Key Patterns

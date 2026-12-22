@@ -86,17 +86,6 @@ services:
       onlyoffice-migration-runner:
         condition: service_completed_successfully
 
-  onlyoffice-socket:
-    <<: *x-profiles-local
-    image: ${Baseimage_Nodejs_Run}
-    working_dir: ${BUILD_PATH}/services/ASC.Socket.IO/
-    command: ["server.js", "ASC.Socket.IO"]
-    volumes:
-      - ${ROOT_DIR}/server/common/ASC.Socket.IO/:${BUILD_PATH}/services/ASC.Socket.IO/
-    depends_on:
-      onlyoffice-migration-runner:
-        condition: service_completed_successfully
-
   onlyoffice-ai-chat:
     <<: *x-profiles-local
     image: ${Baseimage_Nodejs_Run}

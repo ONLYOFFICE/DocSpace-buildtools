@@ -172,6 +172,14 @@ uninstall_apps() {
   echo "${COLOR_GREEN}[OK] Package uninstalled${COLOR_RESET}"
 }
 
+dashboards_credentials() {
+  # Prints user:password of the /dashboards/ basic auth for the smoke test, nothing when Dashboards is not installed
+  local PASSWORD_FILE="/etc/onlyoffice/apps/.private/dashboards-password" USER_NAME
+  service_exists "opensearch-dashboards.service" && [ -s "$PASSWORD_FILE" ] || return 0
+  USER_NAME=$(cut -d: -f1 /etc/openresty/.htpasswd_dashboards /etc/nginx/.htpasswd_dashboards 2>/dev/null | head -1)
+  printf '%s:%s\n' "${USER_NAME:-onlyoffice}" "$(head -1 "$PASSWORD_FILE")"
+}
+
 main() {
   get_colors
 
@@ -203,6 +211,9 @@ main() {
       echo "${COLOR_BLUE}${LINE_SEPARATOR}${COLOR_RESET}"
       check_external_ports
       ;;
+    "dashboards-credentials")
+      dashboards_credentials
+      ;;
     "logs")
       echo "${COLOR_BLUE}${LINE_SEPARATOR}${COLOR_RESET}"
       echo "${COLOR_BLUE}COLLECTING SERVICE LOGS${COLOR_RESET}"
@@ -210,7 +221,7 @@ main() {
       services_logs
       ;;
     *)
-      echo "Usage: $0 [snapshot-listeners|healthcheck|external-ports|uninstall|logs]"
+      echo "Usage: $0 [snapshot-listeners|healthcheck|external-ports|uninstall|logs|dashboards-credentials]"
       exit 1
       ;;
   esac

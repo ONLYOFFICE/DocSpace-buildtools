@@ -42,7 +42,13 @@ http {
         ~^(?:GET|HEAD):(?:2[0-9][0-9]|304):1$ 0;
     }
 
-    log_format  main  '$remote_addr - $remote_user [$time_local] "$request" '
+    # The address of a /socket.io/ request names the live session (sid) and the key of a shared link (share): it is logged without its query. The outer proxy, which uses this file too, has no location of its own for the sockets.
+    map $request $apps_access_request {
+        default $request;
+        "~^(?<socket_method>\S+) (?<socket_path>/socket\.io/?)\?\S* (?<socket_protocol>\S+)$" "$socket_method $socket_path $socket_protocol";
+    }
+
+    log_format  main  '$remote_addr - $remote_user [$time_local] "$apps_access_request" '
                       '$status $body_bytes_sent "$http_referer" '
                       '"$http_user_agent" "$http_x_forwarded_for"';
 

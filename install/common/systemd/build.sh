@@ -56,7 +56,6 @@ CORE=" --core:products:folder=${PRODUCT_DIR}/products --core:products:subfolder=
 SERVICE_NAME=(
 	api
 	api-system
-	socket
 	ai-chat
 	studio-notify
 	notify 
@@ -98,12 +97,6 @@ reassign_values (){
 		SERVICE_PORT="5010"
 		WORK_DIR="${PRODUCT_DIR}/services/ASC.ApiSystem/"
 		EXEC_FILE="ASC.ApiSystem.dll"
-	;;
-	socket )
-		SERVICE_PORT="9899"
-		WORK_DIR="${PRODUCT_DIR}/services/ASC.Socket.IO/"
-		EXEC_FILE="server.js"
-		DEPENDENCY_LIST=""
 	;;
 	ai-chat )
 		SERVICE_PORT="9837"

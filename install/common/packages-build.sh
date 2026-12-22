@@ -28,7 +28,7 @@ PUBLISH_ARGS='-c Release --self-contained false -p:DebugType=None -p:DebugSymbol
 dotnet publish common/Tools/ASC.Migration.Runner/ASC.Migration.Runner.csproj $PUBLISH_ARGS -o ${PUBLISH_DIR}/services/ASC.Migration.Runner/service/
 dotnet publish ASC.Web.slnx $PUBLISH_ARGS -p:PublishProfile=ReleaseProfile
 # The node services keep only production dependencies: the lockfile is checked first, then dev dependencies are dropped
-for NODE_SERVICE in ASC.Socket.IO ASC.AI.Chat ASC.SsoAuth; do
+for NODE_SERVICE in ASC.AI.Chat ASC.SsoAuth; do
   cd "${SERVER_PATH}/common/${NODE_SERVICE}"
   yarn install --immutable
   yarn workspaces focus --production
@@ -51,8 +51,8 @@ mkdir -p "${PUBLISH_DIR}/services/ASC.AI.MCP/service"
 cp -a bin "${PUBLISH_DIR}/services/ASC.AI.MCP/service/"
 
 # Deleting unused files
-rm -rf ${PUBLISH_DIR}/services/{ASC.Socket.IO,ASC.AI.Chat,ASC.SsoAuth}/.yarn
-rm -f ${PUBLISH_DIR}/services/{ASC.Socket.IO,ASC.AI.Chat,ASC.SsoAuth}/{.yarnrc.yml,yarn.lock}
+rm -rf ${PUBLISH_DIR}/services/{ASC.AI.Chat,ASC.SsoAuth}/.yarn
+rm -f ${PUBLISH_DIR}/services/{ASC.AI.Chat,ASC.SsoAuth}/{.yarnrc.yml,yarn.lock}
 rm -f ${PUBLISH_DIR}/services/ASC.AI.Chat/{onlyoffice-ai-chat-*.tgz,.prettierrc.json,.prettierignore,README.md,Dockerfile,Procfile}
 # unix and linux hold the Linux builds of some packages (System.Data.Odbc, System.IO.Ports, ...), the host loads them on x64 and arm64
 find ${PUBLISH_DIR} -type d -name "runtimes" | \
@@ -114,7 +114,6 @@ sed -i 's_app/onlyoffice/data_var/www/onlyoffice/Data_g' ${BUILDTOOLS_PATH}/conf
 # Configuring ${PRODUCT} services  
 json -I -f "${BUILDTOOLS_PATH}/config/appsettings.services.json" \
      -e "this.logPath=\"/var/log/onlyoffice/${PRODUCT}\"" \
-     -e "this.socket={ 'path': '../ASC.Socket.IO/' }" \
      -e "this.ssoauth={ 'path': '../ASC.SsoAuth/' }" \
      -e "this.logLevel=\"warning\"" \
      -e "this.core={ 'products': { 'folder': '${PRODUCT_DIR}/products', 'subfolder': 'server'} }"
@@ -138,7 +137,6 @@ sed -i '/weixinRedirectUrl/!s/teamlab.info/onlyoffice.com/g' ${BUILDTOOLS_PATH}/
 sed -e 's_etc/nginx_etc/openresty_g' \
     -e 's/listen\s\+\([0-9]\+\);/listen 127.0.0.1:\1;/g' \
     -i ${BUILDTOOLS_PATH}/config/nginx/*.conf ${BUILDTOOLS_PATH}/config/nginx/includes/*.conf
-sed -E 's_(http://)[^:]+(:5601)_\1localhost\2_g' -i ${BUILDTOOLS_PATH}/config/nginx/onlyoffice.conf
 sed -e 's/\$router_host/127.0.0.1/g' \
     -e 's_includes_/etc/openresty/includes_g' \
     -i ${BUILDTOOLS_PATH}/install/docker/config/nginx/proxy/onlyoffice-proxy*.conf

@@ -103,6 +103,8 @@ jobs:
     needs: prepare
     runs-on: ubuntu-26.04
     strategy:
+      # A failed DEB upload check must not cancel the RPM job in the middle of its own upload
+      fail-fast: false
       matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
     steps:
       - name: Checkout code
@@ -203,6 +205,7 @@ jobs:
           rpmkeys -D "_pkgverify_level all" --checksig --verbose ${BUILD_WORKSPACE}/install/rpm/SPECS/RPMS/noarch/*.rpm
 
       - name: Upload packages
+        id: upload
         env:
           REPO_LOGIN: ${{ secrets.REPO_LOGIN }}
           REPO_PASS: ${{ secrets.REPO_PASS }}
@@ -228,9 +231,14 @@ jobs:
             fi
             curl -sS --fail --retry 10 --retry-delay 10 --connect-timeout 60 --max-time 180 -K "$CURL_AUTH_FILE" "${UPLOAD_ARGS[@]}" \
             && echo -e "\e[32m[Success] $(basename "$1")\e[0m" || echo "::warning:: [Uploading errors] $(basename "$1")"' _ {}
+          # A package missing from the DEB index breaks every install of the build, so the step fails unless the index lists them all
+          if [ "$PACKAGE_TYPE" = "deb" ]; then
+            bash "${BUILD_WORKSPACE}/.github/scripts/check-deb-repo-index.sh" "$PACKAGES_DIR"
+          fi
 
       - name: Checking the DEB package for errors
-        if: matrix.packageType == 'deb'
+        # Runs after a failed upload check too, as long as the packages were built and the upload ran
+        if: ${{ !cancelled() && matrix.packageType == 'deb' && steps.upload.conclusion != 'skipped' }}
         run: |
           for deb in ${BUILD_WORKSPACE}/install/*.deb; do
             lintian --profile debian "$deb" > "${deb}.lintian" 2>&1 &

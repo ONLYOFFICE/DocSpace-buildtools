@@ -148,6 +148,8 @@ $expected = [ordered]@{
         yml      = 'C:\OpenSearch\config\opensearch.yml'
         jvm      = 'C:\OpenSearch\config\jvm.options'
         heap     = (Get-OpenSearchHeap)
+        # The Fluent Bit index the installer makes a Dashboards index pattern for
+        index    = (Get-AipProperty 'OPENSEARCH_INDEX')
     }
     fluentBitConfDir = $fluentBitConfDir
     openRestyConfDir = (Get-FirstMatch $utilsText '\$TargetFolder = "([^"]+)"' 'OpenResty conf folder in utils.ps1')

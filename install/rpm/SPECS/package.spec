@@ -36,9 +36,9 @@ Requires:       (nodejs(engine) >= %{node_min_version} with /usr/bin/node)
 AutoReqProv:    no
 BuildArch:      noarch
 %description    node-modules
-The Node.js packages that the login, doceditor, sdk and management
-services of %{product_name} share, kept once instead of in every
-service folder.
+The Node.js packages that the login, document editor, SDK and
+management services of %{product_name} share, kept once instead of
+in every service folder.
 
 %package        files-worker
 Provides:       %{legacy_product}-files-worker = %{version}-%{release}
@@ -125,18 +125,6 @@ BuildArch:      noarch
 %description    people-server
 The service which handles API requests related to the People module.
 
-%package        socket
-Provides:       %{legacy_product}-socket = %{version}-%{release}
-Obsoletes:      %{legacy_product}-socket < %{version}-%{release}
-Summary:        Socket
-Requires:       %name-common  = %version-%release
-Requires:       (nodejs(engine) >= %{node_min_version} with /usr/bin/node)
-AutoReqProv:    no
-BuildArch:      noarch
-%description    socket
-The service which provides two-way communication between a web browser
-and the server.
-
 %package        ai-chat
 Provides:       %{legacy_product}-ai-chat = %{version}-%{release}
 Obsoletes:      %{legacy_product}-ai-chat < %{version}-%{release}
@@ -151,6 +139,10 @@ The service which provides AI chat features and MCP tool integrations.
 %package        studio
 Provides:       %{legacy_product}-studio = %{version}-%{release}
 Obsoletes:      %{legacy_product}-studio < %{version}-%{release}
+Provides:       %{name}-socket = %{version}-%{release}
+Obsoletes:      %{name}-socket < %{version}-%{release}
+Provides:       %{legacy_product}-socket = %{version}-%{release}
+Obsoletes:      %{legacy_product}-socket < %{version}-%{release}
 Summary:        Studio
 Requires:       %name-common  = %version-%release
 Requires:       aspnetcore-runtime-%{dotnet_version}

@@ -88,7 +88,7 @@ function Build-Frontend {
 # Production node_modules of the node services of DocSpace-server; stage publish builds the .NET services once in Release
 function Build-Backend {
     $common = Join-Path $Paths.Work 'server\common'
-    foreach ($service in 'ASC.Socket.IO', 'ASC.AI.Chat', 'ASC.SsoAuth') {
+    foreach ($service in 'ASC.AI.Chat', 'ASC.SsoAuth') {
         Push-Location -LiteralPath (Join-Path $common $service)
         try {
             # The lockfile is checked first, then the development dependencies are dropped
@@ -97,7 +97,7 @@ function Build-Backend {
         }
         finally { Pop-Location }
     }
-    Assert-Paths 'backend' @('server\common\ASC.Socket.IO\node_modules', 'server\common\ASC.AI.Chat\node_modules', 'server\common\ASC.SsoAuth\node_modules')
+    Assert-Paths 'backend' @('server\common\ASC.AI.Chat\node_modules', 'server\common\ASC.SsoAuth\node_modules')
 }
 
 # ---------------------------------------------------------------- publish
@@ -146,7 +146,7 @@ function Publish-Services {
     if ($LASTEXITCODE -ne 0) { throw "dotnet-store.ps1 SetProbingPaths failed with exit code $LASTEXITCODE" }
 
     # Node services with the production node_modules of stage backend, and the Next.js apps of stage frontend
-    foreach ($service in 'ASC.Socket.IO', 'ASC.AI.Chat', 'ASC.SsoAuth') {
+    foreach ($service in 'ASC.AI.Chat', 'ASC.SsoAuth') {
         Copy-Tree (Join-Path $server "common\$service") (Join-Path $files "services\$service\service")
     }
     $apps = [ordered]@{ 'login' = 'products\ASC.Login\login'; 'editor' = 'products\ASC.Files\editor'; 'sdk' = 'products\ASC.Sdk\sdk'; 'management' = 'products\ASC.Management\management' }
@@ -161,7 +161,7 @@ function Publish-Services {
     $expected = @($services.Values | ForEach-Object { "buildtools\install\win\out\Files\$_\*.dll" }) + @(
         'buildtools\install\win\out\Files\services\ASC.Migration.Runner\service\ASC.Migration.Runner.exe',
         'buildtools\install\win\out\Files\dotnetstore\x64\net11.0\artifact.xml',
-        'buildtools\install\win\out\Files\services\ASC.Socket.IO\service\*', 'buildtools\install\win\out\Files\services\ASC.AI.Chat\service\*',
+        'buildtools\install\win\out\Files\services\ASC.AI.Chat\service\*',
         'buildtools\install\win\out\Files\services\ASC.SsoAuth\service\*', 'buildtools\install\win\out\Files\products\ASC.Login\login\*',
         'buildtools\install\win\out\Files\products\ASC.Files\editor\*', 'buildtools\install\win\out\Files\products\ASC.Sdk\sdk\*',
         'buildtools\install\win\out\Files\products\ASC.Management\management\*',

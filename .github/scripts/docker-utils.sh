@@ -9,7 +9,7 @@
 #   docker-utils.sh restart SERVICES          — recreate the installed containers, keeping volumes
 #   docker-utils.sh log-audit                 — fail on OOM kills and crashed containers, warn on restarts and log errors
 #   docker-utils.sh summary                   — add a container table to the job summary
-#   docker-utils.sh install-previous          — install the latest released DocSpace (env: PREVIOUS_VERSION)
+#   docker-utils.sh install-previous          — install the latest released DocSpace, once more after removing all Docker state on a failure (env: PREVIOUS_VERSION, DOCKERHUB_USERNAME_PAT, DOCKERHUB_TOKEN_PAT)
 #   docker-utils.sh update-install [ARGS]     — update the installed release with install-Docker.sh from this branch
 #   docker-utils.sh verify-update             — check that no container still runs the previous release
 #   docker-utils.sh switch-mode MODE          — switch the installed deployment to MODE with install-Docker.sh from this branch
@@ -348,21 +348,50 @@ write_summary() {
   publish_summary
 }
 
+# One run of the released installer; it carries on after a failed pull, so only a created onlyoffice-api counts as success
+try_released_install() {
+  RELEASED_INSTALL_ERROR=""
+  # The released script is the final DocSpace one and asks for confirmation, which has to be given up front without a terminal
+  sudo env COMPOSE_PROGRESS=quiet DOCSPACE_LEGACY_CONFIRMED=true bash "$@" || { RELEASED_INSTALL_ERROR="The released installer failed."; return 1; }
+  wait_for_containers
+  docker inspect onlyoffice-api >/dev/null 2>&1 || { RELEASED_INSTALL_ERROR="onlyoffice-api was not created by the released installer."; return 1; }
+}
+
+# Clears a failed released install so that the next run starts as on a fresh runner, where nothing else uses Docker yet
+remove_released_install() {
+  local FAILED=0 CONTAINERS
+  # a pipe would hide a failed docker ps behind the status of xargs
+  CONTAINERS=$(docker ps --all --quiet) || FAILED=1
+  xargs -r sudo docker rm --force >/dev/null <<< "$CONTAINERS" || FAILED=1
+  sudo docker volume prune --all --force >/dev/null || FAILED=1
+  sudo docker network prune --force >/dev/null || FAILED=1
+  sudo rm -rf "$INSTALL_DIR" || FAILED=1
+  return "$FAILED"
+}
+
 install_previous() {
   local OLD_SCRIPT; OLD_SCRIPT=$(mktemp --suffix=.sh)
   local ARGS=(-skiphc true -noni true)
   [ -n "${PREVIOUS_VERSION:-}" ] && ARGS+=(-dsv "$PREVIOUS_VERSION")
+  # The installer pulls as root, where the login of the job does not apply; -un/-p would also put the token on its command line
+  if [ -n "${DOCKERHUB_USERNAME_PAT:-}" ] && [ -n "${DOCKERHUB_TOKEN_PAT:-}" ]; then
+    printf '%s' "$DOCKERHUB_TOKEN_PAT" | sudo docker login --username "$DOCKERHUB_USERNAME_PAT" --password-stdin >/dev/null \
+      || echo "::warning::Docker Hub login as root failed; the released installer pulls anonymously."
+  fi
 
   # the latest release still ships under the DocSpace name
   curl -fsSL --retry 3 --retry-delay 2 "https://download.onlyoffice.com/docspace/install-Docker.sh" -o "$OLD_SCRIPT" || \
     { echo "::error::Could not download the released install-Docker.sh."; return 1; }
-  # The released script is the final DocSpace one and asks for confirmation, which has to be given up front without a terminal
-  sudo env COMPOSE_PROGRESS=quiet DOCSPACE_LEGACY_CONFIRMED=true bash "$OLD_SCRIPT" "${ARGS[@]}" || { echo "::error::The released installer failed."; return 1; }
-  wait_for_containers
+  if ! try_released_install "$OLD_SCRIPT" "${ARGS[@]}"; then
+    # Docker Hub fails now and then (500 on manifests, TLS timeouts, tag lookups), and the released installer has no retries of its own
+    echo "::warning::${RELEASED_INSTALL_ERROR} Retrying once on a clean host in 60 s."
+    remove_released_install || echo "::warning::Could not clear the failed install completely."
+    sleep 60
+    try_released_install "$OLD_SCRIPT" "${ARGS[@]}" || { echo "::error::${RELEASED_INSTALL_ERROR}"; return 1; }
+  fi
 
   local IMAGE
-  IMAGE=$(docker inspect --format '{{.Config.Image}}' onlyoffice-api 2>/dev/null || true)
-  [ -n "$IMAGE" ] || { echo "::error::onlyoffice-api was not created by the released installer."; return 1; }
+  IMAGE=$(docker inspect --format '{{.Config.Image}}' onlyoffice-api) || { echo "::error::Could not read the image of onlyoffice-api."; return 1; }
   echo "${IMAGE##*:}" > "${STATE_DIR}/previous-image-tag"
   echo "Installed release: ${IMAGE}"
 }

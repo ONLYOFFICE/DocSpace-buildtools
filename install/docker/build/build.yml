@@ -48,13 +48,6 @@ services:
       target: people_server
     image: "${REPO}/${DOCKER_IMAGE_PREFIX}-people-server:${DOCKER_TAG}"
 
-  onlyoffice-socket:
-    build:
-      context:  ./
-      dockerfile: "${DOCKERFILE}"
-      target: socket
-    image: "${REPO}/${DOCKER_IMAGE_PREFIX}-socket:${DOCKER_TAG}"
-
   onlyoffice-ai-chat:
     build:
       context:  ./

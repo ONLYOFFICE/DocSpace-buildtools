@@ -219,6 +219,8 @@ jobs:
       - name: Install the released version
         env:
           PREVIOUS_VERSION: ${{ github.event.inputs.previous_version }}
+          DOCKERHUB_USERNAME_PAT: ${{ secrets.DOCKERHUB_USERNAME_PAT }}
+          DOCKERHUB_TOKEN_PAT: ${{ secrets.DOCKERHUB_TOKEN_PAT }}
         run: bash .github/scripts/docker-utils.sh install-previous
 
       - name: Prepare data on the released version

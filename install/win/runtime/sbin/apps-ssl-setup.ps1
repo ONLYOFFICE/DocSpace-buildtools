@@ -54,7 +54,6 @@ $proxy_service = "OpenResty"
 $node_services = @(
     "Apps.DocEditor",
     "Apps.Login",
-    "Apps.Socket.IO",
     "Apps.SsoAuth.Svc",
     "DsDocServiceSvc",
     "DsConverterSvc"
