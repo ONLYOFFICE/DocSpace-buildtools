@@ -54,9 +54,8 @@
 
 %files proxy
 %defattr(-, %{package_sysname}, %{package_sysname}, -)
-%config %attr(644, root, root) %{_sysconfdir}/openresty/includes/*.*
+%config %attr(644, root, root) %{_sysconfdir}/openresty/includes/*
 %config %attr(644, root, root) %{_sysconfdir}/openresty/conf.d/*
-%exclude %{_sysconfdir}/openresty/conf.d/onlyoffice-meet.conf
 %config %attr(644, root, root) %{_sysconfdir}/openresty/html/*
 %attr(744, root, root) %{_bindir}/%{product}-ssl-setup
 %config %attr(640, root, %{package_sysname}) %{_sysconfdir}/%{package_sysname}/%{product}/openresty/nginx.conf.template
@@ -78,23 +77,6 @@
 %attr(644, root, root) /usr/lib/systemd/system/%{product}-people-server.service
 %dir %{buildpath}/products/
 %dir %{buildpath}/products/ASC.People/
-
-%files chat
-%defattr(-, %{package_sysname}, %{package_sysname}, -)
-%{buildpath}/services/Chat/
-%dir %attr(755, root, root) %{_sysconfdir}/openresty/includes/services/
-%config %attr(644, root, root) %{_sysconfdir}/openresty/includes/services/*-chat.*
-%attr(644, root, root) /usr/lib/systemd/system/%{product}-chat.service
-%dir %{buildpath}/services/
-
-%files meet
-%defattr(-, %{package_sysname}, %{package_sysname}, -)
-%{buildpath}/services/Meet/
-%dir %attr(755, root, root) %{_sysconfdir}/openresty/includes/services/
-%config %attr(644, root, root) %{_sysconfdir}/openresty/includes/services/*-meet.*
-%config %attr(644, root, root) %{_sysconfdir}/openresty/conf.d/onlyoffice-meet.conf
-%attr(644, root, root) /usr/lib/systemd/system/%{product}-meet-*.service
-%dir %{buildpath}/services/
 
 %files ai-chat
 %defattr(-, %{package_sysname}, %{package_sysname}, -)

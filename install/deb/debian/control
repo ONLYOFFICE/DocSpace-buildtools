@@ -385,22 +385,6 @@ Description: {{package_name}}-mcp
 	The server that operates using the Model Context Protocol, which provides
 	AI with functionality for working in {{product_name}}.
 
-Package: {{package_name}}-chat
-Architecture: all
-Multi-Arch: foreign
-Depends: {{package_name}} (= {{package_header_tag_version}}), postgresql, ${misc:Depends}, ${shlibs:Depends}
-Description: {{package_name}}-chat
-	The team chat of the portals, optional. Run {{product}}-configuration
-	after installing it.
-
-Package: {{package_name}}-meet
-Architecture: all
-Multi-Arch: foreign
-Depends: {{package_name}} (= {{package_header_tag_version}}), postgresql, openssl, ${misc:Depends}, ${shlibs:Depends}
-Description: {{package_name}}-meet
-	The meetings of the portals, optional. Run {{product}}-configuration
-	after installing it and open UDP port 10000 for the media.
-
 Package: {{legacy_product}}
 Architecture: all
 Multi-Arch: foreign

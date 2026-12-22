@@ -67,6 +67,3 @@ addFilter(r'dangerous-command-in-%(pre|postun)')
 
 # Log rotation is handled by nlog
 addFilter(r'log-files-without-logrotate')
-
-# Jitsi Meet includes these empty pages in its own pages, an administrator may fill them
-addFilter(r'E: zero-length .*/services/Meet/web/')

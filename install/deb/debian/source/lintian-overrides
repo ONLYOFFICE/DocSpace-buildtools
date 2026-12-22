@@ -44,9 +44,6 @@ no-code-sections
 # Some file triggers a privacy concern, specifically references an image files .png
 privacy-breach-generic
 
-# The whiteboard bundled with the meetings can embed a tweet, a feature of the original project
-privacy-breach-twitter
-
 # Building a cross-platform project, so those files are arch-independent
 arch-independent-package-contains-binary-or-object
  

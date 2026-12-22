@@ -136,8 +136,6 @@ Each portal's meetings under `/meet/` and its team chat under `/chat/`, on the p
 | `--meetadvertiseips`    | `<IP>[,<IP>]`               | *(found through STUN)* | Public address(es) of the media, behind NAT         |
 | `--installchat`         | `true` \| `false`           | `false`                | Install / update the team chat (`chat.yml`)          |
 
-These options are for Docker. With DEB/RPM packages, install `onlyoffice-apps-meet` and/or `onlyoffice-apps-chat` from the same repository and run `apps-configuration`: they use the local PostgreSQL server, and the media port is `JVB_PORT` in `/etc/onlyoffice/apps/meet.env`.
-
 #### MySQL
 | Flag                    | Value placeholder           | Default value        | Description                  |
 |-------------------------|-----------------------------|----------------------|------------------------------|

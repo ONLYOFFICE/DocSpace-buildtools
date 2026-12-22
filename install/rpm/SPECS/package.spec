@@ -383,24 +383,3 @@ BuildArch:      noarch
 %description    mcp
 The server that operates using the Model Context Protocol, which provides AI
 with functionality for working in %{product_name}.
-
-%package        chat
-Summary:        Chat
-Requires:       %name = %version-%release
-Requires:       postgresql-server
-AutoReqProv:    no
-BuildArch:      noarch
-%description    chat
-The team chat of the portals, optional. Run %{product}-configuration
-after installing it.
-
-%package        meet
-Summary:        Meet
-Requires:       %name = %version-%release
-Requires:       postgresql-server
-Requires:       openssl
-AutoReqProv:    no
-BuildArch:      noarch
-%description    meet
-The meetings of the portals, optional. Run %{product}-configuration
-after installing it and open UDP port 10000 for the media.

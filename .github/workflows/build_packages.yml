@@ -118,8 +118,14 @@ jobs:
           WORKSPACE_DIR=$(mountpoint -q /mnt && echo "/mnt" || echo "${GITHUB_WORKSPACE}")
           [ "$WORKSPACE_DIR" = "/mnt" ] && sudo chown $(whoami):$(whoami) /mnt 2>/dev/null || true
           cd "${WORKSPACE_DIR}" && git clone https://${{ secrets.GITEA_HOST }}/${{ github.repository }} -b "${GITHUB_REF_NAME}" --single-branch --depth=1
-          bash "${GITHUB_REPOSITORY#*/}/install/common/meet-chat-sources.sh" "$BRANCH_SERVER"
           echo "BUILD_WORKSPACE=${WORKSPACE_DIR}/${GITHUB_REPOSITORY#*/}" >> $GITHUB_ENV
+
+      - name: Import GPG
+        uses: crazy-max/ghaction-import-gpg@a5df6135843fedd691afbe38f541d68ee155b7fb # v7.1.0
+        id: gpg_step
+        with:
+          gpg_private_key: ${{ secrets.GPG_PRIVATE_KEY }}
+          passphrase: ${{ secrets.GPG_PRIVATE_KEY_PASS }}
 
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -144,20 +150,11 @@ jobs:
           echo "deb [signed-by=/usr/share/keyrings/nodesource.gpg] https://deb.nodesource.com/node_${NODE_VERSION}.x nodistro main" | sudo tee /etc/apt/sources.list.d/nodesource.list
           printf 'Package: nodejs\nPin: origin deb.nodesource.com\nPin-Priority: 600\n' | sudo tee /etc/apt/preferences.d/nodejs
           sudo apt update
-          sudo apt install -y dotnet-sdk-${DOTNET_VERSION} yarn nodejs rename unzip python3-venv
+          sudo apt install -y dotnet-sdk-${DOTNET_VERSION} yarn nodejs rename unzip
           sudo npm install -g json@11.0.0
           # pnpm version comes from client/package.json "packageManager"; do not `corepack prepare pnpm@latest --activate`, it pins nothing.
           sudo bash -c 'command -v corepack >/dev/null || npm install -g corepack'
           sudo corepack enable
-          # The Rust programs of meetings and chat: the version is that of their Docker image, zig links them for both platforms and for an older glibc
-          RUST_VERSION=$(sed -nE 's/^FROM rust:([0-9.]+)-.*/\1/p' "${BUILD_WORKSPACE}/../onlyoffice-meet/resources/web-image/Containerfile" | head -n1)
-          rustup toolchain install "$RUST_VERSION" --profile minimal --target x86_64-unknown-linux-gnu --target aarch64-unknown-linux-gnu
-          rustup default "$RUST_VERSION"
-          printf '%s\n' 'cargo-zigbuild==0.25.1 --hash=sha256:629980ec64a07528b21e0493efe88780fe7faec40a473e25fcbfcff65261b76d' \
-            'ziglang==0.17.1 --hash=sha256:ea6cc5d87b033cf0aedfbc8f9549a908cae6c50ac31f1698188fa48a74524b54' > "${RUNNER_TEMP}/zig.txt"
-          python3 -m venv "${RUNNER_TEMP}/zig"
-          "${RUNNER_TEMP}/zig/bin/pip" install --require-hashes -r "${RUNNER_TEMP}/zig.txt"
-          echo "${RUNNER_TEMP}/zig/bin" >> "$GITHUB_PATH"
           if [[ "${{ matrix.packageType }}" == "rpm" ]]; then
             sudo apt install -y python3-rpm python3-pip
             sudo python3 -m pip install rpmlint
@@ -173,14 +170,6 @@ jobs:
       - name: Build package
         working-directory: ${{ env.BUILD_WORKSPACE }}
         run: bash install/common/build-linux-package.sh ${{ matrix.packageType }}
-
-      # After the build: the code of other projects runs there and must not reach the key
-      - name: Import GPG
-        uses: crazy-max/ghaction-import-gpg@a5df6135843fedd691afbe38f541d68ee155b7fb # v7.1.0
-        id: gpg_step
-        with:
-          gpg_private_key: ${{ secrets.GPG_PRIVATE_KEY }}
-          passphrase: ${{ secrets.GPG_PRIVATE_KEY_PASS }}
 
       - name: Sign DEB Packages
         if: matrix.packageType == 'deb'
