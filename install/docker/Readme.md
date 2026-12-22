@@ -187,8 +187,8 @@ both on its first use. The OneClickInstall installer does all of the below with
    and `docker compose -f meet.yml up -d`;
    a router that was already running reloads them with
    `docker exec onlyoffice-router nginx -s reload`.
-4. Turn on the plugins "Meet" and "Chat" in the portal: Settings >
-   Integration > Plugins.
+4. Turn on the plugins "Meet" and "Chat" in the portal: Developer
+   Tools > Plugin SDK.
 
 Meetings need the portal on HTTPS (camera and microphone) and the UDP port
 `MEET_MEDIA_PORT` (10000) open in the firewall; behind NAT set the public

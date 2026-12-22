@@ -1449,7 +1449,7 @@ install_meet_chat () {
 		docker exec "${ROUTER}" sh -c 'nginx -t -q && nginx -s reload' >/dev/null 2>&1 || \
 			echo "Warning: the router did not reload the routes of meetings and chat; restart ${ROUTER}." >&2
 	fi
-	echo "Turn on the plugins \"Meet\" and \"Chat\" in the portal: Settings > Integration > Plugins."
+	echo "Turn on the plugins \"Meet\" and \"Chat\" in the portal: Developer Tools > Plugin SDK."
 }
 
 # Waits for the container that runs ASC.Migration.Runner (healthy for standalone/stack, exit code 0 for migration-runner): a restart mid-migration breaks the schema for good.
