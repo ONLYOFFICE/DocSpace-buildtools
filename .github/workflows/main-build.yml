@@ -99,7 +99,8 @@ jobs:
       BUILDTOOLS_BRANCH: ${{ inputs.branch-buildtools || matrix.branch }}
       SERVER_BRANCH: ${{ inputs.branch-server }}
       CLIENT_BRANCH: ${{ inputs.branch-client }}
-      DOCKER_TAG: ${{ fromJson(needs.prepare.outputs.builds)[matrix.branch].tag }}
+      # A temporary tag: the publish job gives the final one when every image of the branch is built
+      DOCKER_TAG: build-${{ fromJson(needs.prepare.outputs.builds)[matrix.branch].tag }}
       PRODUCT_VERSION: ${{ fromJson(needs.prepare.outputs.builds)[matrix.branch].version }}
     strategy:
       # A download failure in one service must not cancel the others, so only the failed job needs a rerun
@@ -155,16 +156,17 @@ jobs:
           printf '%.0s=' {1..80}; echo -e "\nDISK SPACE AFTER BUILD $(echo ${{ matrix.service }} | tr '[:lower:]' '[:upper:]')"; df -h; docker system df; printf '%.0s=' {1..80}; echo
           docker buildx prune -a -f; docker system prune -a -f --volumes
 
-  trigger-oci-docker:
-    name: OCI (${{ matrix.branch }})
+  publish:
+    name: Publish (${{ matrix.branch }})
     needs: [prepare, build]
-    if: ${{ !cancelled() && needs.build.result == 'success' }}
-    continue-on-error: true
+    # Runs after a failed build as well: a missing image holds back only its own branch
+    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
     runs-on: ubuntu-latest
     env:
       BUILDTOOLS_BRANCH: ${{ inputs.branch-buildtools || matrix.branch }}
       DOCKER_TAG: ${{ fromJson(needs.prepare.outputs.builds)[matrix.branch].tag }}
     strategy:
+      fail-fast: false
       matrix:
         branch: ${{ fromJson(needs.prepare.outputs.branches) }}
     steps:
@@ -173,7 +175,35 @@ jobs:
         with:
           ref: ${{ env.BUILDTOOLS_BRANCH }}
 
+      - name: Login to DockerHub
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Publish the images
+        working-directory: install/docker
+        run: |
+          # The default group holds the images of every matrix service; they all share DOCKER_TAG, so only the names are kept
+          IMAGES=$(docker buildx bake -f build/build.hcl --print | jq -r '.target[].tags[] | sub(":[^:]*$"; "")')
+          [ -n "$IMAGES" ] || { echo "::error::No images found in build.hcl."; exit 1; }
+
+          # Docker Hub fails now and then, so every call gets three attempts
+          hub() {
+            local RETRY_DELAY
+            for RETRY_DELAY in 10 30 0; do docker buildx imagetools "$@" && return 0; sleep "$RETRY_DELAY"; done
+            echo "::error::docker buildx imagetools $* failed." >&2; return 1
+          }
+          export -f hub
+          # No image gets its final tag while another one is missing
+          xargs -P 8 -I{} bash -c 'hub inspect "$1:build-$DOCKER_TAG"' _ {} <<< "$IMAGES" > /dev/null
+          # The image without a service name is the last one: its tag means that all the others are published, so watch this one for new builds
+          LAST="$REPO/$DOCKER_IMAGE_PREFIX"
+          grep -vxF "$LAST" <<< "$IMAGES" | xargs -P 8 -I{} bash -c 'hub create --tag "$1:$DOCKER_TAG" "$1:build-$DOCKER_TAG"' _ {}
+          hub create --tag "$LAST:$DOCKER_TAG" "$LAST:build-$DOCKER_TAG"
+
       - name: Process branch ${{ matrix.branch }}
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.TOKEN }}
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME_PAT }}
@@ -188,8 +218,8 @@ jobs:
 
   trivy-scan:
     name: Trivy (${{ matrix.branch }})
-    needs: [prepare, build]
-    if: ${{ !cancelled() && needs.build.result == 'success' && (github.event.action == 'cron-trigger-action' || inputs.trivy) }}
+    needs: [prepare, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' && (github.event.action == 'cron-trigger-action' || inputs.trivy) }}
     permissions:
       contents: read
       security-events: write
