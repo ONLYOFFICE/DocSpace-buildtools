@@ -54,6 +54,8 @@ jobs:
             inputs.branch-server && inputs.branch-server != matrix.branch && inputs.branch-server ||
             inputs.branch-client && inputs.branch-client != matrix.branch && inputs.branch-client || matrix.branch }}
     strategy:
+      # A failed service must not cancel the others, so only the failed job needs a rerun
+      fail-fast: false
       matrix:
         branch: ${{ github.event.client_payload.branches || fromJson(inputs.branches || format('[{0}]', toJSON(github.ref_name))) }}
         service: [dotnet, node, java, standalone]
@@ -86,7 +88,8 @@ jobs:
           TAG_PREFIX="$PRODUCT_VERSION"
           [ "$TAG_BRANCH" = "$BASE_BRANCH" ] || TAG_PREFIX="${PRODUCT_VERSION}-${TAG_BRANCH}"
           TAG_PREFIX=$(printf '%s' "$TAG_PREFIX" | LC_ALL=C sed 's/[^a-zA-Z0-9_.-]/-/g; s/^[.-]/_/; s/^$/build/' | cut -c1-100)
-          echo "DOCKER_TAG=${TAG_PREFIX}.${GITHUB_RUN_NUMBER}" >> $GITHUB_ENV
+          # A temporary tag: the publish job gives the final one when every image of the branch is built
+          echo "DOCKER_TAG=build-${TAG_PREFIX}.${GITHUB_RUN_NUMBER}" >> $GITHUB_ENV
           echo "PRODUCT_VERSION=${PRODUCT_VERSION}" >> $GITHUB_ENV
         shell: bash
 
@@ -111,11 +114,11 @@ jobs:
           printf '%.0s=' {1..80}; echo -e "\nDISK SPACE AFTER BUILD $(echo ${{ matrix.service }} | tr '[:lower:]' '[:upper:]')"; df -h; docker system df; printf '%.0s=' {1..80}; echo
           docker buildx prune -a -f; docker system prune -a -f --volumes
 
-  trigger-oci-docker:
-    name: OCI (${{ matrix.branch }})
+  publish:
+    name: Publish (${{ matrix.branch }})
     needs: build
-    if: ${{ !cancelled() && needs.build.result == 'success' }}
-    continue-on-error: true
+    # Runs after a failed build as well: a missing image holds back only its own branch
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     env:
       BASE_BRANCH: ${{ matrix.branch }}
@@ -125,6 +128,7 @@ jobs:
             inputs.branch-server && inputs.branch-server != matrix.branch && inputs.branch-server ||
             inputs.branch-client && inputs.branch-client != matrix.branch && inputs.branch-client || matrix.branch }}
     strategy:
+      fail-fast: false
       matrix:
         branch: ${{ github.event.client_payload.branches || fromJson(inputs.branches || format('[{0}]', toJSON(github.ref_name))) }}
     steps:
@@ -133,18 +137,48 @@ jobs:
         with:
           ref: ${{ env.BUILDTOOLS_BRANCH }}
 
-      - name: Process branch ${{ matrix.branch }}
-        env:
-          GH_TOKEN: ${{ secrets.TOKEN }}
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME_PAT }}
-          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN_PAT }}
+      - name: Login to DockerHub
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Prepare the image tag
         run: |
           PRODUCT_VERSION=$(printf '%s' "$BASE_BRANCH" | sed '/^release\b\|^hotfix\b\|^feature\b\|^bugfix\b/s/release.*\/\|hotfix.*\/\|feature.*\/\|bugfix.*\///; s/-git-action$//; s/^v//')
           TAG_PREFIX="$PRODUCT_VERSION"
           [ "$TAG_BRANCH" = "$BASE_BRANCH" ] || TAG_PREFIX="${PRODUCT_VERSION}-${TAG_BRANCH}"
           TAG_PREFIX=$(printf '%s' "$TAG_PREFIX" | LC_ALL=C sed 's/[^a-zA-Z0-9_.-]/-/g; s/^[.-]/_/; s/^$/build/' | cut -c1-100)
-          DOCKER_TAG="${TAG_PREFIX}.${GITHUB_RUN_NUMBER}"
+          echo "DOCKER_TAG=${TAG_PREFIX}.${GITHUB_RUN_NUMBER}" >> $GITHUB_ENV
 
+      - name: Publish the images
+        working-directory: install/docker
+        run: |
+          # The default group holds the images of every matrix service; they all share DOCKER_TAG, so only the names are kept
+          IMAGES=$(docker buildx bake -f build/build.hcl --print | jq -r '.target[].tags[] | sub(":[^:]*$"; "")')
+          [ -n "$IMAGES" ] || { echo "::error::No images found in build.hcl."; exit 1; }
+
+          # Docker Hub fails now and then, so every call gets three attempts
+          hub() {
+            local RETRY_DELAY
+            for RETRY_DELAY in 10 30 0; do docker buildx imagetools "$@" && return 0; sleep "$RETRY_DELAY"; done
+            echo "::error::docker buildx imagetools $* failed." >&2; return 1
+          }
+          export -f hub
+          # No image gets its final tag while another one is missing
+          xargs -P 8 -I{} bash -c 'hub inspect "$1:build-$DOCKER_TAG"' _ {} <<< "$IMAGES" > /dev/null
+          # The image without a service name is the last one: its tag means that all the others are published, so watch this one for new builds
+          LAST="$REPO/$DOCKER_IMAGE_PREFIX"
+          grep -vxF "$LAST" <<< "$IMAGES" | xargs -P 8 -I{} bash -c 'hub create --tag "$1:$DOCKER_TAG" "$1:build-$DOCKER_TAG"' _ {}
+          hub create --tag "$LAST:$DOCKER_TAG" "$LAST:build-$DOCKER_TAG"
+
+      - name: Process branch ${{ matrix.branch }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.TOKEN }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME_PAT }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN_PAT }}
+        run: |
           sudo GITHUB_REPOSITORY="${GITHUB_REPOSITORY}" BRANCH="${BUILDTOOLS_BRANCH}" \
             DOCKER_REPOSITORY=${{ env.REPO }} DOCKER_PREFIX=${{ env.DOCKER_IMAGE_PREFIX }} DOCKER_TAG=$DOCKER_TAG \
             DOCKERHUB_USERNAME=${DOCKERHUB_USERNAME} DOCKERHUB_TOKEN=${DOCKERHUB_TOKEN} \

@@ -138,7 +138,7 @@ docker compose --env-file .env -f apps.yml -f build/dev/apps.overcome.yml up -d
 
 | Workflow | Purpose |
 |----------|---------|
-| `main-build.yml` | Multi-arch Docker build (dotnet + node + java) |
+| `main-build.yml` | Multi-arch Docker build (dotnet + node + java); images get their final tag in the `publish` job, once every image of the branch is built (until then the tag starts with `build-`) |
 | `build_packages.yml` | DEB/RPM packages |
 | `config-build.yml` | Config-triggered builds |
 | `cron-build.yml` | Nightly scheduled builds |
