@@ -61,37 +61,6 @@ run_remote_bash() {
 	return "${EXIT_CODE}"
 }
 
-# Imports an rpm signing key only when the key file holds just the pinned primary key
-import_pinned_rpm_key() {
-	local KEY_URL="$1" KEY_FINGERPRINT="$2" KEY_FILE EXIT_CODE=0
-	command -v gpg >/dev/null 2>&1 || ${package_manager} -y install gnupg2
-	KEY_FILE="$(mktemp)"
-	if ! { [ -n "${KEY_FINGERPRINT}" ] && curl -fsSL "${KEY_URL}" -o "${KEY_FILE}" \
-		&& [ "$(gpg --show-keys --with-colons "${KEY_FILE}" 2>/dev/null | awk -F: '/^pub:/ {primary=1; next} primary && /^fpr:/ {print $10; primary=0}' | sort | xargs)" = "${KEY_FINGERPRINT}" ] \
-		&& rpm --import "${KEY_FILE}"; }; then
-		echo "ERROR: the signing key ${KEY_URL} could not be downloaded or is not the expected one" >&2
-		EXIT_CODE=1
-	fi
-	rm -f "${KEY_FILE}"
-	return "${EXIT_CODE}"
-}
-
-# Runs the given install command on a package downloaded from a URL, only when the package carries a valid signature of an imported key
-install_signed_rpm() {
-	local PACKAGE_URL="$1" PACKAGE_DIR PACKAGE_FILE EXIT_CODE=0
-	shift
-	PACKAGE_DIR="$(mktemp -d)"
-	PACKAGE_FILE="${PACKAGE_DIR}/${PACKAGE_URL##*/}"
-	if curl -fsSL "${PACKAGE_URL}" -o "${PACKAGE_FILE}" && rpmkeys -D "_pkgverify_level all" --checksig "${PACKAGE_FILE}" >/dev/null; then
-		"$@" "${PACKAGE_FILE}" || EXIT_CODE=$?
-	else
-		echo "ERROR: ${PACKAGE_URL} could not be downloaded or is not signed with a trusted key" >&2
-		EXIT_CODE=1
-	fi
-	rm -rf "${PACKAGE_DIR}"
-	return "${EXIT_CODE}"
-}
-
 PRESERVE_DOCS=false
 DOCS_RPM_OPTIONS=()
 APPS_ERASING_OPTIONS=(--allowerasing)
@@ -167,7 +136,7 @@ fi
 
 # Add RabbitMQ and Erlang repos.
 if [ "$DIST" != "fedora" ] && { [ "${PRESERVE_DOCS}" = false ] || ! rpm -q rabbitmq-server >/dev/null 2>&1; }; then
-	os=${RABBIT_DIST_NAME} dist="${RABBIT_DIST_VER}" run_remote_bash "https://packagecloud.io/install/repositories/rabbitmq/rabbitmq-server/script.rpm.sh"
+	add_rabbitmq_repo "${RABBIT_DIST_VER}" || exit 1
 	enable_rabbitmq_feature_flags
 	if [ "$ARCH" = "aarch64" ]; then
 		ERLANG_MAJOR=$(dnf repoquery -q --disablerepo='*' --enablerepo='rabbitmq_rabbitmq-server' --requires --latest-limit=1 rabbitmq-server | awk '/^erlang >= / {split($3,v,"."); print v[1]; exit}')
@@ -181,7 +150,7 @@ if [ "$DIST" != "fedora" ] && { [ "${PRESERVE_DOCS}" = false ] || ! rpm -q rabbi
 		[ -n "${ERLANG_RPM_URL}" ] || { echo "ERROR: erlang package not found for ${ARCH}" >&2; exit 1; }
 		${package_manager} "${DOCS_RPM_OPTIONS[@]}" -y install "${ERLANG_RPM_URL}"
 	else
-		os="${ERLANG_DIST_NAME}" dist="${ERLANG_DIST_VER}" run_remote_bash "https://packagecloud.io/install/repositories/rabbitmq/erlang/script.rpm.sh"
+		add_erlang_repo "${RABBIT_DIST_VER}" || exit 1
 	fi
 fi
 
@@ -260,8 +229,6 @@ fi
 OPENRESTY_REPO_FILE=$( [[ "$REV" -ge 9 && "$DIST" != "fedora" ]] && echo "openresty2.repo" || echo "openresty.repo" )
 curl -fsSL -o /etc/yum.repos.d/openresty.repo "https://openresty.org/package/${OPENRESTY_DISTR_NAME}/${OPENRESTY_REPO_FILE}"
 [ -n "${OPENRESTY_REV}" ] && sed -i "s/\$releasever/$OPENRESTY_REV/g" /etc/yum.repos.d/openresty.repo
-# Temporarily disable GPG checks; OpenResty key may fail on CentOS 10.
-[ "$DIST" = "centos" ] && [ "$REV" -ge 10 ] && sed -i 's/^gpgcheck=.*/gpgcheck=0/' /etc/yum.repos.d/openresty.repo
 
 if [ "${DIST}" = "redhat" ] && [ "${REV}" = "8" ]; then
   CRB_REPO=$(dnf -q repolist all | awk "/^codeready-builder-for-rhel-8-${ARCH}-rpms/ {print \$1; exit} /^codeready-builder-for-rhel-8-rhui-rpms/ {print \$1; exit}")
@@ -271,19 +238,6 @@ if [ "${DIST}" = "redhat" ] && [ "${REV}" = "8" ]; then
   install_signed_rpm "https://download1.rpmfusion.org/free/el/rpmfusion-free-release-${REV}.noarch.rpm" ${package_manager} "${DOCS_RPM_OPTIONS[@]}" -y install || exit 1
 fi
 
-if [ "$DIST" = "fedora" ] && [ "$REV" -ge 44 ]; then
-cat > /etc/yum.repos.d/adoptium.repo <<END
-[Adoptium]
-name=Adoptium
-baseurl=https://packages.adoptium.net/artifactory/rpm/fedora/$REV/\$basearch
-enabled=1
-gpgcheck=1
-gpgkey=https://packages.adoptium.net/artifactory/api/gpg/key/public
-END
-fi
-
-JAVA_VERSION=25
-JAVA_PKG=$([ "$DIST" = "fedora" ] && [ "$REV" -ge 44 ] && echo "jre-${JAVA_VERSION}-headless" || echo "java-${JAVA_VERSION}-openjdk-headless")
 DOTNET_VERSION="11.0"
 # RabbitMQ gets the loopback-only settings of setup_rabbitmq (install/common/product-configuration, keep in sync) before its package starts it, so it never listens on all interfaces
 if [ "${PRESERVE_DOCS}" != true ] && ! package_installed rabbitmq-server; then
@@ -304,7 +258,7 @@ if [ "${PRESERVE_DOCS}" != true ] && ! package_installed rabbitmq-server; then
 fi
 PREREQUISITE_PACKAGES=(
 	python3 nodejs "aspnetcore-runtime-${DOTNET_VERSION}" "opensearch-${OPENSEARCH_VERSION}"
-	mysql-community-server rabbitmq-server "${REDIS_PACKAGE}" SDL2 expect "${JAVA_PKG}"
+	mysql-community-server rabbitmq-server "${REDIS_PACKAGE}" SDL2 expect
 )
 [ "$DIST" = fedora ] || PREREQUISITE_PACKAGES+=(epel-release)
 if [ "${PRESERVE_DOCS}" = true ]; then
@@ -318,20 +272,16 @@ if [ "${PRESERVE_DOCS}" = true ]; then
 fi
 if [ "${#PREREQUISITE_PACKAGES[@]}" -gt 0 ]; then
 	${package_manager} "${DOCS_RPM_OPTIONS[@]}" ${WEAK_OPT} -y install "${PREREQUISITE_PACKAGES[@]}" \
-		--enablerepo=opensearch-3.x ${DNF_NOGPG} ${CRB_REPO}
+		--enablerepo=opensearch-3.x ${CRB_REPO}
 fi
 # These packages can upgrade OpenSSL past the installed OpenSSH; repair it now so a failure below does not leave the host without SSH
 repair_openssh_after_openssl_upgrade
-
-# Set Java ${JAVA_VERSION} as the default version
-JAVA_PATH=$(find /usr/lib/jvm/ -name "java" -path "*java-${JAVA_VERSION}*" | head -1)
-alternatives --install /usr/bin/java java "$JAVA_PATH" 100 && alternatives --set java "$JAVA_PATH"
 
 # Add repo and install Fluent Bit.
 if [ "${INSTALL_FLUENT_BIT}" == "true" ]; then 
 	[ "$DIST" != "fedora" ] && FLUENT_BIT_INSTALL_YUM_PARAMETERS="${DOCS_RPM_OPTIONS[*]}" \
 		run_remote_bash "https://raw.githubusercontent.com/fluent/fluent-bit/master/install.sh" || yum "${DOCS_RPM_OPTIONS[@]}" -y install fluent-bit
-	${package_manager} "${DOCS_RPM_OPTIONS[@]}" -y install opensearch-dashboards-"${DASHBOARDS_VERSION}" --enablerepo=opensearch-dashboards-3.x ${DNF_NOGPG}
+	${package_manager} "${DOCS_RPM_OPTIONS[@]}" -y install opensearch-dashboards-"${DASHBOARDS_VERSION}" --enablerepo=opensearch-dashboards-3.x
 fi
 
 if ! command -v semanage &> /dev/null; then

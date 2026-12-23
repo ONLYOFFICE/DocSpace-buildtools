@@ -191,8 +191,19 @@ restart_services() {
 	systemctl restart openresty
 
 	echo -n "Updating database... "
-	systemctl start "${PRODUCT}-migration-runner" || true
-	timeout 60 bash -c "while systemctl is-active "${PRODUCT}-migration-runner" &>/dev/null; do sleep 1; done" && echo "OK" || echo "Timeout reached"
+	local MIGRATION_RUNNER="${PRODUCT}-migration-runner" MIGRATION_RESTARTS MIGRATION_STATUS="OK" DEADLINE=$((SECONDS + 600))
+	systemctl start "${MIGRATION_RUNNER}" || true
+	MIGRATION_RESTARTS=$(systemctl show -p NRestarts --value "${MIGRATION_RUNNER}") || true
+	# Identity exits while the tables of the migration are missing, so a long migration has to finish first; systemd restarting a failed run ends the wait
+	while systemctl is-active --quiet "${MIGRATION_RUNNER}" && [ "$(systemctl show -p NRestarts --value "${MIGRATION_RUNNER}")" = "${MIGRATION_RESTARTS}" ]; do
+		[ "${SECONDS}" -lt "${DEADLINE}" ] || { MIGRATION_STATUS="Timeout reached"; break; }
+		sleep 1
+	done
+	if [ "$(systemctl show -p NRestarts --value "${MIGRATION_RUNNER}")" -gt "${MIGRATION_RESTARTS:-0}" ] || \
+		[ "$(systemctl show -p Result --value "${MIGRATION_RUNNER}")" != "success" ]; then
+		MIGRATION_STATUS="FAILED, see journalctl -u ${MIGRATION_RUNNER}"
+	fi
+	echo "${MIGRATION_STATUS}"
 
 	echo -n "Restarting services... "
 	systemctl enable "${SERVICES_LIST[@]}" >/dev/null 2>&1
@@ -325,11 +336,6 @@ establish_mysql_conn(){
 	json_configuration "${USER_CONF}" "ConnectionStrings.default.connectionString" "${CONNECTION_STRING}"
 	json_configuration "${APP_DIR}/apisystem.${ENVIRONMENT}.json" "ConnectionStrings.default.connectionString" "${CONNECTION_STRING}"
 	json_configuration "${USER_CONF}" "migration.enabled" "true"
-
-	env_configuration "$APP_DIR/systemd.env" JDBC_URL "${DB_HOST}:${DB_PORT}"
-	env_configuration "$APP_DIR/systemd.env" JDBC_DATABASE "$DB_NAME"
-	env_configuration "$APP_DIR/systemd.env" JDBC_USER_NAME "$DB_USER"
-	env_configuration "$APP_DIR/systemd.env" JDBC_PASSWORD "$DB_PWD"
 
 	# Every ConnectionString of the runner settings gets the value through the environment, so the password never appears in a command line
 	RUNNER_CONNECTION_STRING="${CONNECTION_STRING}" ${JSON} "$PRODUCT_DIR/services/ASC.Migration.Runner/appsettings.runner.json" -e \
@@ -672,6 +678,9 @@ setup_dashboards() {
 		/usr/share/opensearch-dashboards/bin/opensearch-dashboards-plugin remove securityDashboards --allow-root > /dev/null 2>&1
 	fi
 
+	# Bind to IPv4 loopback: the default localhost may resolve to ::1 only, while the proxy connects to 127.0.0.1:5601
+	sed 's_.*\(server.host:\).*_\1 "127.0.0.1"_' -i ${DASHBOARDS_CONF_PATH}
+
 	# set basePath variable to get access to Dashboards from a remote host
 	sed 's_.*\(server.basePath:\).*_\1 "/dashboards"_' -i ${DASHBOARDS_CONF_PATH}
 	sed 's_.*\(server.rewriteBasePath:\).*_\1 "true"_' -i ${DASHBOARDS_CONF_PATH}
@@ -695,6 +704,33 @@ setup_fluentbit() {
 	systemctl enable fluent-bit >/dev/null 2>&1
 	systemctl restart fluent-bit
 	echo "OK"
+}
+
+# Creates the index pattern of the Fluent Bit logs on @timestamp, so Discover shows them without Dashboards Management; an existing one is kept
+setup_dashboards_index_pattern() {
+	local DASHBOARDS_URL="http://localhost:5601/dashboards" INDEX="${OPENSEARCH_INDEX:-"${PACKAGE_SYSNAME}-fluent-bit"}" STATUS DEADLINE=$((SECONDS + 300))
+	echo -n "Creating the ${INDEX} index pattern in Dashboards... "
+
+	until curl -sf -o /dev/null --max-time 10 "${DASHBOARDS_URL}/api/status"; do
+		[ "${SECONDS}" -lt "${DEADLINE}" ] || { echo "skipped, Dashboards does not answer; create it in Dashboards Management"; return 0; }
+		sleep 10
+	done
+
+	# A pattern made by hand in Dashboards Management has a random id, so it is found by its title
+	if curl -sf --max-time 30 "${DASHBOARDS_URL}/api/saved_objects/_find?type=index-pattern&fields=title&per_page=10000" 2>/dev/null \
+		| tr -d ' \n' | grep -qF "\"title\":\"${INDEX}\""; then
+		echo "already exists"
+		return 0
+	fi
+
+	STATUS=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 -X POST "${DASHBOARDS_URL}/api/saved_objects/index-pattern/${INDEX}" \
+		-H 'osd-xsrf: true' -H 'Content-Type: application/json' \
+		-d "{\"attributes\":{\"title\":\"${INDEX}\",\"timeFieldName\":\"@timestamp\"}}") || true
+	case "${STATUS}" in
+		200) echo "OK" ;;
+		409) echo "already exists" ;;
+		*) echo "skipped, HTTP ${STATUS:-none}; create it in Dashboards Management" ;;
+	esac
 }
 
 setup_redis() {
@@ -894,9 +930,10 @@ product_configuration(){
 
 	[ -f "$APP_DIR/systemd.env" ] || touch "$APP_DIR/systemd.env"
 	chmod o-rwx "$APP_DIR/systemd.env"
+	# The Java identity service read these; an update drops them, the database password among them
+	sed -i -E '/^(JDBC_(URL|DATABASE|USER_NAME|PASSWORD)|SPRING_PROFILES_ACTIVE|SPRING_APPLICATION_SIGNATURE_SECRET)=/d' "$APP_DIR/systemd.env"
 
 	env_configuration "$APP_DIR/systemd.env" ENVIRONMENT "${ENVIRONMENT}"
-	env_configuration "$APP_DIR/systemd.env" SPRING_PROFILES_ACTIVE "prod,server"
 	env_configuration "$APP_DIR/systemd.env" API_HOST "http://127.0.0.1:8092"
 	env_configuration "$APP_DIR/systemd.env" AI_SERVICE_URL "http://127.0.0.1:5157"
 	env_configuration "$APP_DIR/systemd.env" DOCSPACE_INTERNAL "true"
@@ -913,7 +950,6 @@ product_configuration(){
 	json_configuration "${USER_CONF}" "core.base-domain" "${APP_HOST}"
 	json_configuration "${APP_DIR}/apisystem.${ENVIRONMENT}.json" "core.base-domain" "${APP_HOST}"
 
-	env_configuration "$APP_DIR/systemd.env" SPRING_APPLICATION_SIGNATURE_SECRET "${CORE_MACHINEKEY}"
 	env_configuration "$APP_DIR/systemd.env" SPRING_APPLICATION_ENCRYPTION_SECRET "${ENCRYPTION_SECRET:-$(generate_key "encryption")}"
 
 	echo "OK"
@@ -1043,6 +1079,11 @@ if [[ -n "${INHERIT_SSL_DOMAIN}" ]] && $PACKAGE_MANAGER openresty >/dev/null 2>&
 	else
 		echo "WARNING: failed to apply the inherited HTTPS certificate; ${PACKAGE_SYSNAME^^} Apps stays on http://${APP_HOST}:${APP_PORT}." >&2
 	fi
+fi
+
+# Dashboards was restarted by setup_dashboards() above and has had time to start
+if $PACKAGE_MANAGER opensearch-dashboards >/dev/null 2>&1; then
+	setup_dashboards_index_pattern
 fi
 
 # Truncate MySQL DB to make opensearch work with updated app. Strictly after restart_services ()

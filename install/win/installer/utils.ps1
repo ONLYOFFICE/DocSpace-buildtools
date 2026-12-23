@@ -1593,84 +1593,14 @@ function MoveConfigs {
         Write-Output "DocumentServer port set to $DocsPort and DsProxySvc restarted."
     }
 
-    SetIdentityJavaPath
     ResetPrerequisiteServicePriority
     Write-Output "Script execution completed."
-}
-
-# Returns java.exe of the newest JDK 17 or later registered by its installer (Identity needs Java 17), or nothing.
-function GetJdkJavaPath {
-    $Base = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', 'Registry64')
-    $JdkKey = $null
-    try {
-        $JdkKey = $Base.OpenSubKey('SOFTWARE\JavaSoft\JDK')
-        if (-not $JdkKey) { return }
-        $Candidates = foreach ($VersionName in $JdkKey.GetSubKeyNames()) {
-            # A JDK registers both its major version and its full version, such as 25 and 25.0.3.
-            $Version = $null
-            if (-not [version]::TryParse(($VersionName -replace '^(\d+)$', '$1.0'), [ref]$Version) -or $Version.Major -lt 17) { continue }
-            $VersionKey = $JdkKey.OpenSubKey($VersionName)
-            if (-not $VersionKey) { continue }
-            $JavaHome = "$($VersionKey.GetValue('JavaHome'))"
-            $VersionKey.Close()
-            if (-not $JavaHome) { continue }
-            $JavaExe = Join-Path $JavaHome 'bin\java.exe'
-            if (Test-Path -LiteralPath $JavaExe -PathType Leaf) { [pscustomobject]@{ Version = $Version; Path = $JavaExe } }
-        }
-        ($Candidates | Sort-Object Version -Descending | Select-Object -First 1).Path
-    }
-    finally { if ($JdkKey) { $JdkKey.Close() }; $Base.Close() }
 }
 
 # Returns the executable of a service command line, quoted or not, without its arguments.
 function GetServiceExecutablePath([string]$PathName) {
     if ($PathName -match '^\s*"([^"]+)"') { return $Matches[1] }
     ($PathName -split '\s+')[0]
-}
-
-# WinSW runs Identity with the first java on the PATH of the service, which may be an older Java, so the JDK path is written into its configs.
-function SetIdentityJavaPath {
-    # A failure here must not stop MoveConfigs before the steps after it.
-    try { $JavaExe = GetJdkJavaPath }
-    catch {
-        Write-Output "Unable to find the JDK for Identity, it keeps starting java from PATH: $($_.Exception.Message)"
-        return
-    }
-    try { $AppDir = AI_GetMsiProperty APPDIR }
-    catch {
-        Write-Output "Unable to read APPDIR for Identity, it keeps starting java from PATH: $($_.Exception.Message)"
-        return
-    }
-    if (-not $JavaExe) {
-        Write-Output "No JDK 17 or later is registered, Identity keeps starting java from PATH."
-        return
-    }
-    $Replacement = '<executable>' + [Security.SecurityElement]::Escape($JavaExe) + '</executable>'
-    $Services = $null
-    foreach ($Name in 'Identity.Authorization', 'Identity.Registration') {
-        try {
-            $Config = Join-Path $AppDir "tools\$Name.xml"
-            if (-not (Test-Path -LiteralPath $Config -PathType Leaf)) { continue }
-            $Content = [IO.File]::ReadAllText($Config)
-            # Only the bare command shipped in the package is replaced, so a path set by an administrator stays.
-            $Updated = [regex]::Replace($Content, '<executable>\s*java(?:\.exe)?\s*</executable>', { param($Match) $Replacement }, 'IgnoreCase')
-            if ($Updated -ceq $Content) { continue }
-            [IO.File]::WriteAllText($Config, $Updated, (New-Object Text.UTF8Encoding($false)))
-            # WinSW reads the executable when the service starts; a failed start may have left the service stopped.
-            # A property name built at run time reads as empty here, so the service is found by its WinSW executable next to the XML.
-            $Executable = [IO.Path]::ChangeExtension($Config, '.exe')
-            if ($null -eq $Services) { $Services = @(Get-CimInstance Win32_Service -ErrorAction Stop) }
-            $Service = $Services | Where-Object { (GetServiceExecutablePath $_.PathName) -eq $Executable } | Select-Object -First 1
-            if (-not $Service) {
-                Write-Output "$Name is set to run $JavaExe, but no service runs $Executable to restart."
-                continue
-            }
-            if ($Service.State -eq 'Running') { Restart-Service -Name $Service.Name -Force -ErrorAction Stop }
-            else { Start-Service -Name $Service.Name -ErrorAction Stop }
-            Write-Output "$Name runs $JavaExe."
-        }
-        catch { Write-Output "Unable to set the Java path of ${Name}: $($_.Exception.Message)" }
-    }
 }
 
 # Apps 4.0 ran OpenResty and OpenSearch with RealTime priority; an update keeps their installers of the same version, so their WinSW configs are reset here.
@@ -1695,6 +1625,77 @@ function ResetPrerequisiteServicePriority {
     }
 }
 
+# Sends a request to the local OpenSearch Dashboards, bypassing any proxy; returns the HTTP status code (0 when nothing answers) and the response body.
+function InvokeDashboardsRequest {
+    param ([string]$Path, [string]$Method = 'GET', [string]$Body)
+    $Result = [pscustomobject]@{ Status = 0; Content = '' }
+    try {
+        $Request = [System.Net.HttpWebRequest]::Create("http://127.0.0.1:5601/dashboards$Path")
+        $Request.Method = $Method
+        $Request.Proxy = $null
+        $Request.Timeout = 30000
+        # Dashboards refuses API writes without its XSRF header
+        $Request.Headers.Add('osd-xsrf', 'true')
+        if ($Body) {
+            $Bytes = [Text.Encoding]::UTF8.GetBytes($Body)
+            $Request.ContentType = 'application/json'
+            $Stream = $Request.GetRequestStream()
+            try { $Stream.Write($Bytes, 0, $Bytes.Length) } finally { $Stream.Close() }
+        }
+        $Response = $Request.GetResponse()
+    }
+    catch [System.Net.WebException] { $Response = $_.Exception.Response }
+    catch { $Response = $null }
+    if ($Response) {
+        try {
+            $Result.Status = [int]$Response.StatusCode
+            $Reader = New-Object System.IO.StreamReader($Response.GetResponseStream())
+            try { $Result.Content = $Reader.ReadToEnd() } finally { $Reader.Close() }
+        }
+        catch { }
+        finally { $Response.Close() }
+    }
+    $Result
+}
+
+# Creates the index pattern of the Fluent Bit logs on @timestamp, so Discover shows them without Dashboards Management; an existing one is kept.
+function CreateDashboardsIndexPattern {
+    $Index = 'onlyoffice-fluent-bit'
+    try {
+        $Property = "$(AI_GetMsiProperty OPENSEARCH_INDEX)".Trim()
+        if ($Property) { $Index = $Property }
+        $Service = Get-Service -Name 'OpenSearchDashboards' -ErrorAction SilentlyContinue
+        if (-not $Service -or $Service.Status -ne 'Running') {
+            Write-Output "The OpenSearchDashboards service is not running, the $Index index pattern is not created; create it in Dashboards Management."
+            return
+        }
+        $Deadline = (Get-Date).AddMinutes(5)
+        while ((InvokeDashboardsRequest '/api/status').Status -ne 200) {
+            if ((Get-Date) -gt $Deadline) {
+                Write-Output "OpenSearch Dashboards does not answer, the $Index index pattern is not created; create it in Dashboards Management."
+                return
+            }
+            Start-Sleep -Seconds 10
+        }
+        # A pattern made by hand in Dashboards Management has a random id, so it is found by its title
+        $Existing = InvokeDashboardsRequest '/api/saved_objects/_find?type=index-pattern&fields=title&per_page=10000'
+        if ($Existing.Status -eq 200) {
+            $Titles = @(($Existing.Content | ConvertFrom-Json).saved_objects | ForEach-Object { $_.attributes.title })
+            if ($Titles -contains $Index) {
+                Write-Output "The $Index index pattern already exists in OpenSearch Dashboards."
+                return
+            }
+        }
+        $Body = @{ attributes = @{ title = $Index; timeFieldName = '@timestamp' } } | ConvertTo-Json -Compress
+        $Status = (InvokeDashboardsRequest "/api/saved_objects/index-pattern/$Index" 'POST' $Body).Status
+        switch ($Status) {
+            200 { Write-Output "The $Index index pattern is created in OpenSearch Dashboards." }
+            409 { Write-Output "The $Index index pattern already exists in OpenSearch Dashboards." }
+            default { Write-Output "Unable to create the $Index index pattern in OpenSearch Dashboards (HTTP $Status); create it in Dashboards Management." }
+        }
+    }
+    catch { Write-Output "WARNING: could not create the $Index index pattern in OpenSearch Dashboards: $($_.Exception.Message)" }
+}
 
 if (Get-Command -Name $FunctionName -CommandType Function -ErrorAction SilentlyContinue) {
     # Call the function dynamically

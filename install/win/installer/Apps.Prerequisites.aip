@@ -51,7 +51,6 @@
     <ROW Component="ErlangOTP" ComponentId="{C62BD613-A942-4B57-AD4D-CC2E207D8410}" Directory_="APPDIR" Attributes="4" KeyPath="ErlangOTP" Options="2"/>
     <ROW Component="FFmpegEssentials" ComponentId="{31AA8D8C-8D76-44D8-A33E-9690A887C4AC}" Directory_="APPDIR" Attributes="4" KeyPath="FFmpegEssentials" Options="2"/>
     <ROW Component="FireDaemonOpenSSL3" ComponentId="{3EC60A66-CB12-42F2-B8D5-448ECAF09D78}" Directory_="APPDIR" Attributes="4" KeyPath="FireDaemonOpenSSL3" Options="2"/>
-    <ROW Component="JavaTMSEDevelopm" ComponentId="{23EE8A55-CAE2-41A4-8ED5-4E7259F2A643}" Directory_="APPDIR" Attributes="4" KeyPath="JavaTMSEDevelopm" Options="2"/>
     <ROW Component="Microsoft.NETFrame" ComponentId="{D29A836A-C052-4A74-8337-0B08F1BB63B6}" Directory_="APPDIR" Attributes="4" KeyPath="Microsoft.NETFrame" Options="2"/>
     <ROW Component="Microsoft.NETRunti" ComponentId="{2F9582B9-BDAE-458F-8355-E32E48B1A252}" Directory_="APPDIR" Attributes="4" KeyPath="Microsoft.NETRunti" Options="2"/>
     <ROW Component="MicrosoftASP.NETCo" ComponentId="{CB054780-6694-4D93-AB67-3C86B06F9431}" Directory_="APPDIR" Attributes="4" KeyPath="MicrosoftASP.NETCo" Options="2"/>
@@ -76,7 +75,6 @@
     <ROW Feature="ErlangOTP" Title="Erlang v26.0.2 x64" Description="Erlang v26.0.2 x64" Display="27" Level="4" Attributes="16"/>
     <ROW Feature="FFmpegEssentials" Title="FFmpeg v6.0 x64" Description="FFmpeg v6.0 x64" Display="33" Level="4" Attributes="16"/>
     <ROW Feature="FireDaemonOpenSSL3" Title="FireDaemon OpenSSL 3" Description="FireDaemon OpenSSL 3" Display="43" Level="4" Attributes="0"/>
-    <ROW Feature="JavaTMSEDevelopm" Title="OpenJDK Java Development Kit 25.0.3" Description="OpenJDK Java Development Kit 25.0.3" Display="23" Level="4" Attributes="16"/>
     <ROW Feature="MainFeature" Title="MainFeature" Description="Description" Display="0" Level="1" Directory_="APPDIR" Attributes="0"/>
     <ROW Feature="Microsoft.NETFrame" Title=".NET Framework 4.8" Description=".NET Framework 4.8" Display="3" Level="4" Attributes="16"/>
     <ROW Feature="Microsoft.NETRunti" Title=".NET Runtime - 11.0.0 x64" Description=".NET Runtime - 11.0.0 x64" Display="5" Level="4" Attributes="16"/>
@@ -167,7 +165,6 @@
     <ROW Feature_="MySQLInstaller" Level="1" Condition="PreReqSearch_9 = false"/>
     <ROW Feature_="MySQLInstallerRunn" Level="1" Condition="PreReqSearch_11 = false and PreReqSearch_12 = false and PreReqSearch_13 = false and PreReqSearch_14 = false"/>
     <ROW Feature_="Node.js" Level="1" Condition="PreReqSearch_10 = false"/>
-    <ROW Feature_="JavaTMSEDevelopm" Level="1" Condition="PreReqSearch_25 = false"/>
     <ROW Feature_="OpenSearch" Level="1" Condition="PreReqSearch_16 = false"/>
     <ROW Feature_="ErlangOTP" Level="1" Condition="PreReqSearch_17 = false"/>
     <ROW Feature_="RabbitMQServer" Level="1" Condition="PreReqSearch_18 = false"/>
@@ -367,7 +364,6 @@
     <ROW Feature_="OpenSearch" Component_="OpenSearch"/>
     <ROW Feature_="OpenSearchStack" Component_="OpenSearchStack"/>
     <ROW Feature_="OpenResty" Component_="OpenResty"/>
-    <ROW Feature_="JavaTMSEDevelopm" Component_="JavaTMSEDevelopm"/>
     <ROW Feature_="PostgreSQL" Component_="PostgreSQL"/>
     <ROW Feature_="psqlODBC_x64" Component_="psqlODBC_x64"/>
     <ROW Feature_="RequiredApplication" Component_="RequiredApplication"/>
@@ -450,7 +446,6 @@
     <ROW Registry="ErlangOTP" Root="-1" Key="Software\Caphyon\Advanced Installer\Prereqs\[ProductCode]\[ProductVersion]" Name="ErlangOTP" Value="1" Component_="ErlangOTP"/>
     <ROW Registry="FFmpegEssentials" Root="-1" Key="Software\Caphyon\Advanced Installer\Prereqs\[ProductCode]\[ProductVersion]" Name="FFmpegEssentials" Value="1" Component_="FFmpegEssentials"/>
     <ROW Registry="FireDaemonOpenSSL3" Root="-1" Key="Software\Caphyon\Advanced Installer\Prereqs\[ProductCode]\[ProductVersion]" Name="FireDaemonOpenSSL3" Value="1" Component_="FireDaemonOpenSSL3"/>
-    <ROW Registry="JavaTMSEDevelopm" Root="-1" Key="Software\Caphyon\Advanced Installer\Prereqs\[ProductCode]\[ProductVersion]" Name="JavaTMSEDevelopm" Value="1" Component_="JavaTMSEDevelopm"/>
     <ROW Registry="LZMA" Root="-1" Key="Software\Caphyon\Advanced Installer\LZMA" Name="\"/>
     <ROW Registry="Manufacturer" Root="-1" Key="Software\[Manufacturer]" Name="\"/>
     <ROW Registry="Microsoft.NETFrame" Root="-1" Key="Software\Caphyon\Advanced Installer\Prereqs\[ProductCode]\[ProductVersion]" Name="Microsoft.NETFrame" Value="1" Component_="Microsoft.NETFrame"/>
@@ -493,7 +488,6 @@
     <ROW PrereqKey="ErlangOTP" DisplayName="Erlang v26.0.2 x64" VersionMin="26.0.2" SetupFileUrl="..\out\redist\otp_win64_26.0.2.exe" Location="0" ExactSize="0" WinNTVersions="Windows 9x/ME/NT/2000/XP/Vista/Windows 7/Windows 8 x86/Windows 8.1 x86/Windows 10 x86" Operator="1" ComLine="/S" BasicUiComLine="/S" NoUiComLine="/S" Options="fm" TargetName="ErlangOTP\otp_win64_26.0.2.exe" Feature="ErlangOTP"/>
     <ROW PrereqKey="FFmpegEssentials" DisplayName="FFmpeg v6.0 x64" VersionMin="6.0.0" SetupFileUrl="..\out\redist\FFmpeg_Essentials.msi" Location="0" ExactSize="0" WinNTVersions="Windows 9x/ME/NT/2000/XP/Vista/Windows 7/Windows 8 x86/Windows 8.1 x86/Windows 10 x86" Operator="1" ComLine="/quiet" BasicUiComLine="/quiet" NoUiComLine="/quiet" Options="fm" TargetName="FFmpeg Essentials\FFmpeg_Essentials.msi" Feature="FFmpegEssentials"/>
     <ROW PrereqKey="FireDaemonOpenSSL3" DisplayName="FireDaemon OpenSSL 3" VersionMin="3.3.0.0" SetupFileUrl="..\out\redist\FireDaemon-OpenSSL-x64-3.3.0.exe" Location="0" ExactSize="0" WinNTVersions="Windows 9x/ME/NT/2000/XP/Vista/Windows 7/Windows 8 x86/Windows 8.1 x86/Windows 10 x86" Operator="1" ComLine="/exenoui /qn /norestart REBOOT=ReallySuppress ADJUSTSYSTEMPATHENV=yes" BasicUiComLine="/exenoui /qn /norestart REBOOT=ReallySuppress ADJUSTSYSTEMPATHENV=yes" NoUiComLine="/exenoui /qn /norestart REBOOT=ReallySuppress ADJUSTSYSTEMPATHENV=yes" Options="fx" TargetName="FireDaemon OpenSSL 3\FireDaemon-OpenSSL-x64-3.3.0.exe" Feature="FireDaemonOpenSSL3"/>
-    <ROW PrereqKey="JavaTMSEDevelopm" DisplayName="OpenJDK Java Development Kit 25.0.3" VersionMin="25.0.3" SetupFileUrl="..\out\redist\jdk-25.0.3_windows-x64_bin.msi" Location="0" ExactSize="0" WinNTVersions="Windows 9x/ME/NT/2000/XP/Vista/Windows 7/Windows 8 x86/Windows 8.1 x86/Windows 10 x86" Operator="1" ComLine="/quiet" BasicUiComLine="/quiet" NoUiComLine="/quiet" Options="fmx" TargetName="OpenJDK_Java_Development\jdk-25.0.3_windows-x64_bin.msi" Feature="JavaTMSEDevelopm"/>
     <ROW PrereqKey="Microsoft.NETFrame" DisplayName=".NET Framework 4.8" VersionMin="4.8" SetupFileUrl="..\out\redist\ndp48-x86-x64-allos-enu.exe" Location="0" ExactSize="0" Operator="1" ComLine="/q /promptrestart" BasicUiComLine="/q /promptrestart" NoUiComLine="/q /promptrestart" Options="fm" TargetName="Microsoft .NET Framework 4.8\.net_framework_4.8.exe" Feature="Microsoft.NETFrame"/>
     <ROW PrereqKey="Microsoft.NETRunti" DisplayName=".NET Runtime - 11.0.0 x64" VersionMin="11.0" SetupFileUrl="..\out\redist\dotnet-runtime-11.0.0-win-x64.exe" Location="0" ExactSize="0" WinNTVersions="Windows 9x/ME/NT/2000/XP/Vista/Windows 7/Windows 8 x86/Windows 8.1 x86/Windows 10 x86" Operator="1" ComLine="/q /norestart" BasicUiComLine="/q /norestart" NoUiComLine="/q /norestart" Options="fm" TargetName="Microsoft .NET Runtime - 11.0.0 (x64)\dotnet-runtime-11.0.0-win-x64.exe" Feature="Microsoft.NETRunti"/>
     <ROW PrereqKey="MicrosoftASP.NETCo" DisplayName="ASP.NET Core Runtime 11.0.0 x64" VersionMin="11.0" SetupFileUrl="..\out\redist\aspnetcore-runtime-11.0.0-win-x64.exe" Location="0" ExactSize="0" WinNTVersions="Windows 9x/ME/NT/2000/XP/Vista/Windows 7/Windows 8 x86/Windows 8.1 x86/Windows 10 x86" Operator="1" ComLine="/q /norestart" BasicUiComLine="/q /norestart" NoUiComLine="/q /norestart" Options="xfm" TargetName="ASP.NET Core 11.0\aspnetcore-runtime-11.0.0-win-x64.exe" Feature="MicrosoftASP.NETCo"/>
@@ -512,7 +506,7 @@
     <ROW PrereqKey="RedisonWindows" DisplayName="Redis 7.4.0 x64" VersionMin="7.4.0" SetupFileUrl="..\out\redist\Redis-7.4.0-Windows-x64.msi" Location="0" ExactSize="0" WinNTVersions="Windows 9x/ME/NT/2000/XP/Vista/Windows 7/Windows 8 x86/Windows 8.1 x86/Windows 10 x86" Operator="1" ComLine="/quiet ADD_INSTALLFOLDER_TO_PATH=1" BasicUiComLine="/quiet ADD_INSTALLFOLDER_TO_PATH=1" NoUiComLine="/quiet ADD_INSTALLFOLDER_TO_PATH=1" Options="xf" TargetName="Redis on Windows\Redis-7.4.0-Windows-x64.msi" Feature="RedisonWindows"/>
     <ROW PrereqKey="RequiredApplication" DisplayName="Certbot v2.6.0" VersionMin="2.6.0" SetupFileUrl="..\out\redist\certbot-beta-installer-win_amd64_signed.exe" Location="0" ExactSize="0" WinNTVersions="Windows 9x/ME/NT/2000/XP/Vista/Windows 7/Windows 8 x86/Windows 8.1 x86/Windows 10 x86" Operator="1" ComLine="/S" BasicUiComLine="/S" NoUiComLine="/S" Options="xfm" TargetName="Required Application\certbot-2.6.0.exe" Feature="RequiredApplication"/>
     <ROW PrereqKey="psqlODBC_x64" DisplayName="PostgreSQL ODBC Driver v15.0 x64" SetupFileUrl="..\out\redist\psqlodbc_15_x64.msi" Location="0" ExactSize="0" WinNTVersions="Windows 9x/ME/NT/2000/XP/Vista/Windows 7/Windows 8 x86/Windows 8.1 x86/Windows 10 x86" Operator="1" ComLine="/quiet" BasicUiComLine="/quiet" NoUiComLine="/quiet" Options="xfm" TargetName="psqlodbc_15_x64.msi" Feature="psqlODBC_x64"/>
-    <ATTRIBUTE name="PrereqsOrder" value="Microsoft.NETFrame Microsoft.NETRunti MicrosoftASP.NETCo MicrosoftVisualC MicrosoftVisualC_1 MicrosoftVisualC_2 MySQLConnectorODBC MySQLInstaller MySQLInstallerRunn Node.js JavaTMSEDevelopm OpenSearch ErlangOTP RabbitMQServer RedisonWindows FFmpegEssentials RequiredApplication psqlODBC_x64 PostgreSQL OpenResty OpenSearchStack FireDaemonOpenSSL3"/>
+    <ATTRIBUTE name="PrereqsOrder" value="Microsoft.NETFrame Microsoft.NETRunti MicrosoftASP.NETCo MicrosoftVisualC MicrosoftVisualC_1 MicrosoftVisualC_2 MySQLConnectorODBC MySQLInstaller MySQLInstallerRunn Node.js OpenSearch ErlangOTP RabbitMQServer RedisonWindows FFmpegEssentials RequiredApplication psqlODBC_x64 PostgreSQL OpenResty OpenSearchStack FireDaemonOpenSSL3"/>
   </COMPONENT>
   <COMPONENT cid="caphyon.advinst.msicomp.PreReqSearchComponent">
     <ROW SearchKey="DisplayVersion" Prereq="RabbitMQServer" SearchType="2" SearchString="HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\RabbitMQ\DisplayVersion" VerMin="3.12.1" Order="2" Property="PreReqSearch_18"/>
@@ -531,7 +525,6 @@
     <ROW SearchKey="UpgradeCode_6" Prereq="psqlODBC_x64" SearchType="4" SearchString="{BBD29DF5-89F6-4B8B-BDC9-C3EA3A4AFDBB}" VerMin="15.00.0000" Order="1" Property="PreReqSearch_20"/>
     <ROW SearchKey="UpgradeCode_7" Prereq="OpenResty" SearchType="4" SearchString="{264FA774-91E5-4854-8010-4AB58CA830BD}" VerMin="1.31.9.1" Order="1" Property="PreReqSearch_22"/>
     <ROW SearchKey="UpgradeCode_8" Prereq="OpenSearchStack" SearchType="4" SearchString="{93CD82F0-18A5-4803-AC50-9A0021E92A56}" VerMin="2.0.0" Order="1" Property="PreReqSearch_24"/>
-    <ROW SearchKey="UpgradeCode_9" Prereq="JavaTMSEDevelopm" SearchType="1" SearchString="HKLM\SOFTWARE\JavaSoft\JDK" VerMin="25.0.3" Order="1" Property="PreReqSearch_25"/>
     <ROW SearchKey="Version" Prereq="MicrosoftVisualC" SearchType="2" SearchString="HKLM\SOFTWARE\Microsoft\DevDiv\VC\Servicing\12.0\RuntimeMinimum\Version" VerMin="12.0.40649" Order="2" Property="PreReqSearch_4"/>
     <ROW SearchKey="Version_1" Prereq="MicrosoftVisualC_1" SearchType="2" SearchString="HKLM\SOFTWARE\Microsoft\DevDiv\VC\Servicing\14.0\RuntimeMinimum\Version" VerMin="14.26.28720" Order="2" Property="PreReqSearch_5"/>
     <ROW SearchKey="Version_2" Prereq="MicrosoftVisualC_2" SearchType="2" SearchString="HKLM\SOFTWARE\Microsoft\DevDiv\VC\Servicing\14.0\RuntimeMinimum\Version" VerMin="14.26.28720" Order="2" Property="PreReqSearch_7"/>

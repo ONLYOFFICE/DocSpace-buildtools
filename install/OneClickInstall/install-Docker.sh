@@ -155,10 +155,23 @@ EXTERNAL_PORT="80"
 EXTERNAL_PORT_HTTPS="443"
 ARGS_SCRIPT="install-Docker-args.sh"
 DOWNLOAD_URL_PREFIX="https://download.${PACKAGE_SYSNAME}.com/${PRODUCT}"
-GIT_BRANCH=$(echo "$@" | grep -oP '(?<=-gb )\S+' | tail -n 1)
-LOCAL_SCRIPTS=$(echo "$@" | grep -oP '(?<=-ls |--localscripts )\S+' | tail -n 1)
-OFFLINE_INSTALLATION="$(echo "$@" | grep -oP '(?<=-off |--offline )\S+' | tail -n 1)"
-OFFLINE_INSTALLATION="${OFFLINE_INSTALLATION:-false}"
+GIT_BRANCH=""
+LOCAL_SCRIPTS=""
+OFFLINE_INSTALLATION="false"
+
+# A failed start is reported at the end: the steps after it save the generated secrets and wait for the database migration
+START_FAILED="false"
+
+# These choose where the parts below come from, so they are read before install-Docker-args.sh parses all the arguments
+for ((ARGUMENT_INDEX = 1; ARGUMENT_INDEX < $#; ARGUMENT_INDEX++)); do
+	VALUE_INDEX=$((ARGUMENT_INDEX + 1))
+	# Only the values of these three are assigned, the passwords among the arguments would show in the xtrace output
+	case "${!ARGUMENT_INDEX}" in
+		-gb | --gitbranch ) GIT_BRANCH="${!VALUE_INDEX}" ;;
+		-ls | --localscripts ) LOCAL_SCRIPTS="${!VALUE_INDEX}" ;;
+		-off | --offline ) OFFLINE_INSTALLATION="${!VALUE_INDEX}" ;;
+	esac
+done
 
 if [[ -n "${GIT_BRANCH:-}" ]]; then
   DOWNLOAD_URL_PREFIX="https://raw.githubusercontent.com/${PACKAGE_SYSNAME^^}/${LEGACY_PRODUCT}-buildtools/${GIT_BRANCH}/install/OneClickInstall"
@@ -1265,6 +1278,35 @@ install_fluent_bit () {
 	fi
 }
 
+# Creates the index pattern of the Fluent Bit logs on @timestamp, so Discover shows them without Dashboards Management; an existing one is kept
+setup_dashboards_index_pattern () {
+	local CONTAINER INDEX="${OPENSEARCH_INDEX:-"${PACKAGE_SYSNAME}-fluent-bit"}" URL="http://localhost:5601/dashboards" STATUS DEADLINE=$((SECONDS + 300))
+	CONTAINER=$(get_env_parameter "DASHBOARDS_CONTAINER_NAME" | sed "s/\${CONTAINER_PREFIX}/${PACKAGE_SYSNAME}-/g")
+	echo -n "Creating the ${INDEX} index pattern in Dashboards... "
+
+	# The Dashboards image ships curl for its health check
+	until docker exec "${CONTAINER}" curl -sf -o /dev/null --max-time 10 "${URL}/api/status" >/dev/null 2>&1; do
+		[ "${SECONDS}" -lt "${DEADLINE}" ] || { echo "skipped, Dashboards does not answer; create it in Dashboards Management"; return 0; }
+		sleep 10
+	done
+
+	# A pattern made by hand in Dashboards Management has a random id, so it is found by its title
+	if docker exec "${CONTAINER}" curl -sf --max-time 30 "${URL}/api/saved_objects/_find?type=index-pattern&fields=title&per_page=10000" 2>/dev/null \
+		| tr -d ' \n' | grep -qF "\"title\":\"${INDEX}\""; then
+		echo "already exists"
+		return 0
+	fi
+
+	STATUS=$(docker exec "${CONTAINER}" curl -s -o /dev/null -w '%{http_code}' --max-time 30 -X POST "${URL}/api/saved_objects/index-pattern/${INDEX}" \
+		-H 'osd-xsrf: true' -H 'Content-Type: application/json' \
+		-d "{\"attributes\":{\"title\":\"${INDEX}\",\"timeFieldName\":\"@timestamp\"}}")
+	case "${STATUS}" in
+		200) echo "OK" ;;
+		409) echo "already exists" ;;
+		*) echo "skipped, HTTP ${STATUS:-none}; create it in Dashboards Management" ;;
+	esac
+}
+
 # Waits for the container that runs ASC.Migration.Runner (healthy for standalone/stack, exit code 0 for migration-runner): a restart mid-migration breaks the schema for good.
 wait_for_migration () {
 	local CONTAINER="$1" STATE RESULT RUNNER_SEEN="" DEADLINE=$((SECONDS + 1800))
@@ -1334,20 +1376,20 @@ install_product () {
 
 			if [ "$LOCAL_CONTAINER_TAG" != "$DOCKER_TAG" ]; then
 				# (DS v3.7.0) Remove legacy service containers after renaming
-				# (DS v4.1.0) socket: Socket.IO moved into ASC.Web.Studio
-				for _svc in "files-services" "backup-background-tasks" "ai-service" "socket"; do
-					docker ps -q --filter "name=^${PACKAGE_SYSNAME}-${_svc}$" | xargs -r docker rm -f
+				# (DS v4.1.0) socket: Socket.IO moved into ASC.Web.Studio; java-services: Identity of the stack moved into ASC.Monolith
+				for _svc in "files-services" "backup-background-tasks" "ai-service" "socket" "java-services"; do
+					docker ps -aq --filter "name=^${PACKAGE_SYSNAME}-${_svc}$" | xargs -r docker rm -f
 				done
 
 				if [ "${DEPLOYMENT_MODE}" = "stack" ]; then
 					${DOCKER_COMPOSE} -f ${BASE_DIR}/apps-stack.yml -f ${BASE_DIR}/proxy.yml down
 					if [ "${ACTUAL_CONTAINER}" = "${PACKAGE_SYSNAME}-api" ]; then
-						docker ps -a --no-trunc --format '{{.ID}} {{.Image}}' | grep ":${LOCAL_CONTAINER_TAG}$" | awk -v original="${DS_ORIGINAL_ID}" '$1 != original {print $1}' | xargs -r docker rm -f
+						docker ps -a --no-trunc --format '{{.ID}} {{.Image}}' | grep -E "[ /]${PACKAGE_SYSNAME}/[^/]+:${LOCAL_CONTAINER_TAG}$" | awk -v original="${DS_ORIGINAL_ID}" '$1 != original {print $1}' | xargs -r docker rm -f
 					fi
 				else
 					compose_with_document_server_mounts "${COMPOSE_FILES[@]}" down
 				fi
-				docker images --format "{{.Repository}}:{{.Tag}}" | grep ":${LOCAL_CONTAINER_TAG}$" | xargs -r docker rmi
+				docker images --format "{{.Repository}}:{{.Tag}}" | grep -E "(^|/)${PACKAGE_SYSNAME}/[^/]+:${LOCAL_CONTAINER_TAG}$" | xargs -r docker rmi
 			fi
 		fi
 
@@ -1366,18 +1408,19 @@ install_product () {
 		chown_app_volumes || exit 1
 
 		if [ "${DEPLOYMENT_MODE}" = "stack" ]; then
-			${DOCKER_COMPOSE} -f "${BASE_DIR}/apps-stack.yml" up -d
-			${DOCKER_COMPOSE} -f "${BASE_DIR}/proxy.yml" up -d
+			${DOCKER_COMPOSE} -f "${BASE_DIR}/apps-stack.yml" up -d || START_FAILED="true"
+			${DOCKER_COMPOSE} -f "${BASE_DIR}/proxy.yml" up -d || START_FAILED="true"
 			wait_for_migration "${CONTAINER_NAME}"
 			remove_per_service_event_bus_queues
 		else
+			# A failure is reported by the start of COMPOSE_FILES below, which hold the same file
 			${DOCKER_COMPOSE} -f "${BASE_DIR}/migration-runner.yml" up -d
 
 			if [[ -n $(docker ps -aq --filter "name=^${PACKAGE_SYSNAME}-migration-runner$") ]]; then
 				wait_for_migration "${PACKAGE_SYSNAME}-migration-runner"
 			fi
 
-			compose_with_document_server_mounts "${COMPOSE_FILES[@]}" up -d
+			compose_with_document_server_mounts "${COMPOSE_FILES[@]}" up -d || START_FAILED="true"
 		fi
 
 		chown_app_volumes || exit 1
@@ -1520,7 +1563,7 @@ install_standalone () {
 
 			if [ "$LOCAL_CONTAINER_TAG" != "$DOCKER_TAG" ]; then
 				compose_with_document_server_mounts "${COMPOSE_FILES[@]}" rm -sf "${PACKAGE_SYSNAME}-${PRODUCT}"
-				docker images --format "{{.Repository}}:{{.Tag}}" | grep ":${LOCAL_CONTAINER_TAG}$" | xargs -r docker rmi
+				docker images --format "{{.Repository}}:{{.Tag}}" | grep -E "(^|/)${PACKAGE_SYSNAME}/[^/]+:${LOCAL_CONTAINER_TAG}$" | xargs -r docker rmi
 			fi
 		fi
 
@@ -1800,24 +1843,33 @@ start_installation () {
 	if [ "${DEPLOYMENT_MODE}" = "standalone" ]; then
 		install_standalone
 	else
-		install_elasticsearch
+		install_elasticsearch || START_FAILED="true"
 
-		install_fluent_bit
+		install_fluent_bit || { INSTALL_FLUENT_BIT="false"; echo "Warning: failed to download or start Fluent Bit and OpenSearch Dashboards, the logs are not collected" >&2; }
 
-		install_mysql_server
+		install_mysql_server || START_FAILED="true"
 
-		install_rabbitmq
+		install_rabbitmq || START_FAILED="true"
 
-		install_redis
+		install_redis || START_FAILED="true"
 
-		install_document_server
+		install_document_server || START_FAILED="true"
 
 		install_product
+
+		if [ "$INSTALL_FLUENT_BIT" == "true" ]; then
+			setup_dashboards_index_pattern
+		fi
 	fi
 
 	# Also clear this when a resumed installation is detected as an update.
 	if [ "${INSTALL_PRODUCT}" = true ] && [ -d "${BASE_DIR}/.docs-restore" ]; then
 		rm -f "${BASE_DIR}/.docs-restore/apps-stopped" || exit 1
+	fi
+
+	if [ "${START_FAILED}" = "true" ]; then
+		echo "Error: some services of ${PRODUCT_NAME} failed to download or start, see the messages above" >&2
+		exit 1
 	fi
 
 	echo ""

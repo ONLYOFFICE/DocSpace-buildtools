@@ -3,7 +3,7 @@
 ONLYOFFICE Apps for Windows Server is installed from two EXE files:
 
 - `ONLYOFFICE_Apps_<Edition>_Win-install.exe` (Community, Enterprise or Developer): ONLYOFFICE Apps with ONLYOFFICE Docs of the
-  same edition; it also installs the missing third-party components (.NET, Java, Node.js, MySQL, PostgreSQL, RabbitMQ, Redis,
+  same edition; it also installs the missing third-party components (.NET, Node.js, MySQL, PostgreSQL, RabbitMQ, Redis,
   OpenResty, OpenSearch and others).
 - `ONLYOFFICE_Apps_Prerequisites_Win-install.exe`: the same third-party components packed inside the EXE, for servers without
   internet access.

@@ -20,7 +20,7 @@ export DEBIAN_FRONTEND=noninteractive
 
 # ======= Utils =======
 rm_rf(){ echo "[DEL] $*"; sudo rm -rf "$@" & }
-printLine() { printf '%*s\n' 80 | tr ' ' "$1"; }
+printLine() { printf '%80s\n' '' | tr ' ' "$1"; }
 formatByteCount() { numfmt --to=iec-i --suffix=B "$1"; }
 getAvailableSpace() { df --output=avail -B1 -l / | awk 'NR==2{print $1}'; }
 execAndMeasure(){ local b=$(getAvailableSpace); $1; printSavedSpace $b "$2"; }

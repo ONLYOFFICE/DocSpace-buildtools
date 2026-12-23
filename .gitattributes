@@ -1,3 +1,4 @@
-# Shell scripts must use LF so they run inside Linux containers without conversion.
+# Shell scripts and .env files must use LF so they work on Linux without conversion.
 *.sh text eol=lf
 *.envsh text eol=lf
+.env text eol=lf

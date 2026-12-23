@@ -99,7 +99,7 @@ case "${1:-}" in
             || echo "::warning title=External ports::Could not save the TCP listeners before the install"
         run_in_guest /bin/bash "$REPO_DIR/tests/vagrant/install.sh" "${ARGS[@]}"
         ;;
-    healthcheck|external-ports|uninstall)
+    healthcheck|external-ports|uninstall|dashboards-credentials)
         run_in_guest /bin/bash "$REPO_DIR/tests/vagrant/post-install.sh" "$1"
         ;;
     logs)
@@ -112,7 +112,7 @@ case "${1:-}" in
         if [[ "$GUEST_DISTRO" == centos ]]; then docker rm -f "${MACHINE}-rootfs" 2>/dev/null || true; fi
         ;;
     *)
-        echo "Usage: $0 {boot|install|healthcheck|external-ports|uninstall|logs|cleanup}" >&2
+        echo "Usage: $0 {boot|install|healthcheck|external-ports|uninstall|dashboards-credentials|logs|cleanup}" >&2
         exit 1
         ;;
 esac

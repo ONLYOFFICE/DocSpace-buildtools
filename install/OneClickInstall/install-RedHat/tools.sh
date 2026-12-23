@@ -98,14 +98,10 @@ MYSQL_DISTR_NAME="el"
 MYSQL_REPO_REV="$REV"
 OPENRESTY_DISTR_NAME=${DIST/redhat/rhel}
 REDIS_PACKAGE=$( [[ "$REV" == "8" || "$REV" == "10" ]] && echo "valkey" || echo "redis" )
-RABBIT_DIST_NAME=$( [[ "$REV" == "10" ]] && echo "el" || echo "$DIST" )
 RABBIT_DIST_VER=$( [[ "$REV" == "10" ]] && echo "9" || echo "$REV" )
-ERLANG_DIST_NAME=$( [[ "$REV" == "10" ]] && echo "el" || echo "$DIST" )
-ERLANG_DIST_VER=$( [[ "$REV" == "10" ]] && echo "9" || echo "$REV" )
 
 if [ "$REV" = "10" ]; then
   OPENRESTY_REV="9"
-  DNF_NOGPG="--nogpgcheck"
 fi
 
 if [ "$DIST" == "fedora" ]; then
@@ -117,9 +113,6 @@ if [ "$DIST" == "fedora" ]; then
 	OPENRESTY_REV=$([ "$REV" -ge 37 ] && echo 36 || echo "$REV")
 fi
 
-# Disable Cockpit to free 9090 for identity-api.
-systemctl list-sockets | awk '$1 ~ /:9090$/ && $2 ~ /cockpit/ {print $2; exit}' | xargs -r systemctl disable --now 2>/dev/null || true
-
 # Check unsupported CentOS/Fedora releases.
 if { [[ "${DIST}" == "centos" && "${REV}" -lt 9 ]] || \
      [[ "${DIST}" == "redhat" && "${REV}" -lt 8 ]] || \
@@ -128,6 +121,9 @@ if { [[ "${DIST}" == "centos" && "${REV}" -lt 9 ]] || \
     echo "Please consider upgrading your operating system or using a Docker installation."
     exit 1
 fi
+
+# Disable Cockpit to free 9090 for identity-api.
+systemctl list-sockets | awk '$1 ~ /:9090$/ && $2 ~ /cockpit/ {print $2; exit}' | xargs -r systemctl disable --now 2>/dev/null || true
 
 # A dependency can upgrade openssl-libs past the version the installed OpenSSH was built for; sshd then drops every new connection
 openssh_openssl_mismatch () {
@@ -157,6 +153,95 @@ enable_rabbitmq_feature_flags () {
 	else
 		echo "Warning: RabbitMQ is not running, so its feature flags cannot be enabled before the upgrade; if it fails to start after the update, see /var/log/rabbitmq" >&2
 	fi
+}
+
+# Saves a key file to the given path only when it holds just the pinned primary key and no secret key
+save_pinned_key () {
+	local KEY_URL="$1" KEY_FINGERPRINT="$2" KEY_PATH="$3" KEY_FILE EXIT_CODE=0
+	command -v gpg >/dev/null 2>&1 || ${package_manager} -y install gnupg2
+	KEY_FILE="$(mktemp)"
+	if ! { [ -n "${KEY_FINGERPRINT}" ] && curl -fsSL --retry 3 --connect-timeout 30 --max-time 120 "${KEY_URL}" -o "${KEY_FILE}" \
+		&& [ "$(gpg --show-keys --with-colons "${KEY_FILE}" 2>/dev/null | awk -F: '/^sec:/ {print "secret"; next} /^pub:/ {primary=1; next} primary && /^fpr:/ {print $10; primary=0}' | sort | xargs)" = "${KEY_FINGERPRINT}" ] \
+		&& install -m 644 "${KEY_FILE}" "${KEY_PATH}"; }; then
+		echo "ERROR: the signing key ${KEY_URL} could not be downloaded or is not the expected one" >&2
+		EXIT_CODE=1
+	fi
+	rm -f "${KEY_FILE}"
+	return "${EXIT_CODE}"
+}
+
+# Imports an rpm signing key only when the key file holds just the pinned primary key
+import_pinned_rpm_key () {
+	local KEY_FILE EXIT_CODE=0
+	KEY_FILE="$(mktemp)"
+	if save_pinned_key "$1" "$2" "${KEY_FILE}"; then
+		rpm --import "${KEY_FILE}" || { echo "ERROR: the signing key $1 could not be imported" >&2; EXIT_CODE=1; }
+	else
+		EXIT_CODE=1
+	fi
+	rm -f "${KEY_FILE}"
+	return "${EXIT_CODE}"
+}
+
+# Adds the RabbitMQ repository of the official RabbitMQ mirrors, which replace packagecloud: it stopped at RabbitMQ 3.13 and Erlang 26.2.5.4, and from 2026-12-18 its setup script listed two unknown keys
+add_rabbitmq_repo () {
+	local KEY_PACKAGE
+	# The old packagecloud files may list the unknown keys, so they go before anything else can fail
+	rm -f /etc/yum.repos.d/rabbitmq_rabbitmq-server.repo /etc/yum.repos.d/rabbitmq_erlang.repo
+	# packagecloud's script imported these two unknown keys into the rpm database from 2026-12-18 on, where they would vouch for packages of any repository
+	for KEY_PACKAGE in gpg-pubkey-d12966c7 gpg-pubkey-12c9394a; do
+		! rpm -q "${KEY_PACKAGE}" >/dev/null 2>&1 || rpm -e --allmatches "${KEY_PACKAGE}" || { echo "Error: the unknown key ${KEY_PACKAGE} could not be removed from the rpm database" >&2; return 1; }
+	done
+	# The mirrors also hold RabbitMQ 4, which needs Erlang 27 or later: RabbitMQ stays on 3.x, and its Erlang major in add_erlang_repo moves with it
+	add_rabbitmq_mirror_repo rabbitmq-server "rabbitmq/el/$1/noarch" "rabbitmq-server-3.*" \
+		"cloudsmith.rabbitmq-server.9F4587F226208342.key" "C072C9604725BAA218E1F2479F4587F226208342"
+}
+
+# Adds the Erlang repository of the official RabbitMQ mirrors after add_rabbitmq_repo, limited to the Erlang major that RabbitMQ 3.13 supports
+add_erlang_repo () {
+	add_rabbitmq_mirror_repo erlang "erlang/el/$1/\$basearch" "erlang-26.*" \
+		"cloudsmith.rabbitmq-erlang.E495BB49CC4BBE5B.key" "A16A42516F6A691BC1FF5621E495BB49CC4BBE5B"
+}
+
+# Adds a repository of the official RabbitMQ mirrors whose metadata and packages are checked with its pinned key; the repository ids of packagecloud are kept, so hosts that installed from packagecloud see the same repository
+add_rabbitmq_mirror_repo () {
+	local REPO_NAME="$1" REPO_PATH="$2" REPO_PACKAGES="$3" KEY_NAME="$4" KEY_FINGERPRINT="$5" KEY_PATH="/etc/pki/rpm-gpg/RPM-GPG-KEY-rabbitmq_${1}"
+	save_pinned_key "https://github.com/rabbitmq/signing-keys/releases/download/3.0/${KEY_NAME}" "${KEY_FINGERPRINT}" "${KEY_PATH}" || return 1
+	rpm --import "${KEY_PATH}" || return 1
+	cat > "/etc/yum.repos.d/rabbitmq_${REPO_NAME}.repo" <<EOF || return 1
+[rabbitmq_${REPO_NAME}]
+name=rabbitmq_${REPO_NAME}
+baseurl=https://yum1.rabbitmq.com/${REPO_PATH}
+        https://yum2.rabbitmq.com/${REPO_PATH}
+includepkgs=${REPO_PACKAGES}
+repo_gpgcheck=1
+gpgcheck=1
+enabled=1
+gpgkey=file://${KEY_PATH}
+sslverify=1
+sslcacert=/etc/pki/tls/certs/ca-bundle.crt
+metadata_expire=300
+EOF
+	# The keyring of the repository may still hold the packagecloud keys and the unknown ones, so it is built again from the pinned key
+	rm -rf "/var/cache/dnf/rabbitmq_${REPO_NAME}-"*/pubring
+	# Imports the metadata key into the keyring of the repository, as later queries run without -y
+	dnf -q makecache -y --disablerepo='*' --enablerepo="rabbitmq_${REPO_NAME}"
+}
+
+# Runs the given install command on a package downloaded from a URL, only when the package carries a valid signature of an imported key
+install_signed_rpm () {
+	local PACKAGE_URL="$1" PACKAGE_DIR PACKAGE_FILE EXIT_CODE=0
+	shift
+	PACKAGE_DIR="$(mktemp -d)"
+	PACKAGE_FILE="${PACKAGE_DIR}/${PACKAGE_URL##*/}"
+	if curl -fsSL "${PACKAGE_URL}" -o "${PACKAGE_FILE}" && rpmkeys -D "_pkgverify_level all" --checksig "${PACKAGE_FILE}" >/dev/null; then
+		"$@" "${PACKAGE_FILE}" || EXIT_CODE=$?
+	else
+		echo "ERROR: ${PACKAGE_URL} could not be downloaded or is not signed with a trusted key" >&2
+		EXIT_CODE=1
+	fi
+	rm -rf "${PACKAGE_DIR}"
+	return "${EXIT_CODE}"
 }
 
 # install-preq.sh moves the localhost rules of PostgreSQL to scram-sha-256, which refuses a role created earlier with an md5 hash, so the Docs password is set again and stored as SCRAM

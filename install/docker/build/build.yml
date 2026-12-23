@@ -195,13 +195,6 @@ services:
       target: dotnet-services
     image: "${REPO}/${DOCKER_IMAGE_PREFIX}-dotnet:${DOCKER_TAG}"
 
-  onlyoffice-java-services:
-    build:
-      context:  ./
-      dockerfile: "${DOCKERFILE}"
-      target: java-services
-    image: "${REPO}/${DOCKER_IMAGE_PREFIX}-java:${DOCKER_TAG}"
-
   onlyoffice-node-services:
     build:
       context:  ./

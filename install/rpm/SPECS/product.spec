@@ -39,8 +39,6 @@ BuildRequires:  (nodejs(engine) >= %{node_version}.0 with /usr/bin/node)
 BuildRequires:  yarn
 BuildRequires:  dotnet-sdk-%{dotnet_version}
 BuildRequires:  unzip
-BuildRequires:  java-%{java_version}-openjdk-headless
-BuildRequires:  maven
 BuildRequires:  python3
 BuildRequires:  rsync
 

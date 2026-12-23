@@ -104,10 +104,10 @@ if [ "$DIST" = "debian" ] && [ "$(apt-cache search ttf-mscorefonts-installer | w
 		echo "deb http://deb.debian.org/debian/ $DISTRIB_CODENAME main contrib" >> /etc/apt/sources.list
 fi
 
-# Temporary OpenResty/OpenSearch apt-sequoia policy extension until 2027-02-01.
-if [ "$DISTRIB_CODENAME" = "trixie" ]; then
-    install -D /usr/share/apt/default-sequoia.config /etc/crypto-policies/back-ends/apt-sequoia.config
-    sed -i 's/2026-02-01/2027-02-01/' /etc/crypto-policies/back-ends/apt-sequoia.config
+# Earlier runs moved the SHA-1 cut-off of apt on Debian 13 to 2027-02-01 for the old OpenResty key; its trixie dist below has a newer key, so that copy of the policy goes unless the admin changed it
+APT_SEQUOIA_CONFIG="/etc/crypto-policies/back-ends/apt-sequoia.config"
+if [ -f "${APT_SEQUOIA_CONFIG}" ] && sed 's/2026-02-01/2027-02-01/' /usr/share/apt/default-sequoia.config 2>/dev/null | cmp -s - "${APT_SEQUOIA_CONFIG}"; then
+    rm -f "${APT_SEQUOIA_CONFIG}"
 fi
 
 apt-get -y update
@@ -269,19 +269,23 @@ if [ "$DIST" = "ubuntu" ] && { [ "${PRESERVE_DOCS}" = false ] || ! package_insta
 	apt-get -o DPkg::Lock::Timeout=60 -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/redis.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 --allow-releaseinfo-change -y update
 fi
 
-curl -fsSL https://openresty.org/package/pubkey.gpg | gpg --batch --yes --dearmor -o /usr/share/keyrings/openresty.gpg
-# The repository is trusted only through this key, so refuse a key with any other fingerprint
-[ "$(gpg --show-keys --with-colons /usr/share/keyrings/openresty.gpg | awk -F: '/^pub:/ {primary=1; next} primary && /^fpr:/ {print $10; primary=0}' | sort | xargs)" = "E52218E7087897DC6DEA6D6D97DB7443D5EDEB74" ] || { echo "ERROR: unexpected OpenResty signing key" >&2; exit 1; }
-# Temporary OpenResty codename fallback for Debian 13 and Ubuntu 26.04.
-OPENRESTY_CODENAME=$([ "${DISTRIB_CODENAME}" = "trixie" ] && echo "bookworm" || echo "${DISTRIB_CODENAME/resolute/noble}")
+# The trixie dist is signed with the newer OpenResty key, the other dists still with the old one
+if [ "${DISTRIB_CODENAME}" = "trixie" ]; then
+	OPENRESTY_KEY="pubkey2.gpg"; OPENRESTY_KEY_FINGERPRINT="4B35DCD2EA45C4E0783135BC8094BE9C9F4696A1"
+else
+	OPENRESTY_KEY="pubkey.gpg"; OPENRESTY_KEY_FINGERPRINT="E52218E7087897DC6DEA6D6D97DB7443D5EDEB74"
+fi
+OPENRESTY_KEY_TMP=$(mktemp)
+curl -fsSL "https://openresty.org/package/${OPENRESTY_KEY}" | gpg --batch --yes --dearmor -o "${OPENRESTY_KEY_TMP}"
+# The repository is trusted only through this key, so a key with any other fingerprint never reaches the keyring
+[ "$(gpg --show-keys --with-colons "${OPENRESTY_KEY_TMP}" | awk -F: '/^pub:/ {primary=1; next} primary && /^fpr:/ {print $10; primary=0}' | sort | xargs)" = "${OPENRESTY_KEY_FINGERPRINT}" ] \
+	|| { rm -f "${OPENRESTY_KEY_TMP}"; echo "ERROR: unexpected OpenResty signing key" >&2; exit 1; }
+install -m 644 "${OPENRESTY_KEY_TMP}" /usr/share/keyrings/openresty.gpg
+rm -f "${OPENRESTY_KEY_TMP}"
+# Temporary OpenResty codename fallback for Ubuntu 26.04, which has no dist yet.
+OPENRESTY_CODENAME="${DISTRIB_CODENAME/resolute/noble}"
 OPENRESTY_REPO_PATH="${DIST}"; [ "$ARCH" = "arm64" ] && OPENRESTY_REPO_PATH="arm64/${DIST}"
 echo "deb [signed-by=/usr/share/keyrings/openresty.gpg] https://openresty.org/package/${OPENRESTY_REPO_PATH} ${OPENRESTY_CODENAME} $([ "$DIST" = "ubuntu" ] && echo "main" || echo "openresty" )" | tee /etc/apt/sources.list.d/openresty.list
-
-# Add Java repo.
-curl -fsSL https://packages.adoptium.net/artifactory/api/gpg/key/public | gpg --batch --yes --dearmor -o /usr/share/keyrings/adoptium.gpg
-echo "deb [signed-by=/usr/share/keyrings/adoptium.gpg] https://packages.adoptium.net/artifactory/deb $DISTRIB_CODENAME main" | tee /etc/apt/sources.list.d/adoptium.list
-chmod 644 /usr/share/keyrings/adoptium.gpg
-JAVA_VERSION="25"
 
 # Set up msttcorefonts.
 echo ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula select true | debconf-set-selections
@@ -320,7 +324,6 @@ apt-get "${DOCS_APT_OPTIONS[@]}" install -o DPkg::options::="${DPKG_CONF_OPTION}
 				"${MYSQL_PACKAGES[@]}" \
 				redis-server \
 				rabbitmq-server \
-				temurin-${JAVA_VERSION}-jre \
 				ffmpeg 
 
 if [ "$INSTALLATION_TYPE" != "community" ] && [ "${PRESERVE_DOCS}" = false ]; then
@@ -354,10 +357,6 @@ else
 		systemctl restart opensearch || true
 	fi
 fi
-
-# Set Java ${JAVA_VERSION} as the default version
-JAVA_PATH=$(find /usr/lib/jvm/ -name "java" -path "*temurin-${JAVA_VERSION}*" | head -1)
-update-alternatives --install /usr/bin/java java "$JAVA_PATH" 100 && update-alternatives --set java "$JAVA_PATH"
 
 if [ "${INSTALL_FLUENT_BIT}" == "true" ]; then
 	curl -fsSL https://packages.fluentbit.io/fluentbit.key | gpg --dearmor > /usr/share/keyrings/fluentbit-keyring.gpg
