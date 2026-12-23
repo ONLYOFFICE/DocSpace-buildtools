@@ -238,10 +238,9 @@ docker buildx bake -f build/build.hcl
 # a single group
 docker buildx bake -f build/build.hcl dotnet-services
 docker buildx bake -f build/build.hcl node-services
-docker buildx bake -f build/build.hcl java-services
 ```
 
-Build groups: `default` (all), `dotnet-services`, `node-services`, `java-services`.
+Build groups: `default` (all), `dotnet-services` (with the Java Identity images), `node-services`, `standalone-services`.
 
 ## Database
 
