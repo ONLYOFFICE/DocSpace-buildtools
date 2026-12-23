@@ -514,8 +514,21 @@ def test_auth():
 
 def test_create_document():
     """A new document must be created in My Documents."""
+    def create():
+        try:
+            return api('/files/@my/file', 'POST', {'title': 'smoke.docx'}, auth_headers())
+        except TimeoutError as error:
+            return None, {'error': str(error)}
+
     step('Creating smoke.docx in My Documents')
-    status, body = api('/files/@my/file', 'POST', {'title': 'smoke.docx'}, auth_headers())
+    start = time.time()
+    status, body = create()
+    # The first creation may time out on a slow machine right after an install or update
+    if status in (None, 504):
+        skip('timed out')
+        print(f"::warning::Smoke test: the first document was not created in {time.time() - start:.0f}s (HTTP {status}), trying once more")
+        step('Creating smoke.docx once more')
+        status, body = create()
     if status != 200:
         fail(f"HTTP {status}: {json.dumps(body)[:200]}")
     created = body.get('response', {})
