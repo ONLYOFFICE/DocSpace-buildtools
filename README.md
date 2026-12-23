@@ -194,7 +194,7 @@ Docker-based migrations are handled by `migration-runner.yml` Compose service.
 | `main-build.yml` | Multi-arch Docker build (dotnet, node, java) |
 | `build_packages.yml` | DEB/RPM package building |
 | `config-build.yml` | Configuration-triggered builds (its event is ignored: `cron-build.yml` collects the pushes) |
-| `cron-build.yml` | Scheduled builds: changed branches at 08, 11, 14, 17 UTC, all branches at 20:00 UTC |
+| `cron-build.yml` | Scheduled builds of the changed branches at 08, 11, 14, 17 and 20 UTC; the 20:00 UTC run also repeats failed builds and builds packages |
 | `release-docker.yaml` | Production release automation |
 | `offline-release.yml` | Offline package building |
 | `oci-release.yml` | Container registry release |

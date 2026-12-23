@@ -1,9 +1,11 @@
 name: Build Docker
 
+# cron-build.yml reads the branches from this name
 run-name: >-
   Build Docker
   ${{ github.event.action == 'cron-trigger-action'    && '[Cron]'    ||
       github.event.action == 'daytime-trigger-action' && '[Daytime]' || '' }}
+  ${{ github.event.client_payload.branches && join(github.event.client_payload.branches, ' ') || '' }}
 
 on:
   workflow_dispatch:
