@@ -2,10 +2,8 @@ name: Build Docker
 
 run-name: >-
   Build Docker
-  ${{ github.event.action == 'cron-trigger-action'   && '[Cron]'   ||
-      github.event.action == 'config-trigger-action' && '[Config]' ||
-      github.event.action == 'client-trigger-action' && '[Client]' ||
-      github.event.action == 'server-trigger-action' && '[Server]' || '' }}
+  ${{ github.event.action == 'cron-trigger-action'    && '[Cron]'    ||
+      github.event.action == 'daytime-trigger-action' && '[Daytime]' || '' }}
 
 on:
   workflow_dispatch:
@@ -27,12 +25,11 @@ on:
         required: false
         type: string
 
+  # Pushes do not start a build: cron-build.yml sends the changed branches on schedule
   repository_dispatch:
     types:
       - cron-trigger-action
-      - config-trigger-action
-      - client-trigger-action
-      - server-trigger-action
+      - daytime-trigger-action
 
 env:
   DOCKER_PATH: "/install/docker"

@@ -140,8 +140,8 @@ docker compose --env-file .env -f apps.yml -f build/dev/apps.overcome.yml up -d
 |----------|---------|
 | `main-build.yml` | Multi-arch Docker build (dotnet + node + java) |
 | `build_packages.yml` | DEB/RPM packages |
-| `config-build.yml` | Config-triggered builds |
-| `cron-build.yml` | Nightly scheduled builds |
+| `config-build.yml` | Config-triggered builds (its event is ignored: `cron-build.yml` collects the pushes) |
+| `cron-build.yml` | Scheduled builds: changed branches at 08, 11, 14, 17 UTC, all branches at 20:00 UTC |
 | `release-docker.yaml` | Production release |
 | `offline-release.yml` | Offline package build |
 | `oci-release.yml` | Container registry release |
