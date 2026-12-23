@@ -21,6 +21,10 @@ jobs:
         run: |
           echo "branches=$(git ls-remote --heads origin | grep -Po 'refs/heads/\K((release|hotfix)/v[0-9][^ ]*|develop)' | xargs)" >> $GITHUB_OUTPUT
 
+      - name: Check Branches
+        if: ${{ !steps.list-branches.outputs.branches }}
+        run: echo "::error::No branches found, see the List Branches step" && exit 1
+
       # Saved at the end of a successful job only, so a failed run leaves its branches to the next one
       - name: Restore Built Sources
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -31,14 +35,16 @@ jobs:
 
       - name: Find Changed Branches
         id: changed-branches
+        continue-on-error: ${{ env.NIGHTLY == 'true' }} # The nightly steps do not need the result
         env:
           BRANCHES: ${{ steps.list-branches.outputs.branches }}
         run: |
-          # Each line is a hash of the sources and the branch; for buildtools only the directories that go into the images count
+          # Each line is a hash of the sources and the branch; for buildtools only the paths that go into the images count
           {
             for REPO in DocSpace-server DocSpace-client; do git ls-remote --heads "https://github.com/ONLYOFFICE/${REPO}"; done
             for BRANCH in ${BRANCHES}; do
-              git ls-tree --format="%(objectname) refs/heads/${BRANCH}" "origin/${BRANCH}" config install/docker/build
+              git ls-tree --format="%(objectname) refs/heads/${BRANCH}" "origin/${BRANCH}" config install/docker/build install/docker/config/nginx \
+                install/common/plugins-build.sh install/common/dotnet-store.py tools/debuginfo.py tools/requirements.txt
             done
           } > sources.txt
 
