@@ -173,7 +173,6 @@ jobs:
           hub create --tag "$LAST:$DOCKER_TAG" "$LAST:build-$DOCKER_TAG"
 
       - name: Process branch ${{ matrix.branch }}
-        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.TOKEN }}
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME_PAT }}
