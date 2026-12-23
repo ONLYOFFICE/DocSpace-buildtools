@@ -61,23 +61,53 @@ case "${INSTALLATION_TYPE}" in
 esac
 
 DS_COMMON_NAME=${DS_COMMON_NAME:-ds}
+
+# PostgreSQL lowercases the unquoted names it creates, so the names of the Docs database and user are taken from it. DS_DB_FOUND and DS_DB_ROLE are empty when there are none yet
+resolve_docs_db_names () {
+	find_name () { su - postgres -s /bin/bash -c "psql -XtAc \"SELECT $1 FROM $2 WHERE $1 IN ('$3', lower('$3')) ORDER BY $1 = '$3' DESC LIMIT 1\"" || true; }
+	DS_DB_FOUND=$(find_name datname pg_database "${DS_DB_NAME}")
+	DS_DB_ROLE=$(find_name rolname pg_roles "${DS_DB_USER}")
+	# The names on another server are not known here, so they stay as given
+	docs_host_is_local "${DS_DB_HOST:-}" || return 0
+	DS_DB_NAME=${DS_DB_FOUND:-${DS_DB_NAME,,}}
+	DS_DB_USER=${DS_DB_ROLE:-${DS_DB_USER,,}}
+}
+
+# A role without the Docs database is left from an interrupted installation; a superuser or one with objects, grants or memberships is in use, so its password must not change
+check_docs_db_role () {
+	local UNUSED_ROLE
+	[ -n "${DS_DB_ROLE}" ] || return 0
+	UNUSED_ROLE=$(su - postgres -s /bin/bash -c "psql -XtAc \"SELECT 1 FROM pg_roles r WHERE rolname = '${DS_DB_ROLE}' AND NOT rolsuper AND NOT EXISTS (SELECT 1 FROM pg_shdepend WHERE refclassid = 'pg_authid'::regclass AND refobjid = r.oid) AND NOT EXISTS (SELECT 1 FROM pg_auth_members WHERE r.oid IN (roleid, member))\"")
+	if [ "${UNUSED_ROLE}" != "1" ]; then
+		echo "Error: the PostgreSQL role ${DS_DB_ROLE} is already in use, set DS_DB_USER to another name" >&2
+		exit 1
+	fi
+}
+
 setup_postgres_db() {
 	DS_DB_NAME=${DS_DB_NAME:-$DS_COMMON_NAME}
 	DS_DB_USER=${DS_DB_USER:-$DS_COMMON_NAME}
 
-	if ! su - postgres -s /bin/bash -c "psql -lqt" | cut -d \| -f 1 | grep -q "${DS_DB_NAME}"; then
+	resolve_docs_db_names
+	if ! docs_host_is_local "${DS_DB_HOST:-}"; then
+		# The password of a database on another server can only be given or saved, the installer cannot set it
+		DS_DB_PWD=${DS_DB_PWD:-$(get_saved_config_value services.CoAuthoring.sql.dbPass)}
+		[ -n "${DS_DB_PWD}" ] || { echo "Error: set DS_DB_PWD to the password of the Docs database on ${DS_DB_HOST}" >&2; exit 1; }
+	elif [ -z "${DS_DB_FOUND}" ]; then
 		# A new Docs database gets its own password instead of the well-known default
 		DS_DB_PWD=${DS_DB_PWD:-$(cat /dev/urandom | tr -dc A-Za-z0-9 | head -c 24)}
+		check_docs_db_role
+		local ROLE_ACTION=CREATE
+		[ -z "${DS_DB_ROLE}" ] || ROLE_ACTION=ALTER
 		# The statement goes through stdin, so the password never appears in a command line
-		su - postgres -s /bin/bash -c "psql -v ON_ERROR_STOP=1" <<< "CREATE USER ${DS_DB_USER} WITH password '${DS_DB_PWD//"'"/"''"}';"
-		su - postgres -s /bin/bash -c "psql -c \"CREATE DATABASE ${DS_DB_NAME} OWNER ${DS_DB_USER};\""
+		su - postgres -s /bin/bash -c "psql -v ON_ERROR_STOP=1" <<< "${ROLE_ACTION} USER \"${DS_DB_USER}\" WITH LOGIN password '${DS_DB_PWD//"'"/"''"}'; CREATE DATABASE \"${DS_DB_NAME}\" OWNER \"${DS_DB_USER}\";"
 	elif [ -z "${DS_DB_PWD}" ]; then
 		# A kept database keeps the password of the Docs that used it, so reinstalling or switching the edition does not rotate it
 		DS_DB_PWD=$(get_saved_config_value services.CoAuthoring.sql.dbPass)
 		if [ -z "${DS_DB_PWD}" ] || ! PGPASSWORD="${DS_DB_PWD}" psql -h localhost -U "${DS_DB_USER}" -d "${DS_DB_NAME}" -w -c ';' >/dev/null 2>&1; then
 			# Nothing else knows the password of a kept database without a working config, so the Docs installed now sets a fresh one
 			DS_DB_PWD=$(cat /dev/urandom | tr -dc A-Za-z0-9 | head -c 24)
-			su - postgres -s /bin/bash -c "psql -v ON_ERROR_STOP=1" <<< "ALTER USER ${DS_DB_USER} WITH password '${DS_DB_PWD}';"
+			su - postgres -s /bin/bash -c "psql -v ON_ERROR_STOP=1" <<< "ALTER USER \"${DS_DB_USER}\" WITH password '${DS_DB_PWD}';"
 		fi
 	fi
 }
@@ -187,7 +217,7 @@ elif [ "$PRODUCT_INSTALLED" = "false" ]; then
 	if [ -z "${MYSQL_ROOT_PASS}" ] || ! mysql_root_connects "${MYSQL_ROOT_PASS}"; then
 		# Earlier installers derived this from MySQL's temporary password.
 		MYSQL_RECOVERED_PASS=$(grep "temporary password" /var/log/mysqld.log 2>/dev/null | tail -1 | rev | cut -d " " -f 1 | rev | sed -e 's/;/%/g' -e 's/=/%/g')
-		MYSQL_SAVED_PASS=$(head -n 1 "${MYSQL_ROOT_PASS_FILE}" 2>/dev/null)
+		MYSQL_SAVED_PASS=$(head -n 1 "${MYSQL_ROOT_PASS_FILE}" 2>/dev/null) || true
 
 		if [ -n "${MYSQL_SAVED_PASS}" ] && mysql_root_connects "${MYSQL_SAVED_PASS}"; then
 			MYSQL_ROOT_PASS="${MYSQL_SAVED_PASS}"
