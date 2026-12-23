@@ -115,7 +115,7 @@ jobs:
 
           # Install tools
           sudo apt-get -o Acquire::Retries=5 update -y
-          sudo apt-get install -y vagrant shellcheck aria2
+          sudo apt-get install -y vagrant aria2
 
           # The newest VirtualBox from Oracle's repository that this Vagrant supports
           bash .github/scripts/install-virtualbox.sh

@@ -1,0 +1,46 @@
+name: Scripts
+
+on:
+  pull_request:
+    paths:
+      - '.github/scripts/**.sh'
+      - 'install/docker/**.sh'
+      - 'install/OneClickInstall/**.sh'
+      - 'tests/**.sh'
+      - '.shellcheckrc'
+      - '.gitea/workflows/lint.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  shellcheck:
+    name: ShellCheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # The build and launch scripts outside these directories are not ready for ShellCheck
+      SCRIPTS: .github/scripts/*.sh install/docker/*.sh install/OneClickInstall/*.sh tests/*.sh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check the syntax
+        run: set -f; git ls-files $SCRIPTS | xargs -n 1 bash -n
+
+      - name: Run ShellCheck
+        run: set -f; git ls-files $SCRIPTS | xargs shellcheck --severity=warning
+
+  # Not a required check: it stays red until the other repositories get the same change
+  shared-files:
+    name: Shared files
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Compare with the other OneClickInstalls
+        run: bash tests/lint/shared-files.sh apps
