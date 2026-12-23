@@ -25,7 +25,7 @@ services:
       JIBRI_RECORDING_DIR: /recordings
       JIBRI_FINALIZE_RECORDING_SCRIPT_PATH: /finalize.sh
       # each participant's own sound (meet-tracks.yml) is put into the recording
-      MEET_TRANSCRIPTS: ${MEET_TRANSCRIPTS:-}
+      MEET_TRANSCRIPTS: ${MEET_TRANSCRIPTS:+${MEET_TRANSCRIBER_TOKEN:+true}}
     volumes:
       - meet_recordings:/recordings
       - meet_tracks:/tracks

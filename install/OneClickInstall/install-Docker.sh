@@ -1380,6 +1380,10 @@ set_meet_chat_params () {
 		[ -n "${!NAME}" ] || printf -v "${NAME}" '%s' "$(get_env_parameter "${NAME}")"
 	done
 
+	# Transcripts are on unless they were switched off: then there is a token and MEET_TRANSCRIPTS is empty
+	[ -n "${MEET_TRANSCRIPTS}" ] || [ -n "${MEET_TRANSCRIBER_TOKEN}" ] || MEET_TRANSCRIPTS="true"
+	[ "${MEET_TRANSCRIPTS}" = "true" ] || MEET_TRANSCRIPTS=""
+
 	if [ "${INSTALL_MEET}" = "true" ] || [ "${INSTALL_CHAT}" = "true" ]; then
 		DOCSPACE_DEPLOYMENT_ID=${DOCSPACE_DEPLOYMENT_ID:-$(uuid_lower)}
 		# The password of a server of your own is not ours to make up
@@ -1392,8 +1396,7 @@ set_meet_chat_params () {
 		# Empty for none in .env
 		[ "${MEET_RECORDING}" = "true" ] || MEET_RECORDING=""
 		[ -z "${MEET_RECORDING}" ] || MEET_RECORDER_PASSWORD=${MEET_RECORDER_PASSWORD:-$(get_random_str 20)}
-		[ "${MEET_TRANSCRIPTS}" = "true" ] || MEET_TRANSCRIPTS=""
-		[ -z "${MEET_TRANSCRIPTS}" ] || MEET_TRANSCRIBER_TOKEN=${MEET_TRANSCRIBER_TOKEN:-$(get_random_str 40)}
+		MEET_TRANSCRIBER_TOKEN=${MEET_TRANSCRIBER_TOKEN:-$(get_random_str 40)}
 	fi
 	if [ "${INSTALL_CHAT}" = "true" ]; then
 		CHAT_APP_DATABASE_PASSWORD=${CHAT_APP_DATABASE_PASSWORD:-$(get_random_str 20)}
@@ -1416,6 +1419,8 @@ save_meet_chat_params () {
 	for NAME in "${MEET_CHAT_PARAMS[@]}"; do
 		reconfigure "${NAME}" "${!NAME}"
 	done
+	# reconfigure leaves the default of .env (true) where there is no value
+	[ -n "${MEET_TRANSCRIPTS}" ] || sed -i "s~^\(\s*MEET_TRANSCRIPTS=\).*~\1~" "${BASE_DIR}/.env"
 }
 
 # The routes of the services the router includes (config/nginx/services/, mounted by apps.yml and apps-stack.yml):

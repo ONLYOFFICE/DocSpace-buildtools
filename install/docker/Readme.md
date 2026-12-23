@@ -179,7 +179,8 @@ both on its first use. The OneClickInstall installer does all of the below with
 
 1. Set in `.env`: `DOCSPACE_DEPLOYMENT_ID` (any UUID, kept for good), for the
    database server `POSTGRES_PASSWORD`, for the meetings `MEET_PUBLIC_URL` (the
-   portal's origin, `https://example.com`) and the blank `MEET_*_PASSWORD`s, for
+   portal's origin, `https://example.com`), the blank `MEET_*_PASSWORD`s and
+   `MEET_TRANSCRIBER_TOKEN` (`openssl rand -hex 32`), for
    the chat the blank `CHAT_*_PASSWORD`s (at least 16 characters) and
    `CHAT_ADMIN_TOKEN`. With both, `MEET_GATE_CHAT_ADMIN_URL=http://chat-server:8081`
    lets a room's meeting invite its people through the chat.
@@ -229,9 +230,10 @@ digits) in `.env`, then run `docker compose -f meet.yml up -d` and
 "Make a transcript" in a video's menu makes a Word document with its text beside
 it. The speech is recognized in the meeting server's container by models of its own
 (GigaAM for Russian, Whisper for other languages): nothing is sent to anyone
-else's service. To turn it on
-(`--meettranscripts true` in the installer), set `MEET_TRANSCRIPTS=true` and
-`MEET_TRANSCRIBER_TOKEN` (`openssl rand -hex 32`) in `.env`, then run
+else's service. It is on by default, once `MEET_TRANSCRIBER_TOKEN` is set; an empty
+`MEET_TRANSCRIPTS` (`--meettranscripts false` in the installer) turns it off. For
+meetings that already run, set the token (`openssl rand -hex 32`) and
+`MEET_TRANSCRIPTS=true` in `.env`, then run
 `docker compose -f meet.yml up -d --force-recreate onlyoffice-meet-keys`,
 `docker compose -f meet.yml up -d`, and copy the routes again (step 2).
 

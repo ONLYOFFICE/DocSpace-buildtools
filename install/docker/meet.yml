@@ -7,8 +7,8 @@
 # One image runs everything: the gate (a portal's session to its meetings, the registry of portals; MEET_SERVICE=gate)
 # and the meeting server (the web interface, the signalling server, the focus and the video bridge; MEET_SERVICE=all).
 # Recording on the server is a service of its own, meet-recorder.yml, and is switched on here by MEET_RECORDING. The
-# transcripts of videos (MEET_TRANSCRIPTS) are made in the meeting server's container, or on other machines
-# (meet-transcriber.yml).
+# transcripts of videos (MEET_TRANSCRIPTS, on by default once MEET_TRANSCRIBER_TOKEN is set) are made in the meeting
+# server's container, or on other machines (meet-transcriber.yml).
 
 services:
   # The gate's signing keys and the secret of room meetings' names, made once into a volume; the chat's control
@@ -98,8 +98,8 @@ services:
       MEET_GATE_RECORDINGS_DIR: /recordings
       # the transcripts of videos: the queue is the gate's, the work is done by the meeting server's container, or by
       # other machines (meet-transcriber.yml; through the router, with the token)
-      MEET_GATE_TRANSCRIPTS_DIR: ${MEET_TRANSCRIPTS:+/transcripts}
-      MEET_GATE_TRANSCRIBER_TOKEN_FILE: ${MEET_TRANSCRIPTS:+/keys/shared/transcriber.token}
+      MEET_GATE_TRANSCRIPTS_DIR: ${MEET_TRANSCRIPTS:+${MEET_TRANSCRIBER_TOKEN:+/transcripts}}
+      MEET_GATE_TRANSCRIBER_TOKEN_FILE: ${MEET_TRANSCRIPTS:+${MEET_TRANSCRIBER_TOKEN:+/keys/shared/transcriber.token}}
       MEET_GATE_TRANSCRIBER_PUBLIC: ${MEET_TRANSCRIBER_REMOTE:-false}
       MEET_GATE_TRANSCRIPTS_CONCURRENT: ${MEET_TRANSCRIPTS_CONCURRENT:-1}
       MEET_GATE_TRANSCRIPTS_PORTAL_QUEUE: ${MEET_TRANSCRIPTS_PORTAL_QUEUE:-5}
@@ -136,7 +136,7 @@ services:
         restart: true
     environment:
       TZ: UTC
-      MEET_SERVICE: all${MEET_TRANSCRIPTS:+,transcriber}
+      MEET_SERVICE: all${MEET_TRANSCRIPTS:+${MEET_TRANSCRIBER_TOKEN:+,transcriber}}
       # the transcripts of videos, unless other machines make them: when nothing else needs the processor and with 3 GB
       # of memory free. The speech models (2.5 GB) are fetched into meet_models by the first transcript
       MEET_TRANSCRIBER_REMOTE: ${MEET_TRANSCRIBER_REMOTE:-}
@@ -172,7 +172,7 @@ services:
       # portal's people go straight in, and a meeting left without a moderator gets the portal's person who has been
       # in it longest
       ENABLE_GUESTS: "1"
-      XMPP_MUC_MODULES: token_affiliation,token_lobby_autostart,token_lobby_bypass,moderator_succession${MEET_TRANSCRIPTS:+,cws_tracks}
+      XMPP_MUC_MODULES: token_affiliation,token_lobby_autostart,token_lobby_bypass,moderator_succession${MEET_TRANSCRIPTS:+${MEET_TRANSCRIBER_TOKEN:+,cws_tracks}}
       # the guests and the recorder join without a token
       XMPP_MUC_CONFIGURATION: token_verification_allowlist = { "guest.meet.jitsi"; "hidden.meet.jitsi" }
       GLOBAL_CONFIG: prosody_password_public_key_repo_url = "http://meet-gate:8101/gate/v1/system-keys"
