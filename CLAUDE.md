@@ -153,8 +153,8 @@ docker compose --env-file .env -f apps.yml -f build/dev/apps.overcome.yml up -d
 |----------|---------|
 | `main-build.yml` | Multi-arch Docker build (dotnet + node + standalone); the `prepare` job computes the tag of every branch once; cron builds (or the `trivy` input) call `trivy-scan.yml` per branch |
 | `build_packages.yml` | DEB/RPM packages |
-| `config-build.yml` | Config-triggered builds |
-| `cron-build.yml` | Nightly scheduled builds |
+| `config-build.yml` | Config-triggered builds (its event is ignored: `cron-build.yml` collects the pushes) |
+| `cron-build.yml` | Scheduled builds of the changed branches at 08, 11, 14, 17 and 20 UTC; the 20:00 UTC run also repeats failed builds and builds packages |
 | `release-docker.yaml` | Production release |
 | `offline-release.yml` | Offline package build |
 | `oci-release.yml` | Container registry release |

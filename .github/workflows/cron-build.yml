@@ -2,6 +2,7 @@ name: Trigger Build [Cron]
 
 on:
   schedule:
+    - cron: '0 8,11,14,17 * * *' # Only the branches changed since the previous run
     - cron: '0 20 * * *' # Every day at 20:00 UTC
 
 permissions:
@@ -10,6 +11,8 @@ permissions:
 jobs:
   trigger-builds:
     runs-on: ubuntu-latest
+    env:
+      NIGHTLY: ${{ github.event.schedule == '0 20 * * *' }} # Same string as the cron above
     steps:
       - name: Check out the code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -21,16 +24,74 @@ jobs:
         run: |
           echo "branches=$(git ls-remote --heads origin | grep -Po 'refs/heads/\K((release|hotfix)/v[0-9][A-Za-z0-9._/-]*|develop)' | xargs)" >> $GITHUB_OUTPUT
 
-      - name: Dispatch Action main build
+      - name: Check Branches
+        if: ${{ !steps.list-branches.outputs.branches }}
+        run: echo "::error::No branches found, see the List Branches step" && exit 1
+
+      # Saved at the end of a successful job only, so a failed run leaves its branches to the next one
+      - name: Restore Built Sources
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: built-sources.txt
+          key: built-sources-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: built-sources-
+
+      - name: Find Changed Branches
+        id: changed-branches
+        continue-on-error: ${{ env.NIGHTLY == 'true' }} # Then the nightly run builds all branches
         env:
           GH_TOKEN: ${{ secrets.TOKEN }}
           BRANCHES: ${{ steps.list-branches.outputs.branches }}
         run: |
-          gh api --method POST "/repos/${GITHUB_REPOSITORY}/dispatches" \
-            -f "event_type=cron-trigger-action" \
-            $(echo "${BRANCHES}" | xargs -n1 printf -- '-f client_payload[branches][]=%s ')
+          # Each line is a hash of the sources and the branch; for buildtools only the paths that go into the images count
+          {
+            # As in the Dockerfile: develop where the repository has no such branch, master of the plugins and campaigns for all
+            for REPO in DocSpace-server DocSpace-client; do
+              HEADS=$(git ls-remote --heads "https://github.com/ONLYOFFICE/${REPO}")
+              for BRANCH in ${BRANCHES}; do
+                awk -v branch="refs/heads/${BRANCH}" '$2 == branch {own = $1} $2 == "refs/heads/develop" {develop = $1} END {print (own != "" ? own : develop), branch}' <<< "${HEADS}"
+              done
+            done
+            for REPO in docspace-plugins ASC.Web.Campaigns; do
+              HEAD=$(git ls-remote --exit-code "https://github.com/ONLYOFFICE/${REPO}" refs/heads/master)
+              for BRANCH in ${BRANCHES}; do echo "${HEAD%%[[:space:]]*} refs/heads/${BRANCH}"; done
+            done
+            for BRANCH in ${BRANCHES}; do
+              git ls-tree --format="%(objectname) refs/heads/${BRANCH}" "origin/${BRANCH}" config install/docker/build install/docker/config/nginx \
+                install/common/plugins-build.sh install/common/dotnet-store.py tools/debuginfo.py tools/requirements.txt debuginfo.py requirements.txt
+            done
+          } > sources.txt
+
+          # Without a saved list every branch counts as changed
+          touch built-sources.txt
+          grep -vxFf built-sources.txt sources.txt | sed 's|.*refs/heads/||' > changed.txt
+
+          # At night a branch without changes is built again if its last scheduled build did not succeed
+          if [ "${NIGHTLY}" = true ]; then
+            gh run list --repo "${GITHUB_REPOSITORY}" --workflow main-build.yml --event repository_dispatch --limit 100 --json conclusion,displayTitle \
+              --jq '[.[] | {conclusion, branch: (.displayTitle | split("] ")[1] // "" | split(" ")[])}] | unique_by(.branch)[] | select(.conclusion | IN("", "success") | not) | .branch' >> changed.txt
+          fi
+
+          CHANGED=$(grep -xFf <(tr ' ' '\n' <<< "${BRANCHES}") changed.txt | sort -u | xargs)
+          mv sources.txt built-sources.txt
+          echo "Branches to build: ${CHANGED:-none}"
+          echo "branches=${CHANGED}" >> $GITHUB_OUTPUT
+
+      - name: Dispatch Action main build
+        env:
+          GH_TOKEN: ${{ secrets.TOKEN }}
+          # All branches when the search for changes failed at night
+          BRANCHES: ${{ steps.changed-branches.outcome == 'failure' && steps.list-branches.outputs.branches || steps.changed-branches.outputs.branches }}
+        run: |
+          # One run per branch, so a failure in one branch does not cancel the others
+          for BRANCH in ${BRANCHES}; do
+            gh api --method POST "/repos/${GITHUB_REPOSITORY}/dispatches" \
+              -f "event_type=cron-trigger-action" \
+              -f "client_payload[branches][]=${BRANCH}"
+          done
 
       - name: Dispatch Action build packages
+        if: env.NIGHTLY == 'true'
         env:
           GH_TOKEN: ${{ secrets.TOKEN }}
           WORKFLOW_FILE: build_packages.yml
