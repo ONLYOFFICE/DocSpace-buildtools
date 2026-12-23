@@ -65,6 +65,8 @@ install/docker/
 | `ds.yml` | ONLYOFFICE Document Server |
 | `meet.yml` · `chat.yml` | Meetings (`/meet/`) · team chat (`/chat/`) of the portals, optional |
 | `meet-recorder.yml` | Recording of the meetings into their rooms, optional |
+| `meet-tracks.yml` | Each participant's own sound of a recording, for the names in its transcript, optional |
+| `meet-transcriber.yml` | Transcripts of videos on machines of their own, optional |
 | `postgres.yml` | Postgres with the databases of the meetings and the team chat |
 | `redis.yml` · `rabbitmq.yml` | Redis · RabbitMQ |
 | `opensearch.yml` · `dashboards.yml` · `fluent.yml` | OpenSearch + Dashboards + Fluent Bit |
@@ -223,6 +225,46 @@ digits) in `.env`, then run `docker compose -f meet.yml up -d` and
 - One recorder records one meeting at a time and takes about 2 CPUs and 2-4 GB of
   memory while it does. It works inside the Docker network: no port, name or
   certificate of its own.
+
+"Make a transcript" in a video's menu makes a Word document with its text beside
+it. The speech is recognized in the meeting server's container by models of its own
+(GigaAM for Russian, Whisper for other languages): nothing is sent to anyone
+else's service. To turn it on
+(`--meettranscripts true` in the installer), set `MEET_TRANSCRIPTS=true` and
+`MEET_TRANSCRIBER_TOKEN` (`openssl rand -hex 32`) in `.env`, then run
+`docker compose -f meet.yml up -d --force-recreate onlyoffice-meet-keys`,
+`docker compose -f meet.yml up -d`, and copy the routes again (step 2).
+
+- The first transcript downloads the models from huggingface.co, 2.5 GB, into the
+  volume `meet_models`, and takes that much longer. `MEET_TRANSCRIBER_MODELS_URL`
+  names another server with the same paths.
+- One video at a time over all portals (`MEET_TRANSCRIPTS_CONCURRENT`); the
+  portals take turns. The queue survives a restart.
+- It takes up to 2 CPUs and 3 GB of memory while it works, after everything else
+  on the server, and does not begin with less than 3 GB free. A meeting being
+  recorded goes first, for 30 minutes at most.
+- The document is saved with the session of the person who asked for it: while
+  they have the portal open, or when they next open it. After 7 days without them
+  it is deleted. The copy of the video is deleted as soon as the text is ready.
+- With recording on the server too, the transcript of a recorded meeting says who
+  spoke: run `docker compose -f meet-tracks.yml up -d` and then
+  `docker compose -f meet-recorder.yml up -d` (the installer does both). It takes
+  up to 512 MB of memory. The recording then holds each participant's own sound as
+  further audio tracks; players play the first one, the whole meeting.
+- The people in a meeting should know that its recording may be transcribed.
+
+The work can be done on other machines. On the portal's server set
+`MEET_TRANSCRIBER_REMOTE=true` (`--meettranscripts remote`). On each of the
+other machines put `meet-transcriber.yml` and `.env` with the same `MEET_TRANSCRIBER_TOKEN` and with
+`MEET_TRANSCRIBER_GATE_URL=https://<the portal's address>`, then:
+
+```bash
+docker network create onlyoffice
+docker compose -f meet-transcriber.yml up -d
+```
+
+They ask the portal for work themselves and open no port. When one is down, the
+others take its work after 5 minutes.
 
 ### HTTPS / SSL
 

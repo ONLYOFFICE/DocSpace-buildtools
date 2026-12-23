@@ -26,4 +26,28 @@ if (location.pathname.startsWith('/meet/')) {
     // the recorder (meet-recorder.yml) opens /<tenant>/<room> inside the Docker network
     config.bosh = '/' + subdir + 'http-bind';
     config.websocket = 'ws://' + location.host + '/' + subdir + 'xmpp-websocket';
+    // who is in the meeting, for the names in its transcript (recorder-tracks.py): told to the gate after each change;
+    // without transcripts the gate does not take it. Plain text and no-cors: the gate's private address asks no more.
+    const people = {};
+    let told = '';
+
+    setInterval(() => {
+        const room = window.APP?.conference?._room;
+        const meeting = room?.getMeetingUniqueId?.();
+
+        if (!meeting) {
+            return;
+        }
+        room.getParticipants().forEach(p => {
+            people[p.getId()] = p.getDisplayName() || people[p.getId()] || '';
+        });
+        const body = JSON.stringify({ meeting, path: location.pathname, people });
+
+        if (body !== told) {
+            fetch('http://meet-gate:8101/gate/v1/recordings/people', { method: 'POST', mode: 'no-cors', body })
+                .then(() => {
+                    told = body;
+                }, () => undefined);
+        }
+    }, 2000);
 }

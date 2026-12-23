@@ -24,9 +24,13 @@ services:
       CHROMIUM_FLAGS: "--use-fake-ui-for-media-stream,--start-maximized,--kiosk,--enabled,--autoplay-policy=no-user-gesture-required,--unsafely-treat-insecure-origin-as-secure=http://meet-web:8000"
       JIBRI_RECORDING_DIR: /recordings
       JIBRI_FINALIZE_RECORDING_SCRIPT_PATH: /finalize.sh
+      # each participant's own sound (meet-tracks.yml) is put into the recording
+      MEET_TRANSCRIPTS: ${MEET_TRANSCRIPTS:-}
     volumes:
       - meet_recordings:/recordings
+      - meet_tracks:/tracks
       - ./config/meet/recorder-finalize.sh:/finalize.sh:ro
+      - ./config/meet/recorder-tracks.py:/recorder-tracks.py:ro
 
 networks:
   default:
@@ -35,3 +39,4 @@ networks:
 
 volumes:
   meet_recordings:
+  meet_tracks:

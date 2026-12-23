@@ -67,6 +67,7 @@ while [ "$1" != "" ]; do
         -meetp   | --meetport            ) [ -n "$2" ] && MEET_PORT=$2                                                            && shift ;;
         -meetip  | --meetpublicip        ) [ -n "$2" ] && MEET_PUBLIC_IP=$2                                                       && shift ;;
         -meetrec | --meetrecording       ) [ -n "$2" ] && MEET_RECORDING=$2                                                       && shift ;;
+        -meettr  | --meettranscripts     ) [ -n "$2" ] && MEET_TRANSCRIPTS=${2/remote/true} && MEET_TRANSCRIBER_REMOTE=$([ "$2" = remote ] && echo true || echo false) && shift ;;
         -imysql  | --installmysql        ) [ -n "$2" ] && INSTALL_MYSQL_SERVER=$2                                                 && shift ;;
         -irbt    | --installrabbitmq     ) [ -n "$2" ] && INSTALL_RABBITMQ=$2 && INSTALL_RABBITMQ_SET="true"                      && shift ;;
         -irds    | --installredis        ) [ -n "$2" ] && INSTALL_REDIS=$2 && INSTALL_REDIS_SET="true"                           && shift ;;
@@ -178,6 +179,7 @@ while [ "$1" != "" ]; do
             help_opt "--meetport"            "<port>"         "UDP port of the meetings' media, open in the firewall (default: 10000)"
             help_opt "--meetpublicip"        "<ip[,ip]>"      "Public address(es) of the meetings' media behind NAT (default: found through STUN)"
             help_opt "--meetrecording"       "<true|false>"   "Record meetings on the server into their rooms; one at a time, about 2 CPUs and 2-4 GB (default: false, an update keeps it)"
+            help_opt "--meettranscripts"     "<true|remote|false>" "Turn videos into text with own models: here (up to 2 CPUs and 4 GB) or on other machines (default: false, an update keeps it)"
             help_opt "--installchat"         "<true|false>"   "Install/update the portals' team chat under /chat/ (default: false, an update keeps what is installed)"
 
             echo

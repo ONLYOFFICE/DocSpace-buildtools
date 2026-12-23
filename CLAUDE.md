@@ -98,6 +98,9 @@ install/
                               copied into config/nginx/services/, which apps.yml and apps-stack.yml mount into the
                               router at /etc/nginx/includes/services/
     meet-recorder.yml       — Optional recording of the meetings on the server into their rooms (--meetrecording)
+    meet-transcriber.yml    — Transcripts of videos on a machine of its own (--meettranscripts remote); with
+                              --meettranscripts true the meeting server's container makes them
+    meet-tracks.yml         — With both: each participant's own sound of a recording, for names in its transcript
     migration-runner.yml    — DB migration runner container
     fluent.yml              — Fluent Bit log collector
     healthchecks.yml        — Health check UI

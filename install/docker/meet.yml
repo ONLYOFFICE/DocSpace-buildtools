@@ -6,7 +6,9 @@
 #
 # One image runs everything: the gate (a portal's session to its meetings, the registry of portals; MEET_SERVICE=gate)
 # and the meeting server (the web interface, the signalling server, the focus and the video bridge; MEET_SERVICE=all).
-# Recording on the server is a service of its own, meet-recorder.yml, and is switched on here by MEET_RECORDING.
+# Recording on the server is a service of its own, meet-recorder.yml, and is switched on here by MEET_RECORDING. The
+# transcripts of videos (MEET_TRANSCRIPTS) are made in the meeting server's container, or on other machines
+# (meet-transcriber.yml).
 
 services:
   # The gate's signing keys and the secret of room meetings' names, made once into a volume; the chat's control
@@ -31,13 +33,17 @@ services:
         chmod 600 /keys/meet/*.key
         chmod 644 /keys/meet/*.pub
         [ ! -f /keys/shared/chat-admin.token ] || chmod 600 /keys/shared/chat-admin.token
+        if [ -n "$$TRANSCRIBER_TOKEN" ]; then printf '%s' "$$TRANSCRIBER_TOKEN" > /keys/shared/transcriber.token; chown 1000:1000 /keys/shared/transcriber.token; chmod 600 /keys/shared/transcriber.token; else rm -f /keys/shared/transcriber.token; fi
         # the recorder writes there and the gate deletes what it saved, both as 1000
-        chown 1000:1000 /recordings
+        chown 1000:1000 /recordings /transcripts /tracks
     environment:
       CHAT_ADMIN_TOKEN: ${MEET_GATE_CHAT_ADMIN_URL:+${CHAT_ADMIN_TOKEN}}
+      TRANSCRIBER_TOKEN: ${MEET_TRANSCRIPTS:+${MEET_TRANSCRIBER_TOKEN}}
     volumes:
       - meet_keys:/keys
       - meet_recordings:/recordings
+      - meet_transcripts:/transcripts
+      - meet_tracks:/tracks
 
   # Creates the gate's roles and applies pending schema changes, then exits: the gate itself never gets the password of POSTGRES_USER
   onlyoffice-meet-migrate:
@@ -90,6 +96,15 @@ services:
       # the recordings of meet-recorder.yml, saved into the portal with the session of the person who started them;
       # those nobody came back for are deleted after 7 days
       MEET_GATE_RECORDINGS_DIR: /recordings
+      # the transcripts of videos: the queue is the gate's, the work is done by the meeting server's container, or by
+      # other machines (meet-transcriber.yml; through the router, with the token)
+      MEET_GATE_TRANSCRIPTS_DIR: ${MEET_TRANSCRIPTS:+/transcripts}
+      MEET_GATE_TRANSCRIBER_TOKEN_FILE: ${MEET_TRANSCRIPTS:+/keys/shared/transcriber.token}
+      MEET_GATE_TRANSCRIBER_PUBLIC: ${MEET_TRANSCRIBER_REMOTE:-false}
+      MEET_GATE_TRANSCRIPTS_CONCURRENT: ${MEET_TRANSCRIPTS_CONCURRENT:-1}
+      MEET_GATE_TRANSCRIPTS_PORTAL_QUEUE: ${MEET_TRANSCRIPTS_PORTAL_QUEUE:-5}
+      MEET_GATE_TRANSCRIPTS_MAX_MB: ${MEET_TRANSCRIPTS_MAX_MB:-4096}
+      MEET_GATE_TRANSCRIPTS_DISK_MB: ${MEET_TRANSCRIPTS_DISK_MB:-20480}
       # the invitations to a room's meeting, through the chat's bot: only when the chat is installed
       MEET_GATE_CHAT_ADMIN_URL: ${MEET_GATE_CHAT_ADMIN_URL:-}
       MEET_GATE_CHAT_ADMIN_TOKEN_FILE: ${MEET_GATE_CHAT_ADMIN_URL:+/keys/shared/chat-admin.token}
@@ -102,6 +117,7 @@ services:
     volumes:
       - meet_keys:/keys:ro
       - meet_recordings:/recordings
+      - meet_transcripts:/transcripts
     networks:
       default:
         aliases:
@@ -120,7 +136,15 @@ services:
         restart: true
     environment:
       TZ: UTC
-      MEET_SERVICE: all
+      MEET_SERVICE: all${MEET_TRANSCRIPTS:+,transcriber}
+      # the transcripts of videos, unless other machines make them: when nothing else needs the processor and with 3 GB
+      # of memory free. The speech models (2.5 GB) are fetched into meet_models by the first transcript
+      MEET_TRANSCRIBER_REMOTE: ${MEET_TRANSCRIBER_REMOTE:-}
+      MEET_TRANSCRIBER_TOKEN: ${MEET_TRANSCRIPTS:+${MEET_TRANSCRIBER_TOKEN}}
+      MEET_TRANSCRIBER_LANGUAGE: ${MEET_TRANSCRIBER_LANGUAGE:-}
+      MEET_TRANSCRIBER_MAX_MINUTES: ${MEET_TRANSCRIBER_MAX_MINUTES:-240}
+      MEET_TRANSCRIBER_CPUS: ${MEET_TRANSCRIBER_CPUS:-2}
+      MEET_TRANSCRIBER_MODELS_URL: ${MEET_TRANSCRIBER_MODELS_URL:-}
       PUBLIC_URL: ${MEET_PUBLIC_URL}
       DISABLE_HTTPS: "1"
       ENABLE_HTTP_REDIRECT: "0"
@@ -143,11 +167,12 @@ services:
       GLOBAL_MODULES: muc_end_meeting
       # with recording, cws_identity names the person who started one, whose portal session saves it
       XMPP_MODULES: muc_size,persistent_lobby${MEET_RECORDING:+,cws_identity}
+      # with transcripts, cws_tracks has each participant's sound sent to meet-tracks.yml while a recorder is in the meeting;
       # guests join under the name they give and wait in the meeting's lobby until a moderator lets them in; a
       # portal's people go straight in, and a meeting left without a moderator gets the portal's person who has been
       # in it longest
       ENABLE_GUESTS: "1"
-      XMPP_MUC_MODULES: token_affiliation,token_lobby_autostart,token_lobby_bypass,moderator_succession
+      XMPP_MUC_MODULES: token_affiliation,token_lobby_autostart,token_lobby_bypass,moderator_succession${MEET_TRANSCRIPTS:+,cws_tracks}
       # the guests and the recorder join without a token
       XMPP_MUC_CONFIGURATION: token_verification_allowlist = { "guest.meet.jitsi"; "hidden.meet.jitsi" }
       GLOBAL_CONFIG: prosody_password_public_key_repo_url = "http://meet-gate:8101/gate/v1/system-keys"
@@ -165,9 +190,11 @@ services:
       - "5280"
     volumes:
       - meet_config:/config
+      - meet_models:/models
       - ./config/meet/custom-config.js:/config/custom-config.js:ro
       - ./config/meet/custom-interface_config.js:/config/custom-interface_config.js:ro
       - ./config/meet/custom-meet.conf:/config/nginx/custom-meet.conf:ro
+      - ./config/meet/custom-jicofo.conf:/config/custom-jicofo.conf:ro
     networks:
       default:
         aliases:
@@ -182,3 +209,6 @@ volumes:
   meet_keys:
   meet_config:
   meet_recordings:
+  meet_transcripts:
+  meet_tracks:
+  meet_models:
