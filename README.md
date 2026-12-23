@@ -58,7 +58,7 @@ buildtools/
 ├── migrations/                 # Database migration runners (runMigrations*, createMigrations)
 ├── tests/                      # Test utilities (lint, smoke, vagrant) and test runners (run.*tests*)
 ├── tools/                      # Utility scripts (runasadmin.bat, debuginfo.py, run.dnsmasq.py, requirements.txt)
-└── .github/workflows/          # GitHub Actions (16 workflows)
+└── .github/workflows/          # GitHub Actions (15 workflows)
 ```
 
 ## Installation
@@ -179,7 +179,7 @@ Docker-based migrations are handled by `migration-runner.yml` Compose service.
 
 ### GitHub Actions
 
-16 workflows in `.github/workflows/`:
+15 workflows in `.github/workflows/`:
 
 **Build & Release:**
 

@@ -637,7 +637,11 @@ check_ports () {
 		exit 1
 	fi
 
-	# The meetings' media port, a UDP one
+	check_meet_port
+}
+
+# The meetings' media port, a UDP one: checked while the meetings are not installed yet, also on a portal's update
+check_meet_port () {
 	if [ "${INSTALL_MEET}" = "true" ] && [ -z "$(docker ps -aq -f "name=^${PACKAGE_SYSNAME}-meet$" 2>/dev/null)" ]; then
 		if is_macos; then
 			CHECK_RESULT=$(netstat -an | awk '$1 ~ /^udp/ {print $4}' | { grep "\.${MEET_PORT:-10000}$" || true; })
@@ -1423,7 +1427,6 @@ prepare_chat_files_dir () {
 }
 
 install_meet_chat () {
-	local ROUTER="${PACKAGE_SYSNAME}-router"
 	if [ "${INSTALL_MEET}" = "pull" ] || [ "${INSTALL_CHAT}" = "pull" ]; then
 		${DOCKER_COMPOSE} -f "${BASE_DIR}/postgres.yml" pull
 	fi
@@ -1457,12 +1460,26 @@ install_meet_chat () {
 		echo "Note: open UDP port ${MEET_PORT} in the firewall for the meetings' media."
 	fi
 
-	# The router reads the routes at its start: a router this run did not restart reloads them
-	if [ -n "$(docker ps -q -f "name=^${ROUTER}$")" ]; then
-		docker exec "${ROUTER}" sh -c 'nginx -t -q && nginx -s reload' >/dev/null 2>&1 || \
-			echo "Warning: the router did not reload the routes of meetings and chat; restart ${ROUTER}." >&2
-	fi
 	echo "Turn on the plugins \"Meet\" and \"Chat\" in the portal: Developer Tools > Plugin SDK."
+}
+
+# download_files makes config/ anew, and a router this run did not recreate (the same version) still has the deleted
+# folder of the routes mounted: a reload would drop /meet/ and /chat/, only a restart mounts the new folder.
+refresh_router_routes () {
+	local ROUTER="${PACKAGE_SYSNAME}-router" ROUTES_DIR="${BASE_DIR}/config/nginx/services" MOUNTED WANTED
+	[ -n "$(docker ps -q -f "name=^${ROUTER}$")" ] || return 0
+	if ! ls "${ROUTES_DIR}"/server-*.conf >/dev/null 2>&1; then
+		# Neither is installed: only the routes of a service removed since the last run are to be dropped
+		docker exec "${ROUTER}" nginx -s reload >/dev/null 2>&1
+		return 0
+	fi
+	WANTED=$(cat "${ROUTES_DIR}"/server-*.conf | cksum)
+	MOUNTED=$(docker exec "${ROUTER}" sh -c 'cat /etc/nginx/includes/services/server-*.conf 2>/dev/null' | cksum)
+	if [ "${MOUNTED}" != "${WANTED}" ]; then
+		docker restart "${ROUTER}" >/dev/null
+	else
+		docker exec "${ROUTER}" sh -c 'nginx -t -q && nginx -s reload' >/dev/null 2>&1
+	fi || echo "Warning: the router did not take the routes of meetings and chat; restart ${ROUTER}." >&2
 }
 
 # Waits for the container that runs ASC.Migration.Runner (healthy for standalone/stack, exit code 0 for migration-runner): a restart mid-migration breaks the schema for good.
@@ -1991,6 +2008,8 @@ start_installation () {
 
 	if [ "$UPDATE" != "true" ]; then
 		check_ports
+	else
+		check_meet_port
 	fi
 
 	domain_check
@@ -2045,7 +2064,8 @@ start_installation () {
 			setup_dashboards_index_pattern
 		fi
 
-		install_meet_chat || exit 1
+		install_meet_chat || START_FAILED="true"
+		refresh_router_routes
 	fi
 
 	# Also clear this when a resumed installation is detected as an update.

@@ -105,9 +105,11 @@ services:
     image: "${REGISTRY}${MEET_IMAGE_NAME}"
     container_name: ${MEET_CONTAINER_NAME}
     restart: always
-    # its web server resolves the gate's address at its start
+    # its web server resolves the gate's address at its start: a gate made anew (the chat is added) restarts it
     depends_on:
-      - onlyoffice-meet-gate
+      onlyoffice-meet-gate:
+        condition: service_started
+        restart: true
     environment:
       TZ: UTC
       MEET_SERVICE: all
