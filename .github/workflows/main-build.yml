@@ -221,11 +221,14 @@ jobs:
               grep -vxF "$LAST" <<< "$SET" | xargs -r -P 8 -I{} bash -c 'hub create --tag "$1:$DOCKER_TAG" "$1:build-$DOCKER_TAG"' _ {} &&
                 hub create --tag "$LAST:$DOCKER_TAG" "$LAST:build-$DOCKER_TAG" || { echo "::error::Not all the images of $LAST are published, rerun this job."; return 1; }
               echo "Published: $LAST:$DOCKER_TAG, images in the set: $(wc -l <<< "$SET")"
-            # The last image has its final tag, so an earlier attempt published the whole set
-            elif hub inspect "$LAST:$DOCKER_TAG"; then
-              echo "Published by an earlier attempt: $LAST:$DOCKER_TAG"
             else
-              echo "::error::Not published, these images are not built: ${MISSING//$'\n'/ }. The temporary tags of the set are deleted: rerun every job that builds it."; STATUS=1
+              hub inspect "$LAST:$DOCKER_TAG" || STATUS=$?
+              case "$STATUS" in
+                # The last image has its final tag, so an earlier attempt published the whole set
+                0) echo "::notice::$LAST:$DOCKER_TAG is published by an earlier attempt, the images of this attempt are not used." ;;
+                4) echo "::error::Not published, these images are not built: ${MISSING//$'\n'/ }. The temporary tags of the set are deleted: rerun every job that builds it." ;;
+                *) echo "::error::Docker Hub did not answer for $LAST:$DOCKER_TAG, rerun this job."; return 1 ;;
+              esac
             fi
             grep -vxFf <(echo "$MISSING") <<< "$SET" | xargs -r -P 8 -I{} bash -c 'drop "$1"' _ {}
             return "$STATUS"
