@@ -203,7 +203,6 @@ jobs:
           hub create --tag "$LAST:$DOCKER_TAG" "$LAST:build-$DOCKER_TAG"
 
       - name: Process branch ${{ matrix.branch }}
-        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.TOKEN }}
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME_PAT }}
@@ -219,7 +218,8 @@ jobs:
   trivy-scan:
     name: Trivy (${{ matrix.branch }})
     needs: [prepare, publish]
-    if: ${{ !cancelled() && needs.publish.result == 'success' && (github.event.action == 'cron-trigger-action' || inputs.trivy) }}
+    # A branch without published images gets a failed scan, which does not fail the run
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && (github.event.action == 'cron-trigger-action' || inputs.trivy) }}
     permissions:
       contents: read
       security-events: write
