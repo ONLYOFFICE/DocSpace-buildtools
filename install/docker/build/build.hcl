@@ -282,9 +282,6 @@ group "dotnet-services" {
     "onlyoffice-files",
     "onlyoffice-files-worker",
     "onlyoffice-healthchecks",
-    "onlyoffice-identity-api",
-    "onlyoffice-identity-authorization",
-    "onlyoffice-java-services",
     "onlyoffice-migration-runner",
     "onlyoffice-notify",
     "onlyoffice-people-server",
@@ -306,6 +303,14 @@ group "node-services" {
     "onlyoffice-socket",
     "onlyoffice-ai-chat",
     "onlyoffice-ssoauth",
+  ]
+}
+
+group "java-services" {
+  targets = [
+    "onlyoffice-identity-api",
+    "onlyoffice-identity-authorization",
+    "onlyoffice-java-services",
   ]
 }
 

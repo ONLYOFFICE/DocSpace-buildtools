@@ -99,7 +99,10 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           cd .${DOCKER_PATH}
-          docker buildx bake -f build/build.hcl ${{ matrix.service }}-services \
+          BAKE_GROUPS="${{ matrix.service }}-services"
+          # The dotnet job also builds the Java Identity images of the branches that still have them
+          if [ "${{ matrix.service }}" = dotnet ] && grep -q '^group "java-services"' build/build.hcl; then BAKE_GROUPS+=" java-services"; fi
+          docker buildx bake -f build/build.hcl $BAKE_GROUPS \
             --set "*.args.GIT_BRANCH=${BASE_BRANCH}" \
             --set "*.args.BUILDTOOLS_BRANCH=${BUILDTOOLS_BRANCH}" \
             --set "*.args.SERVER_BRANCH=${SERVER_BRANCH}" \
