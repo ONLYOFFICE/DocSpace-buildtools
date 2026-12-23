@@ -142,10 +142,6 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash .github/scripts/docker-utils.sh logs 30
 
-      - name: Check Docker scripts for errors
-        if: matrix.mode.name == 'stack' && matrix.runner == 'ubuntu-24.04'
-        run: bash .github/scripts/docker-utils.sh shellcheck
-
       - name: Prepare offline environment
         if: success() && github.event.inputs.offline == 'true' && matrix.mode.name == 'standalone'
         run: bash .github/scripts/offline-archive.sh prepare

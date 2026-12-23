@@ -128,7 +128,7 @@ scripts/                    — Service startup: aichat, identity, ssoauth, webd
 start/                      — Dev lifecycle: start/stop/restart (.sh + .bat + .py)
 build/                      — Build and deploy scripts: build*.sh/.bat, build.backend.docker.py, buildAndDeploy, publish
 migrations/                 — runMigrations*.sh/.bat, createMigrations.bat
-tests/                      — arm/ (ARM64 package install), lint/, smoke/, vagrant/ + run.*tests*.{sh,bat,py}, run.e2e.*.bat
+tests/                      — arm/ (ARM64 package install), lint/ (files shared with the other OneClickInstalls), smoke/, vagrant/ + run.*tests*.{sh,bat,py}, run.e2e.*.bat
 tools/                      — runasadmin.bat, debuginfo.py, requirements.txt, run.dnsmasq.py, clear.backend.docker.py, campaigns.downloader.py, check.sh
 .github/workflows/          — GitHub Actions workflows (see CI/CD section)
 ```
@@ -169,6 +169,7 @@ docker compose --env-file .env -f apps.yml -f build/dev/apps.overcome.yml up -d
 
 | Workflow | Purpose |
 |----------|---------|
+| `.gitea/workflows/lint.yml` | Pull request checks, run in Gitea (the workflows of `.github/workflows` run only on the GitHub mirror, Gitea ignores that directory while `.gitea/workflows` exists): syntax and ShellCheck of `install/OneClickInstall`, `install/docker`, `tests` and `.github/scripts` (a warning fails it, common rules in `.shellcheckrc`); `tests/lint/shared-files.sh` compares the files that must stay identical in OneClickInstall-Docs and OneClickInstall-Workspace, its `Shared files` job is red until all three have the same change (compared with their `develop` on GitHub), do not make it a required check |
 | `ci-oci-docker-install.yml` | OneClickInstall Docker tests: install in stack/microservices/standalone modes, smoke tests, container restart, update from the released version, switch microservices → stack → microservices (`Switch-OCI-Docker`: data kept, `docker-utils.sh verify-switch` checks leftover containers and event bus queues that collect events with no consumer); on macOS the `macOS-script-check` job runs `.github/scripts/macos-check/check.sh` against a fake docker (no VM, no containers) |
 | `ci-oci-install.yml` | Linux package install tests |
 | `ci-oci-update.yml` | Update mechanism tests |
