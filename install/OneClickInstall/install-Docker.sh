@@ -118,6 +118,9 @@ MYSQL_HOST=""
 MYSQL_PORT=""
 DATABASE_MIGRATION="true"
 
+POSTGRES_HOST=""
+POSTGRES_PORT=""
+POSTGRES_USER=""
 POSTGRES_PASSWORD=""
 
 ELK_VERSION=""
@@ -1344,7 +1347,8 @@ uuid_lower () {
 }
 
 # Kept between runs: the databases took the passwords when first created, and the deployment id ties the portals to their data
-MEET_CHAT_PARAMS=(DOCSPACE_DEPLOYMENT_ID POSTGRES_PASSWORD MEET_PUBLIC_URL MEET_PORTAL_SCHEME MEET_PORT MEET_PUBLIC_IP
+MEET_CHAT_PARAMS=(DOCSPACE_DEPLOYMENT_ID POSTGRES_HOST POSTGRES_PORT POSTGRES_USER POSTGRES_PASSWORD
+	MEET_GATE_DATABASE MEET_GATE_ROLE_PREFIX CHAT_DATABASE CHAT_ROLE_PREFIX MEET_PUBLIC_URL MEET_PORTAL_SCHEME MEET_PORT MEET_PUBLIC_IP
 	MEET_GATE_APP_PASSWORD MEET_GATE_ADMIN_PASSWORD CHAT_APP_DATABASE_PASSWORD CHAT_ADMIN_DATABASE_PASSWORD CHAT_ADMIN_TOKEN)
 
 set_meet_chat_params () {
@@ -1363,14 +1367,17 @@ set_meet_chat_params () {
 
 	# An address given for this run wins over the portal's domain, the saved one is only a fallback
 	MEET_PUBLIC_URL_GIVEN="${MEET_PUBLIC_URL}"
-	POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-$(get_env_parameter "POSTGRES_PASSWORD" "${PACKAGE_SYSNAME}-postgres")}
+	# The container's password is the one its data took; a server of your own has its password in .env
+	POSTGRES_HOST=${POSTGRES_HOST:-$(get_env_parameter "POSTGRES_HOST")}
+	[ -n "${POSTGRES_HOST}" ] || POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-$(get_env_parameter "POSTGRES_PASSWORD" "${PACKAGE_SYSNAME}-postgres")}
 	for NAME in "${MEET_CHAT_PARAMS[@]}"; do
 		[ -n "${!NAME}" ] || printf -v "${NAME}" '%s' "$(get_env_parameter "${NAME}")"
 	done
 
 	if [ "${INSTALL_MEET}" = "true" ] || [ "${INSTALL_CHAT}" = "true" ]; then
 		DOCSPACE_DEPLOYMENT_ID=${DOCSPACE_DEPLOYMENT_ID:-$(uuid_lower)}
-		POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-$(get_random_str 20)}
+		# The password of a server of your own is not ours to make up
+		[ -n "${POSTGRES_HOST}" ] || POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-$(get_random_str 20)}
 	fi
 	if [ "${INSTALL_MEET}" = "true" ]; then
 		MEET_PORT=${MEET_PORT:-10000}
@@ -1427,7 +1434,7 @@ prepare_chat_files_dir () {
 }
 
 install_meet_chat () {
-	if [ "${INSTALL_MEET}" = "pull" ] || [ "${INSTALL_CHAT}" = "pull" ]; then
+	if [ -z "${POSTGRES_HOST}" ] && { [ "${INSTALL_MEET}" = "pull" ] || [ "${INSTALL_CHAT}" = "pull" ]; }; then
 		${DOCKER_COMPOSE} -f "${BASE_DIR}/postgres.yml" pull
 	fi
 	if [ "${INSTALL_MEET}" = "pull" ]; then
@@ -1439,7 +1446,9 @@ install_meet_chat () {
 	[ "${INSTALL_MEET}" = "true" ] || [ "${INSTALL_CHAT}" = "true" ] || return 0
 
 	# --wait: both services migrate their databases as soon as they start
-	${DOCKER_COMPOSE} -f "${BASE_DIR}/postgres.yml" up -d --wait || return 1
+	if [ -z "${POSTGRES_HOST}" ]; then
+		${DOCKER_COMPOSE} -f "${BASE_DIR}/postgres.yml" up -d --wait || return 1
+	fi
 
 	if [ "${INSTALL_CHAT}" = "true" ]; then
 		prepare_chat_files_dir || return 1
@@ -1905,7 +1914,7 @@ check_docker_image () {
 			[ "$INSTALL_FLUENT_BIT" == "true" ]         && offline_check_docker_image ${BASE_DIR}/dashboards.yml
 			[ "$INSTALL_ELASTICSEARCH" == "true" ]      && offline_check_docker_image ${BASE_DIR}/opensearch.yml
 			[ "$INSTALL_DOCUMENT_SERVER" == "true" ]    && offline_check_docker_image ${BASE_DIR}/ds.yml
-			{ [ "$INSTALL_MEET" == "true" ] || [ "$INSTALL_CHAT" == "true" ]; } && offline_check_docker_image "${BASE_DIR}/postgres.yml"
+			[ -z "$POSTGRES_HOST" ] && { [ "$INSTALL_MEET" == "true" ] || [ "$INSTALL_CHAT" == "true" ]; } && offline_check_docker_image "${BASE_DIR}/postgres.yml"
 			[ "$INSTALL_MEET" == "true" ]              && offline_check_docker_image ${BASE_DIR}/meet.yml
 			[ "$INSTALL_CHAT" == "true" ]              && offline_check_docker_image ${BASE_DIR}/chat.yml
 

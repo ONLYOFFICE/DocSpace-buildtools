@@ -190,6 +190,21 @@ both on its first use. The OneClickInstall installer does all of the below with
 4. Turn on the plugins "Meet" and "Chat" in the portal: Developer
    Tools > Plugin SDK.
 
+To keep the databases on your own PostgreSQL 16+ server (Amazon RDS and the like),
+leave `postgres.yml` out. Create the migration role and the databases there:
+
+```sql
+CREATE ROLE apps_migrator LOGIN CREATEROLE PASSWORD '...';
+CREATE DATABASE gate OWNER apps_migrator;
+CREATE DATABASE chat OWNER apps_migrator;
+```
+
+and set `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USER=apps_migrator` and
+`POSTGRES_PASSWORD` in `.env`. The services sign in with logins of their own,
+`<prefix>_app` and `<prefix>_admin`, which the migrations create. Installations
+that share a server need their own `MEET_GATE_DATABASE`, `MEET_GATE_ROLE_PREFIX`,
+`CHAT_DATABASE` and `CHAT_ROLE_PREFIX`, set before the first start.
+
 Meetings need the portal on HTTPS (camera and microphone) and the UDP port
 `MEET_PORT` (10000) open in the firewall; behind NAT set the public
 address in `MEET_PUBLIC_IP`, otherwise STUN finds it.

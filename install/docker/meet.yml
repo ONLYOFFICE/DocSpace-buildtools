@@ -1,7 +1,8 @@
 # Meetings of the portals (ONLYOFFICE Meet): each portal's meetings under /meet/ on the portal's own host.
 # Optional: install-Docker.sh --installmeet true starts it and copies its router routes (config/meet/router/) into
 # config/nginx/services/, which the router includes. Media go over UDP ${MEET_PORT} straight to this server:
-# open it in the firewall. Camera and microphone need the portal on HTTPS. The database is on the server of postgres.yml.
+# open it in the firewall. Camera and microphone need the portal on HTTPS. The database is on the server of postgres.yml, or on
+# your own (POSTGRES_HOST).
 #
 # One image runs everything: the gate (a portal's session to its meetings, the registry of portals; MEET_SERVICE=gate)
 # and the meeting server (the web interface, the signalling server, the focus and the video bridge; MEET_SERVICE=all).
@@ -37,7 +38,7 @@ services:
     volumes:
       - meet_keys:/keys
 
-  # Creates the gate's roles and applies pending schema changes, then exits: the gate itself never gets the superuser's password
+  # Creates the gate's roles and applies pending schema changes, then exits: the gate itself never gets the password of POSTGRES_USER
   onlyoffice-meet-migrate:
     image: "${REGISTRY}${MEET_IMAGE_NAME}"
     container_name: ${MEET_MIGRATE_CONTAINER_NAME}
@@ -45,7 +46,8 @@ services:
     restart: "on-failure:10"
     entrypoint: ["/usr/local/bin/meet-gate", "migrate"]
     environment:
-      MEET_GATE_MIGRATE_DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD}@${POSTGRES_CONTAINER_NAME}:5432/gate
+      MEET_GATE_MIGRATE_DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@${POSTGRES_HOST:-${POSTGRES_CONTAINER_NAME}}:${POSTGRES_PORT:-5432}/${MEET_GATE_DATABASE:-gate}
+      MEET_GATE_ROLE_PREFIX: ${MEET_GATE_ROLE_PREFIX:-gate}
       MEET_GATE_APP_PASSWORD: ${MEET_GATE_APP_PASSWORD}
       MEET_GATE_ADMIN_PASSWORD: ${MEET_GATE_ADMIN_PASSWORD}
 
@@ -62,8 +64,8 @@ services:
         condition: service_completed_successfully
     environment:
       MEET_SERVICE: gate
-      MEET_GATE_DATABASE_URL: postgresql://gate_app:${MEET_GATE_APP_PASSWORD}@${POSTGRES_CONTAINER_NAME}:5432/gate
-      MEET_GATE_ADMIN_DATABASE_URL: postgresql://gate_admin:${MEET_GATE_ADMIN_PASSWORD}@${POSTGRES_CONTAINER_NAME}:5432/gate
+      MEET_GATE_DATABASE_URL: postgresql://${MEET_GATE_ROLE_PREFIX:-gate}_app:${MEET_GATE_APP_PASSWORD}@${POSTGRES_HOST:-${POSTGRES_CONTAINER_NAME}}:${POSTGRES_PORT:-5432}/${MEET_GATE_DATABASE:-gate}
+      MEET_GATE_ADMIN_DATABASE_URL: postgresql://${MEET_GATE_ROLE_PREFIX:-gate}_admin:${MEET_GATE_ADMIN_PASSWORD}@${POSTGRES_HOST:-${POSTGRES_CONTAINER_NAME}}:${POSTGRES_PORT:-5432}/${MEET_GATE_DATABASE:-gate}
       MEET_GATE_AUTO_PROVISION: "true"
       MEET_GATE_DOCSPACE_API_BASE_URL: ${API_HOST}
       MEET_GATE_DOCSPACE_DEPLOYMENT_ID: ${DOCSPACE_DEPLOYMENT_ID}
