@@ -134,6 +134,16 @@ allow_docs_selinux_port() {
 	fi
 }
 
+# Exits when the port that Docs has to move to is taken
+require_free_docs_port() {
+	local USED_PORT
+	USED_PORT=$(get_used_ports "$1") || exit 1
+	[ -n "${USED_PORT}" ] || return 0
+	echo "Cannot move ${DS_INSTALLED_PKG_NAME} to port $1: already in use."
+	echo "$RES_CHECK_PORTS"
+	exit 1
+}
+
 prepare_docs_nginx() {
 	local DS_LISTEN_ADDRESS
 	# Move installed Docs off ports needed by Apps, inheriting HTTPS when possible.
@@ -191,11 +201,7 @@ prepare_docs_nginx() {
 
 		if [ -n "$INHERIT_SSL_DOMAIN" ]; then
 			DS_NEW_PORT="${DS_PORT:-8083}"
-			if ss -H -lnt | awk '{print $4}' | grep -qE ":${DS_NEW_PORT}$"; then
-				echo "Cannot move ${DS_INSTALLED_PKG_NAME} to port ${DS_NEW_PORT}: already in use."
-				echo "$RES_CHECK_PORTS"
-				exit 1
-			fi
+			require_free_docs_port "${DS_NEW_PORT}"
 			# Older ss may omit process names; active nginx is enough after cert/key validation.
 			PORT_443_OWNER="$(ss -H -lntp 2>/dev/null | grep -E ':443\s' | grep -oP 'users:\(\("\K[^"]+' | head -1)"
 			if { [ -n "$PORT_443_OWNER" ] && [ "$PORT_443_OWNER" != "nginx" ]; } || { [ -z "$PORT_443_OWNER" ] && ! systemctl is-active --quiet nginx 2>/dev/null; }; then
@@ -241,14 +247,10 @@ prepare_docs_nginx() {
 		if [ -z "$INHERIT_SSL_DOMAIN" ] && [ -n "$DS_CURRENT_PORT" ] && printf '%s\n' "${DS_CONFLICT_PORTS[@]}" | grep -qxF "$DS_CURRENT_PORT"; then
 			DS_NEW_PORT="${DS_PORT:-8083}"
 			if [ "$DS_NEW_PORT" = "$DS_CURRENT_PORT" ]; then
-				echo "Cannot move ${DS_INSTALLED_PKG_NAME} off port ${DS_CURRENT_PORT}: --dsport also resolves to it. Pass a different --dsport."
+				echo "Cannot move ${DS_INSTALLED_PKG_NAME} off port ${DS_CURRENT_PORT}: DS_PORT is set to the same port. Set the DS_PORT environment variable to another port."
 				exit 1
 			fi
-			if ss -H -lnt | awk '{print $4}' | grep -qE ":${DS_NEW_PORT}$"; then
-				echo "Cannot move ${DS_INSTALLED_PKG_NAME} to port ${DS_NEW_PORT}: already in use."
-				echo "$RES_CHECK_PORTS"
-				exit 1
-			fi
+			require_free_docs_port "${DS_NEW_PORT}"
 			allow_docs_selinux_port "${DS_NEW_PORT}" || exit 1
 			echo "${DS_INSTALLED_PKG_NAME} is using port ${DS_CURRENT_PORT}, required by ${product_name}. Switching it to port ${DS_NEW_PORT}."
 			DOCS_RECONFIGURED=true
@@ -484,19 +486,6 @@ restore_docs_data_access() {
     fi
 }
 
-# Prints a value (dot path) from the config of a Docs installed on this host before; apt-get remove leaves local.json in place, rpm -e renames it to local.json.rpmsave; node is an Apps prerequisite
-get_saved_config_value() {
-	local CONFIG_FILE SAVED_VALUE
-	for CONFIG_FILE in "/etc/${package_sysname}/documentserver/local.json" "/etc/${package_sysname}/documentserver/local.json.rpmsave"; do
-		[ -f "${CONFIG_FILE}" ] || continue
-		SAVED_VALUE=$(CONFIG_FILE="${CONFIG_FILE}" VALUE_PATH="$1" node -e 'let value = JSON.parse(require("fs").readFileSync(process.env.CONFIG_FILE, "utf8")); for (const key of process.env.VALUE_PATH.split(".")) value = value == null ? undefined : value[key]; if (typeof value === "string") process.stdout.write(value)' 2>/dev/null) || true
-		if [ -n "${SAVED_VALUE}" ]; then
-			printf '%s\n' "${SAVED_VALUE}"
-			return 0
-		fi
-	done
-}
-
 # Prints the installed packages that own a file; dpkg may list a usr-merged file under the other path, and a replaced program shows as "(deleted)"
 docs_file_owner() {
 	local FILE_PATH="${1% (deleted)}" CANDIDATE OWNERS
@@ -533,18 +522,6 @@ docs_config_value() {
 			return 0
 		fi
 	done
-}
-
-# A host is local when it is empty, a Unix socket path, or resolves to a loopback or local address
-docs_host_is_local() {
-	local ADDRESSES
-	case "${1:-localhost}" in
-		/*|localhost|localhost.*|127.*|::1|0.0.0.0|"$(hostname)"|"$(hostname -f 2>/dev/null)") return 0 ;;
-	esac
-	ADDRESSES=$(getent ahosts "$1" 2>/dev/null | awk '{print $1}' | sort -u)
-	[ -n "${ADDRESSES}" ] || ADDRESSES=$1
-	grep -qE '^(127\.|::1$)' <<< "${ADDRESSES}" && return 0
-	ip -o addr show 2>/dev/null | awk '{split($4, address, "/"); print address[1]}' | grep -qxF -f <(printf '%s\n' "${ADDRESSES}")
 }
 
 # Prints the packages that the preserved Docs runs on, worked out again on every run, so packages Apps installed itself (Node.js, MySQL, ffmpeg) are never frozen:

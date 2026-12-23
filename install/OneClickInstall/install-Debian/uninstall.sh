@@ -38,6 +38,9 @@
 
 set -e
 
+# The entry scripts of earlier releases do not load the shared helpers
+declare -F die >/dev/null || { echo "Error: a new version of the installer was released, download it again and start it" >&2; exit 1; }
+
 echo "
 #######################################
 #  UNINSTALL ${product_name}
@@ -82,7 +85,7 @@ if [ "$UNINSTALL_DEPENDENCIES" = true ]; then
     if [ "${KEEP_DOCS}" = false ]; then
         DEPENDENCIES+=(nodejs postgresql redis-server rabbitmq-server ffmpeg)
         for MYSQL_PACKAGE in mysql-{server,client} mysql-community-{server,client} percona-server-{server,client,common}; do
-            if [ "$(dpkg-query -W -f='${db:Status-Status}' "${MYSQL_PACKAGE}" 2>/dev/null)" = installed ]; then
+            if package_installed "${MYSQL_PACKAGE}"; then
                 DEPENDENCIES+=("${MYSQL_PACKAGE}")
             fi
         done
@@ -102,16 +105,12 @@ fi
 remove_apps_packages() {
     systemctl stop "${product}-*.service" "${legacy_product}-*.service" >/dev/null 2>&1 || true
     [ "${#PACKAGES_TO_UNINSTALL[@]}" -gt 0 ] || return 0
-    apt-get purge -y -o DPkg::Lock::Timeout=60 "${PACKAGES_TO_UNINSTALL[@]}"
+    apt_get purge -y "${PACKAGES_TO_UNINSTALL[@]}"
 }
 
 # Restore the standalone Docs configuration before removing Apps.
 if [ "${KEEP_DOCS}" = true ]; then
-    if [ "${LOCAL_SCRIPTS}" = "true" ]; then
-        source common/preserve-docs.sh
-    else
-        source_remote_script common/preserve-docs.sh
-    fi
+    load_part common/preserve-docs.sh
 
     DS_CONF_FILE="/etc/${package_sysname}/documentserver/nginx/ds.conf"
     restore_docs_configuration "${DS_CONF_FILE}" "${DOCUMENT_SERVER_PACKAGES[0]%%:*}" || exit 1
@@ -124,7 +123,7 @@ if [ "${KEEP_DOCS}" = true ]; then
 fi
 [ "${REMOVE_RESULT}" -eq 0 ] || exit "${REMOVE_RESULT}"
 # The loopback-only RabbitMQ settings of setup_rabbitmq outlive the RabbitMQ package, and the epmd override breaks the next RabbitMQ installed without them
-if [ "$(dpkg-query -W -f='${db:Status-Status}' rabbitmq-server 2>/dev/null)" != installed ]; then
+if ! package_installed rabbitmq-server; then
     rm -f /etc/systemd/system/epmd.socket.d/apps.conf /etc/rabbitmq/apps_erl_inetrc
     rmdir /etc/systemd/system/epmd.socket.d 2>/dev/null || true
     [ ! -f /etc/rabbitmq/rabbitmq-env.conf ] || sed -i '/^[[:space:]]*\(export[[:space:]]\+\)\?ERL_\(EPMD_ADDRESS\|INETRC\)=/d; /inet_dist_use_interface/d' /etc/rabbitmq/rabbitmq-env.conf
@@ -133,7 +132,7 @@ if [ "$(dpkg-query -W -f='${db:Status-Status}' rabbitmq-server 2>/dev/null)" != 
 fi
 # MySQL leaves its databases behind, and a new installation cannot use them without their root password
 [ "${DELETE_MYSQL_DATA}" != true ] || rm -rf /var/lib/mysql
-[ "${KEEP_DOCS}" = true ] || [ "${UNINSTALL_DEPENDENCIES}" != true ] || apt-get autoremove -y -o DPkg::Lock::Timeout=60
+[ "${KEEP_DOCS}" = true ] || [ "${UNINSTALL_DEPENDENCIES}" != true ] || apt_get autoremove -y
 apt-get clean
 rm -f -- /etc/apt/preferences.d/00onlyoffice-docs-*.pref
 
