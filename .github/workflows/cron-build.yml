@@ -5,6 +5,9 @@ on:
     - cron: '0 8,11,14,17 * * *' # Only the branches changed since the previous run
     - cron: '0 20 * * *' # Every day at 20:00 UTC
 
+permissions:
+  contents: read
+
 jobs:
   trigger-builds:
     runs-on: ubuntu-latest
@@ -12,14 +15,14 @@ jobs:
       NIGHTLY: ${{ github.event.schedule == '0 20 * * *' }} # Same string as the cron above
     steps:
       - name: Check out the code
-        uses: actions/checkout@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
       - name: List Branches
         id: list-branches
         run: |
-          echo "branches=$(git ls-remote --heads origin | grep -Po 'refs/heads/\K((release|hotfix)/v[0-9][^ ]*|develop)' | xargs)" >> $GITHUB_OUTPUT
+          echo "branches=$(git ls-remote --heads origin | grep -Po 'refs/heads/\K((release|hotfix)/v[0-9][A-Za-z0-9._/-]*|develop)' | xargs)" >> $GITHUB_OUTPUT
 
       - name: Check Branches
         if: ${{ !steps.list-branches.outputs.branches }}
@@ -74,40 +77,31 @@ jobs:
           echo "Branches to build: ${CHANGED:-none}"
           echo "branches=${CHANGED}" >> $GITHUB_OUTPUT
 
-      - name: Dispatch Action main build for changed branches
+      - name: Dispatch Action main build
         env:
           GH_TOKEN: ${{ secrets.TOKEN }}
-          EVENT_TYPE: ${{ env.NIGHTLY == 'true' && 'cron-trigger-action' || 'daytime-trigger-action' }}
-          BRANCHES: ${{ steps.changed-branches.outputs.branches }}
+          # All branches when the search for changes failed at night
+          BRANCHES: ${{ steps.changed-branches.outcome == 'failure' && steps.list-branches.outputs.branches || steps.changed-branches.outputs.branches }}
         run: |
           # One run per branch, so a failure in one branch does not cancel the others
           for BRANCH in ${BRANCHES}; do
             gh api --method POST "/repos/${GITHUB_REPOSITORY}/dispatches" \
-              -f "event_type=${EVENT_TYPE}" \
+              -f "event_type=cron-trigger-action" \
               -f "client_payload[branches][]=${BRANCH}"
           done
-
-      # All branches, only when the search for changes failed at night
-      - name: Dispatch Action main build
-        if: steps.changed-branches.outcome == 'failure'
-        env:
-          GH_TOKEN: ${{ secrets.TOKEN }}
-        run: |
-          gh api --method POST /repos/${{ github.repository }}/dispatches \
-            -f "event_type=cron-trigger-action" \
-            $(echo "${{ steps.list-branches.outputs.branches }}" | xargs -n1 printf -- '-f client_payload[branches][]=%s ')
 
       - name: Dispatch Action build packages
         if: env.NIGHTLY == 'true'
         env:
           GH_TOKEN: ${{ secrets.TOKEN }}
           WORKFLOW_FILE: build_packages.yml
+          BRANCHES: ${{ steps.list-branches.outputs.branches }}
         run: |
-          for BRANCH in ${{ steps.list-branches.outputs.branches }}; do
+          for BRANCH in ${BRANCHES}; do
             CHANGED=$(git log origin/${BRANCH} --since="24 hours ago" --pretty=format: --name-only --diff-filter=ACM | sort -u)
             [[ ! ${CHANGED} =~ install/(common|deb|rpm)/ ]] && continue
 
-            gh workflow run ${WORKFLOW_FILE} --repo "${{ github.repository }}" \
+            gh workflow run ${WORKFLOW_FILE} --repo "${GITHUB_REPOSITORY}" \
               --ref=${BRANCH} \
               --field deb_build=$([[ ${CHANGED} =~ install/(common|deb)/ ]] && echo true || echo false) \
               --field rpm_build=$([[ ${CHANGED} =~ install/(common|rpm)/ ]] && echo true || echo false) \
