@@ -127,13 +127,14 @@ are ignored, since that topology has no separate Redis/RabbitMQ containers).
 | `--docsurl`             | `<URL>`                     | -                              | URL of external Docs instance           |
 
 #### Meetings and team chat
-Each portal's meetings under `/meet/` and its team chat under `/chat/`, on the portal's own host. Not in `standalone` mode. A portal registers itself in both on its first use; turn on the plugins "Meet" and "Chat" in the portal (Developer Tools > Plugin SDK). Meetings need the portal on HTTPS (camera and microphone) and the UDP media port open in the firewall. Both keep their data in one Postgres container (`postgres.yml`). An update keeps what is installed; a switch to `standalone` removes the containers and keeps the data. The meeting server's address follows the portal's domain on every update; to use another one, pass `MEET_PUBLIC_URL=https://<host>` in the environment of each run.
+Each portal's meetings under `/meet/` and its team chat under `/chat/`, on the portal's own host. Not in `standalone` mode. A portal registers itself in both on its first use; turn on the plugins "Meet" and "Chat" in the portal (Developer Tools > Plugin SDK). Meetings need the portal on HTTPS (camera and microphone) and the UDP media port open in the firewall. Both keep their data in one Postgres container (`postgres.yml`). With `--meetrecording true` (takes `--installmeet` too, or installed meetings) "Start recording" makes an `.mp4` on the server and saves it into the meeting's room, or into the documents of the person who started it when they may not add files there; one meeting at a time, which takes about 2 CPUs and 2-4 GB of memory. An update keeps what is installed; a switch to `standalone` removes the containers and keeps the data. The meeting server's address follows the portal's domain on every update; to use another one, pass `MEET_PUBLIC_URL=https://<host>` in the environment of each run.
 
 | Flag                    | Value placeholder           | Default value          | Description                                         |
 |-------------------------|-----------------------------|------------------------|-----------------------------------------------------|
 | `--installmeet`         | `true` \| `false`           | `false`                | Install / update the meetings (`meet.yml`)           |
 | `--meetport`            | `<PORT>`                    | `10000`                | UDP port of the meetings' media                     |
 | `--meetpublicip`        | `<IP>[,<IP>]`               | *(found through STUN)* | Public address(es) of the media, behind NAT         |
+| `--meetrecording`       | `true` \| `false`           | `false`                | Record meetings on the server into their rooms (`meet-recorder.yml`) |
 | `--installchat`         | `true` \| `false`           | `false`                | Install / update the team chat (`chat.yml`)          |
 
 #### MySQL

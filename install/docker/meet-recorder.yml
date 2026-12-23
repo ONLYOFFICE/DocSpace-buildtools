@@ -1,0 +1,37 @@
+# The recorder of the portals' meetings (meet.yml, with MEET_RECORDING=true): "Start recording" makes an .mp4 on the
+# server, and the gate saves it into the meeting's room, or into "Meeting recordings" of the documents of the person
+# who started it when they may not add files to the room.
+# Optional: install-Docker.sh --meetrecording true starts it. One recorder records one meeting at a time and takes
+# about 2 CPUs and 2-4 GB of memory while it does.
+
+services:
+  onlyoffice-meet-recorder:
+    image: "${REGISTRY}${MEET_RECORDER_IMAGE_NAME}"
+    container_name: ${MEET_RECORDER_CONTAINER_NAME}
+    restart: always
+    # its browser needs 2 GB of shared memory, the recorder does not start with less
+    shm_size: 2gb
+    environment:
+      TZ: UTC
+      DISPLAY: ":0"
+      ENABLE_RECORDING: "1"
+      XMPP_SERVER: meet-web
+      JIBRI_XMPP_PASSWORD: ${MEET_RECORDER_PASSWORD}
+      JIBRI_RECORDER_PASSWORD: ${MEET_RECORDER_PASSWORD}
+      # The recorder opens the meetings inside the Docker network (config/meet/custom-config.js knows this address),
+      # so it needs neither a public name nor a certificate. The browser takes the address for a secure one.
+      PUBLIC_URL: http://meet-web:8000
+      CHROMIUM_FLAGS: "--use-fake-ui-for-media-stream,--start-maximized,--kiosk,--enabled,--autoplay-policy=no-user-gesture-required,--unsafely-treat-insecure-origin-as-secure=http://meet-web:8000"
+      JIBRI_RECORDING_DIR: /recordings
+      JIBRI_FINALIZE_RECORDING_SCRIPT_PATH: /finalize.sh
+    volumes:
+      - meet_recordings:/recordings
+      - ./config/meet/recorder-finalize.sh:/finalize.sh:ro
+
+networks:
+  default:
+    name: ${NETWORK_NAME}
+    external: true
+
+volumes:
+  meet_recordings:

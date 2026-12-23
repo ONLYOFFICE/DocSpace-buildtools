@@ -18,6 +18,12 @@ if (location.pathname.startsWith('/meet/')) {
     config.portalSessionToken = '/gate/v1/session-token';
     // the meetings page is for the portal's people: a person without a session signs in first
     config.portalSignInUrl = '/login?referenceUrl=%2Fmeet%2F';
+    // the page after "Leave" of a recorded meeting has the gate save the recording into the portal
+    config.portalRecordings = '/gate/v1/recordings';
     // a portal's meeting is entered by the portal's session or a moderator's leave, never by a password
     config.securityUi = Object.assign({}, config.securityUi, { disableLobbyPassword: true, enableLobbyLock: true });
+} else if (location.host === 'meet-web:8000') {
+    // the recorder (meet-recorder.yml) opens /<tenant>/<room> inside the Docker network
+    config.bosh = '/' + subdir + 'http-bind';
+    config.websocket = 'ws://' + location.host + '/' + subdir + 'xmpp-websocket';
 }

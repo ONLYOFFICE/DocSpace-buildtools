@@ -97,6 +97,7 @@ install/
                               --installchat); their router routes (config/meet/router/, config/chat/router/) are
                               copied into config/nginx/services/, which apps.yml and apps-stack.yml mount into the
                               router at /etc/nginx/includes/services/
+    meet-recorder.yml       — Optional recording of the meetings on the server into their rooms (--meetrecording)
     migration-runner.yml    — DB migration runner container
     fluent.yml              — Fluent Bit log collector
     healthchecks.yml        — Health check UI

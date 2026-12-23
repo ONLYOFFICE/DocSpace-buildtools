@@ -64,6 +64,7 @@ install/docker/
 | `db.yml` | MySQL |
 | `ds.yml` | ONLYOFFICE Document Server |
 | `meet.yml` · `chat.yml` | Meetings (`/meet/`) · team chat (`/chat/`) of the portals, optional |
+| `meet-recorder.yml` | Recording of the meetings into their rooms, optional |
 | `postgres.yml` | Postgres with the databases of the meetings and the team chat |
 | `redis.yml` · `rabbitmq.yml` | Redis · RabbitMQ |
 | `opensearch.yml` · `dashboards.yml` · `fluent.yml` | OpenSearch + Dashboards + Fluent Bit |
@@ -208,6 +209,20 @@ that share a server need their own `MEET_GATE_DATABASE`, `MEET_GATE_ROLE_PREFIX`
 Meetings need the portal on HTTPS (camera and microphone) and the UDP port
 `MEET_PORT` (10000) open in the firewall; behind NAT set the public
 address in `MEET_PUBLIC_IP`, otherwise STUN finds it.
+
+By default a recording is a file on the computer of the person who makes it. To
+record on the server and save into the portal (`--meetrecording true` in the
+installer), set `MEET_RECORDING=true` and `MEET_RECORDER_PASSWORD` (letters and
+digits) in `.env`, then run `docker compose -f meet.yml up -d` and
+`docker compose -f meet-recorder.yml up -d`, and copy the routes again (step 2).
+
+- The recording goes into the meeting's room when the person who started it may
+  add files there, otherwise into "Meeting recordings" of their documents.
+- It is saved with that person's own portal session: when they leave the meeting,
+  or when they next open one. After 7 days without them it is deleted.
+- One recorder records one meeting at a time and takes about 2 CPUs and 2-4 GB of
+  memory while it does. It works inside the Docker network: no port, name or
+  certificate of its own.
 
 ### HTTPS / SSL
 

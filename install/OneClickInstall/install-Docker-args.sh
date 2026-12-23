@@ -66,6 +66,7 @@ while [ "$1" != "" ]; do
         -ichat   | --installchat         ) [ -n "$2" ] && INSTALL_CHAT=$2                                                         && shift ;;
         -meetp   | --meetport            ) [ -n "$2" ] && MEET_PORT=$2                                                            && shift ;;
         -meetip  | --meetpublicip        ) [ -n "$2" ] && MEET_PUBLIC_IP=$2                                                       && shift ;;
+        -meetrec | --meetrecording       ) [ -n "$2" ] && MEET_RECORDING=$2                                                       && shift ;;
         -imysql  | --installmysql        ) [ -n "$2" ] && INSTALL_MYSQL_SERVER=$2                                                 && shift ;;
         -irbt    | --installrabbitmq     ) [ -n "$2" ] && INSTALL_RABBITMQ=$2 && INSTALL_RABBITMQ_SET="true"                      && shift ;;
         -irds    | --installredis        ) [ -n "$2" ] && INSTALL_REDIS=$2 && INSTALL_REDIS_SET="true"                           && shift ;;
@@ -176,6 +177,7 @@ while [ "$1" != "" ]; do
             help_opt "--installmeet"         "<true|false>"   "Install/update the portals' meetings under /meet/ (default: false, an update keeps what is installed)"
             help_opt "--meetport"            "<port>"         "UDP port of the meetings' media, open in the firewall (default: 10000)"
             help_opt "--meetpublicip"        "<ip[,ip]>"      "Public address(es) of the meetings' media behind NAT (default: found through STUN)"
+            help_opt "--meetrecording"       "<true|false>"   "Record meetings on the server into their rooms; one at a time, about 2 CPUs and 2-4 GB (default: false, an update keeps it)"
             help_opt "--installchat"         "<true|false>"   "Install/update the portals' team chat under /chat/ (default: false, an update keeps what is installed)"
 
             echo

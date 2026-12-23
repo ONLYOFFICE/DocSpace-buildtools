@@ -6,9 +6,7 @@
 #
 # One image runs everything: the gate (a portal's session to its meetings, the registry of portals; MEET_SERVICE=gate)
 # and the meeting server (the web interface, the signalling server, the focus and the video bridge; MEET_SERVICE=all).
-
-x-meet-keys: &x-meet-keys
-  - meet_keys:/keys:ro
+# Recording on the server is a service of its own, meet-recorder.yml, and is switched on here by MEET_RECORDING.
 
 services:
   # The gate's signing keys and the secret of room meetings' names, made once into a volume; the chat's control
@@ -33,10 +31,13 @@ services:
         chmod 600 /keys/meet/*.key
         chmod 644 /keys/meet/*.pub
         [ ! -f /keys/shared/chat-admin.token ] || chmod 600 /keys/shared/chat-admin.token
+        # the recorder writes there and the gate deletes what it saved, both as 1000
+        chown 1000:1000 /recordings
     environment:
       CHAT_ADMIN_TOKEN: ${MEET_GATE_CHAT_ADMIN_URL:+${CHAT_ADMIN_TOKEN}}
     volumes:
       - meet_keys:/keys
+      - meet_recordings:/recordings
 
   # Creates the gate's roles and applies pending schema changes, then exits: the gate itself never gets the password of POSTGRES_USER
   onlyoffice-meet-migrate:
@@ -86,6 +87,9 @@ services:
       MEET_GATE_PORTAL_PATH: "true"
       MEET_GATE_GUEST_START: "true"
       MEET_GATE_ROOM_NAME_KEY_FILE: /keys/meet/room-names.key
+      # the recordings of meet-recorder.yml, saved into the portal with the session of the person who started them;
+      # those nobody came back for are deleted after 7 days
+      MEET_GATE_RECORDINGS_DIR: /recordings
       # the invitations to a room's meeting, through the chat's bot: only when the chat is installed
       MEET_GATE_CHAT_ADMIN_URL: ${MEET_GATE_CHAT_ADMIN_URL:-}
       MEET_GATE_CHAT_ADMIN_TOKEN_FILE: ${MEET_GATE_CHAT_ADMIN_URL:+/keys/shared/chat-admin.token}
@@ -95,7 +99,9 @@ services:
     expose:
       - "8100"
       - "8101"
-    volumes: *x-meet-keys
+    volumes:
+      - meet_keys:/keys:ro
+      - meet_recordings:/recordings
     networks:
       default:
         aliases:
@@ -135,14 +141,23 @@ services:
       XMPP_CONFIGURATION: reservations_enable_max_occupants = true,reservations_skip_breakout_rooms = true
       MAX_PARTICIPANTS: "500"
       GLOBAL_MODULES: muc_end_meeting
-      XMPP_MODULES: muc_size,persistent_lobby
+      # with recording, cws_identity names the person who started one, whose portal session saves it
+      XMPP_MODULES: muc_size,persistent_lobby${MEET_RECORDING:+,cws_identity}
       # guests join under the name they give and wait in the meeting's lobby until a moderator lets them in; a
       # portal's people go straight in, and a meeting left without a moderator gets the portal's person who has been
       # in it longest
       ENABLE_GUESTS: "1"
       XMPP_MUC_MODULES: token_affiliation,token_lobby_autostart,token_lobby_bypass,moderator_succession
-      XMPP_MUC_CONFIGURATION: token_verification_allowlist = { "guest.meet.jitsi" }
+      # the guests and the recorder join without a token
+      XMPP_MUC_CONFIGURATION: token_verification_allowlist = { "guest.meet.jitsi"; "hidden.meet.jitsi" }
       GLOBAL_CONFIG: prosody_password_public_key_repo_url = "http://meet-gate:8101/gate/v1/system-keys"
+      # recording on the server (meet-recorder.yml); the one into a file on the person's computer is then off
+      ENABLE_RECORDING: ${MEET_RECORDING:-false}
+      DISABLE_LOCAL_RECORDING: ${MEET_RECORDING:-false}
+      JIBRI_XMPP_PASSWORD: ${MEET_RECORDER_PASSWORD:-}
+      JIBRI_RECORDER_PASSWORD: ${MEET_RECORDER_PASSWORD:-}
+      # it would empty the name cws_identity gives
+      PROSODY_ENABLE_RECORDING_METADATA: "0"
     ports:
       - "${MEET_PORT}:${MEET_PORT}/udp"
     expose:
@@ -166,3 +181,4 @@ networks:
 volumes:
   meet_keys:
   meet_config:
+  meet_recordings:

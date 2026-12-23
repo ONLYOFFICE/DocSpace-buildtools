@@ -105,6 +105,7 @@ INSTALL_PRODUCT="true"
 # Meetings and the team chat: off unless asked; empty means "keep what is installed" on an update
 INSTALL_MEET=""
 INSTALL_CHAT=""
+MEET_RECORDING=""
 UNINSTALL="false"
 USERNAME=""
 PASSWORD=""
@@ -341,7 +342,7 @@ uninstall() {
         }
         if [[ "${REMOVE_DATA_SERVICES,,}" =~ ^(y|yes)$ ]]; then
             # Meetings and chat data that a switch to standalone keeps; docker-compose.yml does not declare these volumes
-            docker volume rm -f "${COMPOSE_PROJECT_NAME:-$PACKAGE_SYSNAME}"_{postgres_data,chat_files,meet_keys,meet_config} >/dev/null
+            docker volume rm -f "${COMPOSE_PROJECT_NAME:-$PACKAGE_SYSNAME}"_{postgres_data,chat_files,meet_keys,meet_config,meet_recordings} >/dev/null
         fi
     else
         [ "${RESTORE_DOCS}" = true ] || read -p "Uninstall all dependencies (mysql, opensearch and others)? (y/N): " REMOVE_DATA_SERVICES
@@ -351,7 +352,7 @@ uninstall() {
             [ "${RESTORE_DOCS}" = true ] || DOWN_ARGS+=(-v)
         fi
 
-        for SERVICE in "${SERVICES[@]}" "ds" "meet" "chat"; do
+        for SERVICE in "${SERVICES[@]}" "ds" "meet-recorder" "meet" "chat"; do
             if [[ -f "$BASE_DIR/$SERVICE.yml" ]]; then
                 echo "Uninstallation of $SERVICE..."
                 compose_with_document_server_mounts -f "$BASE_DIR/$SERVICE.yml" "${DOWN_ARGS[@]}" || {
@@ -1349,6 +1350,7 @@ uuid_lower () {
 # Kept between runs: the databases took the passwords when first created, and the deployment id ties the portals to their data
 MEET_CHAT_PARAMS=(DOCSPACE_DEPLOYMENT_ID POSTGRES_HOST POSTGRES_PORT POSTGRES_USER POSTGRES_PASSWORD
 	MEET_GATE_DATABASE MEET_GATE_ROLE_PREFIX CHAT_DATABASE CHAT_ROLE_PREFIX MEET_PUBLIC_URL MEET_PORTAL_SCHEME MEET_PORT MEET_PUBLIC_IP
+	MEET_RECORDING MEET_RECORDER_PASSWORD
 	MEET_GATE_APP_PASSWORD MEET_GATE_ADMIN_PASSWORD CHAT_APP_DATABASE_PASSWORD CHAT_ADMIN_DATABASE_PASSWORD CHAT_ADMIN_TOKEN)
 
 set_meet_chat_params () {
@@ -1383,6 +1385,9 @@ set_meet_chat_params () {
 		MEET_PORT=${MEET_PORT:-10000}
 		MEET_GATE_APP_PASSWORD=${MEET_GATE_APP_PASSWORD:-$(get_random_str 20)}
 		MEET_GATE_ADMIN_PASSWORD=${MEET_GATE_ADMIN_PASSWORD:-$(get_random_str 20)}
+		# Empty for none in .env
+		[ "${MEET_RECORDING}" = "true" ] || MEET_RECORDING=""
+		[ -z "${MEET_RECORDING}" ] || MEET_RECORDER_PASSWORD=${MEET_RECORDER_PASSWORD:-$(get_random_str 20)}
 	fi
 	if [ "${INSTALL_CHAT}" = "true" ]; then
 		CHAT_APP_DATABASE_PASSWORD=${CHAT_APP_DATABASE_PASSWORD:-$(get_random_str 20)}
@@ -1439,6 +1444,7 @@ install_meet_chat () {
 	fi
 	if [ "${INSTALL_MEET}" = "pull" ]; then
 		${DOCKER_COMPOSE} -f "${BASE_DIR}/meet.yml" pull
+		[ "${MEET_RECORDING}" != "true" ] || ${DOCKER_COMPOSE} -f "${BASE_DIR}/meet-recorder.yml" pull
 	fi
 	if [ "${INSTALL_CHAT}" = "pull" ]; then
 		${DOCKER_COMPOSE} -f "${BASE_DIR}/chat.yml" pull
@@ -1463,6 +1469,12 @@ install_meet_chat () {
 		# The keys service runs once per start: a new chat token reaches the gate's volume
 		${DOCKER_COMPOSE} -f "${BASE_DIR}/meet.yml" up -d --force-recreate onlyoffice-meet-keys || return 1
 		${DOCKER_COMPOSE} -f "${BASE_DIR}/meet.yml" up -d || return 1
+		if [ "${MEET_RECORDING}" = "true" ]; then
+			${DOCKER_COMPOSE} -f "${BASE_DIR}/meet-recorder.yml" up -d || return 1
+		elif [ -n "$(docker ps -aq -f "name=^${PACKAGE_SYSNAME}-meet-recorder$")" ]; then
+			# The volume stays: the gate still saves the recordings made before
+			${DOCKER_COMPOSE} -f "${BASE_DIR}/meet-recorder.yml" down
+		fi
 		if [[ ! "${MEET_PUBLIC_URL}" =~ ^https:// ]] || [[ "${MEET_PUBLIC_URL}" = "https://localhost" ]]; then
 			echo "Note: meetings need the portal on HTTPS (camera and microphone); set it up with ${BASE_DIR}/config/${PRODUCT}-ssl-setup and run the update."
 		fi
@@ -1729,7 +1741,7 @@ teardown_previous_deployment_mode () {
 			${DOCKER_COMPOSE} -f "${BASE_DIR}/fluent.yml" -f "${BASE_DIR}/dashboards.yml" down
 		# The standalone router has no routes to meetings and chat; their volumes stay for a switch back
 		local OPTIONAL_SERVICE
-		for OPTIONAL_SERVICE in meet chat postgres; do
+		for OPTIONAL_SERVICE in meet-recorder meet chat postgres; do
 			[ -f "${BASE_DIR}/${OPTIONAL_SERVICE}.yml" ] && ${DOCKER_COMPOSE} -f "${BASE_DIR}/${OPTIONAL_SERVICE}.yml" down
 		done
 	fi
@@ -1916,6 +1928,7 @@ check_docker_image () {
 			[ "$INSTALL_DOCUMENT_SERVER" == "true" ]    && offline_check_docker_image ${BASE_DIR}/ds.yml
 			[ -z "$POSTGRES_HOST" ] && { [ "$INSTALL_MEET" == "true" ] || [ "$INSTALL_CHAT" == "true" ]; } && offline_check_docker_image "${BASE_DIR}/postgres.yml"
 			[ "$INSTALL_MEET" == "true" ]              && offline_check_docker_image ${BASE_DIR}/meet.yml
+			[ "$INSTALL_MEET" == "true" ] && [ "$MEET_RECORDING" == "true" ] && offline_check_docker_image "${BASE_DIR}/meet-recorder.yml"
 			[ "$INSTALL_CHAT" == "true" ]              && offline_check_docker_image ${BASE_DIR}/chat.yml
 
 			if [ "$INSTALL_PRODUCT" == "true" ]; then
