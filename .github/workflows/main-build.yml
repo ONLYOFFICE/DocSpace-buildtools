@@ -215,17 +215,20 @@ jobs:
 
           # Publishes a set of images ($2) only when all of them are built; $1 gets its final tag last, so that tag means the whole set is there
           publish() {
-            local LAST="$1" SET="$2" MISSING
+            local LAST="$1" SET="$2" MISSING STATUS=0
             MISSING=$(xargs -P 8 -I{} bash -c 'missing "$1"' _ {} <<< "$SET") || { echo "::error::Docker Hub did not answer, the images of $LAST are not published."; return 1; }
             if [ -z "$MISSING" ]; then
               grep -vxF "$LAST" <<< "$SET" | xargs -r -P 8 -I{} bash -c 'hub create --tag "$1:$DOCKER_TAG" "$1:build-$DOCKER_TAG"' _ {} &&
                 hub create --tag "$LAST:$DOCKER_TAG" "$LAST:build-$DOCKER_TAG" || { echo "::error::Not all the images of $LAST are published, rerun this job."; return 1; }
               echo "Published: $LAST:$DOCKER_TAG, images in the set: $(wc -l <<< "$SET")"
-            elif [ "$(wc -l <<< "$MISSING")" -eq "$(wc -l <<< "$SET")" ] && hub inspect "$LAST:$DOCKER_TAG"; then
-              echo "Published by an earlier attempt: $LAST:$DOCKER_TAG"; return 0
+            # The last image has its final tag, so an earlier attempt published the whole set
+            elif hub inspect "$LAST:$DOCKER_TAG"; then
+              echo "Published by an earlier attempt: $LAST:$DOCKER_TAG"
+            else
+              echo "::error::Not published, these images are not built: ${MISSING//$'\n'/ }. The temporary tags of the set are deleted: rerun every job that builds it."; STATUS=1
             fi
             grep -vxFf <(echo "$MISSING") <<< "$SET" | xargs -r -P 8 -I{} bash -c 'drop "$1"' _ {}
-            [ -z "$MISSING" ] || { echo "::error::Not published, these images are not built: ${MISSING//$'\n'/ }. The temporary tags of the set are deleted: rerun every job that builds it."; return 1; }
+            return "$STATUS"
           }
 
           # The standalone image is a set of its own: Kubernetes does not use it. Watch the -api image for new builds of the services
