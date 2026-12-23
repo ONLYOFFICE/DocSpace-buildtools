@@ -42,7 +42,17 @@ jobs:
         run: |
           # Each line is a hash of the sources and the branch; for buildtools only the paths that go into the images count
           {
-            for REPO in DocSpace-server DocSpace-client; do git ls-remote --heads "https://github.com/ONLYOFFICE/${REPO}"; done
+            # As in the Dockerfile: develop where the repository has no such branch, master of the plugins and campaigns for all
+            for REPO in DocSpace-server DocSpace-client; do
+              HEADS=$(git ls-remote --heads "https://github.com/ONLYOFFICE/${REPO}")
+              for BRANCH in ${BRANCHES}; do
+                awk -v branch="refs/heads/${BRANCH}" '$2 == branch {own = $1} $2 == "refs/heads/develop" {develop = $1} END {print (own != "" ? own : develop), branch}' <<< "${HEADS}"
+              done
+            done
+            for REPO in docspace-plugins ASC.Web.Campaigns; do
+              HEAD=$(git ls-remote --exit-code "https://github.com/ONLYOFFICE/${REPO}" refs/heads/master)
+              for BRANCH in ${BRANCHES}; do echo "${HEAD%%[[:space:]]*} refs/heads/${BRANCH}"; done
+            done
             for BRANCH in ${BRANCHES}; do
               git ls-tree --format="%(objectname) refs/heads/${BRANCH}" "origin/${BRANCH}" config install/docker/build install/docker/config/nginx \
                 install/common/plugins-build.sh install/common/dotnet-store.py tools/debuginfo.py tools/requirements.txt debuginfo.py requirements.txt

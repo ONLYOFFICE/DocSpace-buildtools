@@ -1,10 +1,9 @@
 name: Build Docker
 
-# cron-build.yml reads the branches from this name
+# cron-build.yml reads the branches from this name; a deeper indent of a line would put a line break into it
 run-name: >-
   Build Docker
-  ${{ github.event.action == 'cron-trigger-action'    && '[Cron]'    ||
-      github.event.action == 'daytime-trigger-action' && '[Daytime]' || '' }}
+  ${{ github.event.action == 'cron-trigger-action' && '[Cron]' || github.event.action == 'daytime-trigger-action' && '[Daytime]' || '' }}
   ${{ github.event.client_payload.branches && join(github.event.client_payload.branches, ' ') || '' }}
 
 on:
