@@ -44,7 +44,7 @@ jobs:
             for REPO in DocSpace-server DocSpace-client; do git ls-remote --heads "https://github.com/ONLYOFFICE/${REPO}"; done
             for BRANCH in ${BRANCHES}; do
               git ls-tree --format="%(objectname) refs/heads/${BRANCH}" "origin/${BRANCH}" config install/docker/build install/docker/config/nginx \
-                install/common/plugins-build.sh install/common/dotnet-store.py tools/debuginfo.py tools/requirements.txt
+                install/common/plugins-build.sh install/common/dotnet-store.py tools/debuginfo.py tools/requirements.txt debuginfo.py requirements.txt
             done
           } > sources.txt
 
