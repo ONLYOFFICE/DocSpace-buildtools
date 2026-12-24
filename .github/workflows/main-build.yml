@@ -96,10 +96,11 @@ jobs:
       BUILDTOOLS_BRANCH: ${{ inputs.branch-buildtools || matrix.branch }}
       SERVER_BRANCH: ${{ inputs.branch-server }}
       CLIENT_BRANCH: ${{ inputs.branch-client }}
-      DOCKER_TAG: ${{ fromJson(needs.prepare.outputs.builds)[matrix.branch].tag }}
+      # A temporary tag: the publish job gives the final one when the whole set of images is built
+      DOCKER_TAG: build-${{ fromJson(needs.prepare.outputs.builds)[matrix.branch].tag }}
       PRODUCT_VERSION: ${{ fromJson(needs.prepare.outputs.builds)[matrix.branch].version }}
     strategy:
-      # A download failure in one service must not cancel the others, so only the failed job needs a rerun
+      # A failed service must not cancel the others: the standalone image is published on its own
       fail-fast: false
       matrix:
         branch: ${{ fromJson(needs.prepare.outputs.branches) }}
@@ -152,16 +153,17 @@ jobs:
           printf '%.0s=' {1..80}; echo -e "\nDISK SPACE AFTER BUILD $(echo ${{ matrix.service }} | tr '[:lower:]' '[:upper:]')"; df -h; docker system df; printf '%.0s=' {1..80}; echo
           docker buildx prune -a -f; docker system prune -a -f --volumes
 
-  trigger-oci-docker:
-    name: OCI (${{ matrix.branch }})
+  publish:
+    name: Publish (${{ matrix.branch }})
     needs: [prepare, build]
-    if: ${{ !cancelled() && needs.build.result == 'success' }}
-    continue-on-error: true
+    # Runs after a failed build as well: a missing image holds back only its own set of images
+    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
     runs-on: ubuntu-latest
     env:
       BUILDTOOLS_BRANCH: ${{ inputs.branch-buildtools || matrix.branch }}
       DOCKER_TAG: ${{ fromJson(needs.prepare.outputs.builds)[matrix.branch].tag }}
     strategy:
+      fail-fast: false
       matrix:
         branch: ${{ fromJson(needs.prepare.outputs.branches) }}
     steps:
@@ -169,6 +171,72 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ env.BUILDTOOLS_BRANCH }}
+
+      - name: Login to DockerHub
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Publish the images
+        working-directory: install/docker
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME_PAT }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN_PAT }}
+        run: |
+          # The default group holds the images of every matrix service; they all share DOCKER_TAG, so only the names are kept
+          IMAGES=$(docker buildx bake -f build/build.hcl --print | jq -r '.target[].tags[] | sub(":[^:]*$"; "")')
+          [ -n "$IMAGES" ] || { echo "::error::No images found in build.hcl."; exit 1; }
+
+          # Docker Hub fails now and then, so every call gets three attempts; exit code 4 means that the image is not there
+          hub() {
+            local RETRY_DELAY OUTPUT
+            for RETRY_DELAY in 10 30 0; do OUTPUT=$(docker buildx imagetools "$@" 2>&1) && return 0; sleep "$RETRY_DELAY"; done
+            echo "imagetools $*: $OUTPUT" >&2
+            [[ $OUTPUT == *"not found"* ]] && return 4 || return 1
+          }
+          # Prints the image if it has no temporary tag; any other error is a failure, so it never counts as a missing image
+          missing() {
+            local STATUS=0
+            hub inspect "$1:build-$DOCKER_TAG" || STATUS=$?
+            [ "$STATUS" -eq 4 ] && echo "$1" || return "$STATUS"
+          }
+          # The API deletes the tag only, the image stays under its final tag
+          drop() {
+            curl -fsS --retry 3 --max-time 30 -o /dev/null -X DELETE -H @- "https://hub.docker.com/v2/repositories/$1/tags/build-$DOCKER_TAG/" <<< "Authorization: JWT $HUB_JWT" ||
+              echo "::warning::The temporary tag of $1 is not deleted."
+          }
+          HUB_JWT=$(jq -n '{username: env.DOCKERHUB_USERNAME, password: env.DOCKERHUB_TOKEN}' |
+            curl -fsS --retry 3 --max-time 30 -H "Content-Type: application/json" -d @- https://hub.docker.com/v2/users/login | jq -r '.token // empty')
+          export HUB_JWT; export -f hub missing drop
+
+          # Publishes a set of images ($2) only when all of them are built; $1 gets its final tag last, so that tag means the whole set is there
+          publish() {
+            local LAST="$1" SET="$2" MISSING STATUS=0
+            MISSING=$(xargs -P 8 -I{} bash -c 'missing "$1"' _ {} <<< "$SET") || { echo "::error::Docker Hub did not answer, the images of $LAST are not published."; return 1; }
+            if [ -z "$MISSING" ]; then
+              grep -vxF "$LAST" <<< "$SET" | xargs -r -P 8 -I{} bash -c 'hub create --tag "$1:$DOCKER_TAG" "$1:build-$DOCKER_TAG"' _ {} &&
+                hub create --tag "$LAST:$DOCKER_TAG" "$LAST:build-$DOCKER_TAG" || { echo "::error::Not all the images of $LAST are published, rerun this job."; return 1; }
+              echo "Published: $LAST:$DOCKER_TAG, images in the set: $(wc -l <<< "$SET")"
+            else
+              hub inspect "$LAST:$DOCKER_TAG" || STATUS=$?
+              case "$STATUS" in
+                # The last image has its final tag, so an earlier attempt published the whole set
+                0) echo "::notice::$LAST:$DOCKER_TAG is published by an earlier attempt, the images of this attempt are not used." ;;
+                4) echo "::error::Not published, these images are not built: ${MISSING//$'\n'/ }. The temporary tags of the set are deleted: rerun every job that builds it." ;;
+                *) echo "::error::Docker Hub did not answer for $LAST:$DOCKER_TAG, rerun this job."; return 1 ;;
+              esac
+            fi
+            grep -vxFf <(echo "$MISSING") <<< "$SET" | xargs -r -P 8 -I{} bash -c 'drop "$1"' _ {}
+            return "$STATUS"
+          }
+
+          # The standalone image is a set of its own: Kubernetes does not use it. Watch the -api image for new builds of the services
+          STANDALONE="$REPO/$DOCKER_IMAGE_PREFIX"
+          FAILED=0
+          publish "$STANDALONE-api" "$(grep -vxF "$STANDALONE" <<< "$IMAGES")" || FAILED=1
+          publish "$STANDALONE" "$STANDALONE" || FAILED=1
+          exit "$FAILED"
 
       - name: Process branch ${{ matrix.branch }}
         env:
@@ -185,8 +253,9 @@ jobs:
 
   trivy-scan:
     name: Trivy (${{ matrix.branch }})
-    needs: [prepare, build]
-    if: ${{ !cancelled() && needs.build.result == 'success' && (github.event.action == 'cron-trigger-action' || inputs.trivy) }}
+    needs: [prepare, publish]
+    # A branch without published images gets a failed scan, which does not fail the run
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && (github.event.action == 'cron-trigger-action' || inputs.trivy) }}
     permissions:
       contents: read
       security-events: write

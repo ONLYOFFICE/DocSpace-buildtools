@@ -151,7 +151,7 @@ docker compose --env-file .env -f apps.yml -f build/dev/apps.overcome.yml up -d
 
 | Workflow | Purpose |
 |----------|---------|
-| `main-build.yml` | Multi-arch Docker build (dotnet + node + standalone); the `prepare` job computes the tag of every branch once; cron builds (or the `trivy` input) call `trivy-scan.yml` per branch |
+| `main-build.yml` | Multi-arch Docker build (dotnet + node + standalone); the `prepare` job computes the tag of every branch once; cron builds (or the `trivy` input) call `trivy-scan.yml` per branch; images are pushed with a temporary `build-` tag; the `publish` job gives the final tags to the service images (`-api` last) once dotnet and node are built, and to the standalone image on its own, then deletes the temporary ones |
 | `build_packages.yml` | DEB/RPM packages |
 | `config-build.yml` | Config-triggered builds (its event is ignored: pushes do not start a build) |
 | `cron-build.yml` | Nightly builds (20:00 UTC) of the changed branches and of those whose last nightly build failed, and packages; by day start `main-build.yml` manually |
