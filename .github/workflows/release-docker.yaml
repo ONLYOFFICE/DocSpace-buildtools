@@ -162,7 +162,7 @@ jobs:
           jq -e . "$CONFIG" >/dev/null
           git -C "$WORK_DIR" add .github/secure-rebuild.json
           if git -C "$WORK_DIR" diff --cached --quiet; then
-            echo "${RELEASE_VERSION} is already recorded"
+            echo "The record file is unchanged (${RELEASE_VERSION} is already recorded, or its images have no source labels)"
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"

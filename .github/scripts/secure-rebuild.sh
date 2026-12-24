@@ -144,7 +144,12 @@ record_release() {
     with_entries(select(.key | startswith($prefix)))
     | reduce to_entries[] as $e ({}; ($e.key | ltrimstr($prefix) | split(".")) as $k | .[$k[0]][$k[1]] = $e.value)
   ' <<< "$LABELS")
-  [ "$SOURCES_JSON" != "{}" ] || die "$IMAGE has no ${LABEL_PREFIX}.* labels: it was built before the sources were recorded"
+  # A build from before the pinned sources (or from a commit without docker-build.sh) has no source labels: its
+  # release is published, but it cannot be rebuilt from its commits, so it is not recorded
+  if [ "$SOURCES_JSON" = "{}" ]; then
+    echo "::warning::${IMAGE} has no ${LABEL_PREFIX}.* labels (built before the sources were recorded), ${RELEASE_VERSION} is not recorded for the secure rebuild"
+    return 0
+  fi
   validate_sources "$SOURCES_JSON"
 
   # latest is recorded for each service whose latest the release moved: release-docker.sh decides it per image
