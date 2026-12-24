@@ -396,10 +396,11 @@ FROM $DOTNET_RUN AS dotnet-runtime
 
 FROM $DOTNET_RUN_BASE AS dotnetrun
 ARG SECURITY_UPGRADE=false
-# Secure rebuild: the system packages of the base image are brought up to date; changed config files are kept
+# Secure rebuild: the system packages of the base image are brought up to date, also those whose update needs a new
+# package (plain upgrade keeps them back and still succeeds); changed config files are kept
 # (no dpkg prompt, which would fail a build without a terminal)
 RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
-    if [ "${SECURITY_UPGRADE}" = true ]; then retry apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade && rm -rf /var/lib/apt/lists/*; fi
+    if [ "${SECURITY_UPGRADE}" = true ]; then retry apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y --with-new-pkgs -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade && rm -rf /var/lib/apt/lists/*; fi
 ARG BUILD_PATH
 ARG SRC_PATH
 ARG TARGETARCH
@@ -442,10 +443,11 @@ COPY --from=build-dotnet-store --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish
 
 FROM node:${NODE_VERSION} AS noderun
 ARG SECURITY_UPGRADE=false
-# Secure rebuild: the system packages of the base image are brought up to date; changed config files are kept
+# Secure rebuild: the system packages of the base image are brought up to date, also those whose update needs a new
+# package (plain upgrade keeps them back and still succeeds); changed config files are kept
 # (no dpkg prompt, which would fail a build without a terminal)
 RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
-    if [ "${SECURITY_UPGRADE}" = true ]; then retry apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade && rm -rf /var/lib/apt/lists/*; fi
+    if [ "${SECURITY_UPGRADE}" = true ]; then retry apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y --with-new-pkgs -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade && rm -rf /var/lib/apt/lists/*; fi
 ARG BUILD_PATH
 ARG SRC_PATH
 ENV BUILD_PATH=${BUILD_PATH}
@@ -471,10 +473,11 @@ ENTRYPOINT ["python3", "/usr/bin/docker-entrypoint.py"]
 
 FROM eclipse-temurin:${JAVA_RUN_VERSION} AS javarun
 ARG SECURITY_UPGRADE=false
-# Secure rebuild: the system packages of the base image are brought up to date; changed config files are kept
+# Secure rebuild: the system packages of the base image are brought up to date, also those whose update needs a new
+# package (plain upgrade keeps them back and still succeeds); changed config files are kept
 # (no dpkg prompt, which would fail a build without a terminal)
 RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
-    if [ "${SECURITY_UPGRADE}" = true ]; then retry apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade && rm -rf /var/lib/apt/lists/*; fi
+    if [ "${SECURITY_UPGRADE}" = true ]; then retry apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y --with-new-pkgs -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade && rm -rf /var/lib/apt/lists/*; fi
 ARG BUILD_PATH
 ARG SRC_PATH
 ENV BUILD_PATH=${BUILD_PATH}
@@ -541,10 +544,11 @@ RUN set -eu; \
 ## Nginx image ##
 FROM openresty/openresty:${OPENRESTY_VERSION}-bookworm AS router
 ARG SECURITY_UPGRADE=false
-# Secure rebuild: the system packages of the base image are brought up to date; changed config files are kept
+# Secure rebuild: the system packages of the base image are brought up to date, also those whose update needs a new
+# package (plain upgrade keeps them back and still succeeds); changed config files are kept
 # (no dpkg prompt, which would fail a build without a terminal)
 RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
-    if [ "${SECURITY_UPGRADE}" = true ]; then retry apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade && rm -rf /var/lib/apt/lists/*; fi
+    if [ "${SECURITY_UPGRADE}" = true ]; then retry apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y --with-new-pkgs -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade && rm -rf /var/lib/apt/lists/*; fi
 ARG SRC_PATH
 ARG BUILD_PATH
 ARG COUNT_WORKER_CONNECTIONS=1024
