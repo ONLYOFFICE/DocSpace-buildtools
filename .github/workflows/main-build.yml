@@ -99,6 +99,7 @@ jobs:
           BAKE_GROUPS="${{ matrix.service }}-services"
           # The dotnet job also builds the Java Identity images of the branches that still have them
           if [ "${{ matrix.service }}" = dotnet ] && grep -q '^group "java-services"' build/build.hcl; then BAKE_GROUPS+=" java-services"; fi
+          # Layers go out as zstd, about 75 MB less than gzip for the standalone image; pulling needs Docker 23+, install-Docker.sh asks for 24 since 4.1.0
           docker buildx bake -f build/build.hcl $BAKE_GROUPS \
             --set "*.args.GIT_BRANCH=${BASE_BRANCH}" \
             --set "*.args.BUILDTOOLS_BRANCH=${BUILDTOOLS_BRANCH}" \
@@ -108,7 +109,8 @@ jobs:
             --set "*.args.BUILD_NUMBER=${{ github.run_number }}" \
             --set "*.platform=linux/amd64,linux/arm64" \
             --set "*.secrets=id=github_token,env=GITHUB_TOKEN" \
-            --sbom=true --provenance=mode=max --push
+            --set "*.output=type=registry,oci-mediatypes=true,compression=zstd,compression-level=19,force-compression=true" \
+            --sbom=true --provenance=mode=max
           
           # Clean up disk space after build
           printf '%.0s=' {1..80}; echo -e "\nDISK SPACE AFTER BUILD $(echo ${{ matrix.service }} | tr '[:lower:]' '[:upper:]')"; df -h; docker system df; printf '%.0s=' {1..80}; echo
