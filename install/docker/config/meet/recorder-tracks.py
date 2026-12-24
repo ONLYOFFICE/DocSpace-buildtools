@@ -38,13 +38,24 @@ def tag(of, name):
     return next((v for k, v in (of.get("tags") or {}).items() if k.lower() == name), "")
 
 
+def mtime(path):
+    """When the file was written; 0 when another recorder has just deleted it."""
+    try:
+        return path.stat().st_mtime
+    except FileNotFoundError:
+        return 0
+
+
 def meeting_of(directory):
     """(the meeting's id, {participant id: name}) of the recording, by the address the recorder opened."""
     url = json.loads((directory / "metadata.json").read_text())["meeting_url"]
     path = unquote(urlsplit(url).path).strip("/").lower()
-    lists = sorted(PEOPLE.glob("*.json"), key=lambda f: f.stat().st_mtime, reverse=True)
+    lists = sorted(PEOPLE.glob("*.json"), key=mtime, reverse=True)
     for file in lists:
-        found = json.loads(file.read_text())
+        try:
+            found = json.loads(file.read_text())
+        except FileNotFoundError:
+            continue  # another recorder deleted it: the list of a meeting that is over
         if unquote(found["path"]).strip("/").lower() == path:
             return file.stem, found["people"]
     return None, {}
@@ -133,15 +144,12 @@ def tidy(meeting, parts, ended):
     if meeting and not parts_of(meeting):
         # one written after this recording ended is of the next recording of the same meeting
         file = PEOPLE / f"{meeting}.json"
-        if file.exists() and file.stat().st_mtime <= ended:
+        if 0 < mtime(file) <= ended:
             file.unlink(missing_ok=True)
     old = time.time() - KEEP
     for left in [*PEOPLE.glob("*"), *TRACKS.glob("*")]:
-        try:
-            if left.stat().st_mtime < old:
-                shutil.rmtree(left, ignore_errors=True) if left.is_dir() else left.unlink(missing_ok=True)
-        except FileNotFoundError:
-            continue  # another recorder deleted it
+        if mtime(left) < old:
+            shutil.rmtree(left, ignore_errors=True) if left.is_dir() else left.unlink(missing_ok=True)
 
 
 def main(directory):
