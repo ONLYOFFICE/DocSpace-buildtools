@@ -56,20 +56,44 @@ def parts_of(meeting):
     return [d for d in found if (d / "recording.mka").is_file()]
 
 
-def add(video, parts, people):
+def span(video):
+    """When the recording began and ended: the recorder closed the file when it stopped."""
+    ended = video.stat().st_mtime
+    return ended - float(probe(video)["format"]["duration"]), ended
+
+
+def started(part):
+    """When the part's sound began; `None` when its file does not say."""
+    if not (part / "done").exists():
+        # nothing is added to the directory after the file, until tracks-done.sh runs: "done" is then a moment away
+        return 0 if (part / "finalize.log").exists() else part.stat().st_mtime
+    created = tag(probe(part / "recording.mka")["format"], "creation_time")
+    return datetime.datetime.fromisoformat(created.replace("Z", "+00:00")).timestamp() if created else None
+
+
+def own(meeting, began, ended):
+    """The meeting's parts that belong to this recording. A meeting recorded twice in a row has those of the other
+    recording as well, which another recorder may still be writing or reading."""
+    mine = []
+    for part in parts_of(meeting):
+        try:
+            at, done = started(part), part / "done"
+            if at is not None and at < ended and (not done.exists() or done.stat().st_mtime > began):
+                mine.append(part)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            continue  # just deleted by the other recorder, or unreadable: left for tidy()
+    return mine
+
+
+def add(video, parts, people, began):
     """The participants' sound of `parts` added to `video`; how many tracks."""
     about = probe(video)
     if sum(s["codec_type"] == "audio" for s in about["streams"]) != 1:
         return 0
-    # the recorder closed the file when it stopped: it began its length earlier
-    began = video.stat().st_mtime - float(about["format"]["duration"])
     inputs, maps, titles, unnamed = [], [], [], {}
     for part in parts:
         sound = probe(part / "recording.mka")
-        created = tag(sound["format"], "creation_time")
-        if not created:
-            continue
-        at = datetime.datetime.fromisoformat(created.replace("Z", "+00:00")).timestamp() - began
+        at = started(part) - began
         number = len(inputs) // 4 + 1
         # what was said before the recording began is not in it
         inputs += (["-itsoffset", f"{at:.3f}"] if at >= 0 else ["-ss", f"{-at:.3f}"]) + ["-i", str(part / "recording.mka")]
@@ -102,36 +126,43 @@ def add(video, parts, people):
     return len(titles)
 
 
-def tidy(meeting):
-    """Deletes the meeting's sound and list, and those of meetings no recording took."""
+def tidy(meeting, parts, ended):
+    """Deletes the sound this recording took and the meeting's list, and what no recording took in a day."""
+    for part in parts:
+        shutil.rmtree(part, ignore_errors=True)
+    if meeting and not parts_of(meeting):
+        # one written after this recording ended is of the next recording of the same meeting
+        file = PEOPLE / f"{meeting}.json"
+        if file.exists() and file.stat().st_mtime <= ended:
+            file.unlink(missing_ok=True)
     old = time.time() - KEEP
-    if meeting:
-        (PEOPLE / f"{meeting}.json").unlink(missing_ok=True)
-        for part in parts_of(meeting):
-            shutil.rmtree(part, ignore_errors=True)
     for left in [*PEOPLE.glob("*"), *TRACKS.glob("*")]:
-        if left.stat().st_mtime < old:
-            shutil.rmtree(left, ignore_errors=True) if left.is_dir() else left.unlink(missing_ok=True)
+        try:
+            if left.stat().st_mtime < old:
+                shutil.rmtree(left, ignore_errors=True) if left.is_dir() else left.unlink(missing_ok=True)
+        except FileNotFoundError:
+            continue  # another recorder deleted it
 
 
 def main(directory):
-    meeting = None
+    meeting, parts, ended = None, [], 0
     try:
         meeting, people = meeting_of(directory)
         videos = sorted(directory.glob("*.mp4"))
         if not meeting or len(videos) != 1:
             print(f"{directory.name}: no list of participants, the recording has no tracks of theirs")
             return
+        began, ended = span(videos[0])
         until = time.time() + WAIT
-        while not (parts := parts_of(meeting)) or not all((p / "done").exists() for p in parts):
+        while not (found := own(meeting, began, ended)) or not all((p / "done").exists() for p in found):
             if time.time() > until:
                 break
             time.sleep(1)
         # a file still being written is left out
-        parts = [p for p in parts if (p / "done").exists()]
-        print(f"{directory.name}: {add(videos[0], parts, people) if parts else 0} tracks of participants")
+        parts = [p for p in found if (p / "done").exists()]
+        print(f"{directory.name}: {add(videos[0], parts, people, began) if parts else 0} tracks of participants")
     finally:
-        tidy(meeting)
+        tidy(meeting, parts, ended)
 
 
 if __name__ == "__main__":
