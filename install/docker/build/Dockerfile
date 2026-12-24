@@ -218,7 +218,7 @@ RUN SERVICES="${SRC_PATH}/publish-${TARGETARCH}/services" && \
         "${SERVICES}/ASC.Web.Studio/service"
 
 # node build
-FROM node:${NODE_VERSION} AS build-node-services
+FROM --platform=$BUILDPLATFORM node:${NODE_VERSION} AS build-node-services
 ARG SRC_PATH
 WORKDIR ${SRC_PATH}/server
 COPY --from=src ${SRC_PATH}/server/common/ASC.SsoAuth ./common/ASC.SsoAuth
@@ -227,7 +227,7 @@ COPY --from=src ${SRC_PATH}/server/common/ASC.AI.Chat ./common/ASC.AI.Chat
 # Node.js 26+ images ship no yarn (and 25+ no corepack): yarn 1.22.22 is the one the Node.js 24 and 25 images had,
 # it hands each service over to the yarn release its .yarnrc.yml names in yarnPath
 # Only production dependencies: the lockfile is checked first, then dev dependencies are dropped; AI.Chat runs its .ts sources, they stay
-# Node runs under QEMU here for arm64 and Node.js 26 now and then dies there with SIGILL, so the npm and yarn installs go through retry
+# Runs on the build host for both CPUs: under QEMU Node.js 26 dies with SIGILL on some runners, on every retry
 RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
     set -e; command -v yarn >/dev/null || { retry npm install -g yarn@1.22.22 && npm cache clean --force; }; \
     for svc in ASC.SsoAuth ASC.AI.Chat; do \
@@ -235,9 +235,14 @@ RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retr
     done && \
     yarn cache clean --all && \
     find ${SRC_PATH}/server/common -regextype posix-extended -type f \( -regex '.*\.(js|mjs|cjs|css|ts|mts|cts)\.map' -o \( -path '*/node_modules/*' -regex '.*\.d\.[cm]?ts' \) \) -delete && \
-    # The yarn release and install state (.yarn) and the AI.Chat package tarball are needed only by the install; .yarnrc.yml installs esbuild for both CPUs (Bug 84155), the image keeps its own
-    rm -rf ${SRC_PATH}/server/common/*/.yarn ${SRC_PATH}/server/common/*/*.tgz \
-        "${SRC_PATH}/server/common/ASC.AI.Chat/node_modules/@esbuild/linux-$([ "$(dpkg --print-architecture)" = amd64 ] && echo arm64 || echo x64)"
+    # The yarn release and install state (.yarn) and the AI.Chat package tarball are needed only by the install
+    rm -rf ${SRC_PATH}/server/common/*/.yarn ${SRC_PATH}/server/common/*/*.tgz
+
+# .yarnrc.yml installs esbuild, the only package with CPU-specific files, for both CPUs (Bug 84155), the image keeps its own; ARG stays below the install so that both CPUs share it
+ARG TARGETARCH
+RUN rm -rf "${SRC_PATH}/server/common/ASC.AI.Chat/node_modules/@esbuild/linux-$([ "${TARGETARCH}" = amd64 ] && echo arm64 || echo x64)" && \
+    # Fails the build if .yarnrc.yml no longer brings the esbuild of this CPU
+    ls "${SRC_PATH}/server/common/ASC.AI.Chat/node_modules/@esbuild"/linux-*/bin/esbuild
 
 # build frondend from client
 FROM --platform=$BUILDPLATFORM node:${NODE_VERSION} AS build-node

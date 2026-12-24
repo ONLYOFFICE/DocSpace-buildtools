@@ -101,8 +101,11 @@ install/
   OneClickInstall/          — Installer scripts (Debian, RedHat, Docker, universal); install-Docker-docs.sh is sourced
                               by install-Docker.sh (adopting an existing Docs container, rollback, HTTPS handoff)
     common/                 — Shared helpers: logging.sh (loaded by apps-install.sh; OneClick*.log with masked secrets,
-                              kept only on failure), check-ports.sh, preserve-docs.sh, swap.sh; a new file here must also be added
-                              to the oci-release.yml upload list and the ci-oci-docker-install.yml path filter
+                              kept only on failure), lib.sh, deb.sh, rpm.sh, docs-db.sh (Docs database, values saved in local.json),
+                              deb-repos.sh (MySQL, Node.js, Redis), swap.sh: the same in OneClickInstall-Docs and OneClickInstall-Workspace
+                              (the last two only in the latter), change all the copies; check-ports.sh, mysql.sh (login of the product),
+                              rabbitmq.sh (loopback only) and preserve-docs.sh are only here. The DEB and RPM entry scripts load a part inside
+                              the function load_part, so a variable for other parts must not use declare, which keeps it there
   common/                   — Shared packaging: build-services.py/sh, build-linux-package.sh, changelog.sh,
                               packages-build.sh, plugins-build.sh, offline-self-extracting.sh, systemd/,
                               product-configuration, product-ssl-setup (installed as apps-configuration / apps-ssl-setup)
@@ -123,7 +126,7 @@ scripts/                    — Service startup: aichat, identity, ssoauth, webd
 start/                      — Dev lifecycle: start/stop/restart (.sh + .bat + .py)
 build/                      — Build and deploy scripts: build*.sh/.bat, build.backend.docker.py, buildAndDeploy, publish
 migrations/                 — runMigrations*.sh/.bat, createMigrations.bat
-tests/                      — arm/ (ARM64 package install), lint/, smoke/, vagrant/ + run.*tests*.{sh,bat,py}, run.e2e.*.bat
+tests/                      — arm/ (ARM64 package install), lint/ (files shared with the other OneClickInstalls), smoke/, vagrant/ + run.*tests*.{sh,bat,py}, run.e2e.*.bat
 tools/                      — runasadmin.bat, debuginfo.py, requirements.txt, run.dnsmasq.py, clear.backend.docker.py, campaigns.downloader.py, check.sh
 .github/workflows/          — GitHub Actions workflows (see CI/CD section)
 ```
@@ -164,6 +167,7 @@ docker compose --env-file .env -f apps.yml -f build/dev/apps.overcome.yml up -d
 
 | Workflow | Purpose |
 |----------|---------|
+| `.gitea/workflows/lint.yml` | Pull request checks, run in Gitea (the workflows of `.github/workflows` run only on the GitHub mirror, Gitea ignores that directory while `.gitea/workflows` exists): syntax and ShellCheck of `install/OneClickInstall`, `install/docker`, `tests` and `.github/scripts` (a warning fails it, common rules in `.shellcheckrc`); `tests/lint/shared-files.sh` compares the files that must stay identical in OneClickInstall-Docs and OneClickInstall-Workspace, its `Shared files` job is red until all three have the same change (compared with their `develop` on GitHub), do not make it a required check |
 | `ci-oci-docker-install.yml` | OneClickInstall Docker tests: install in stack/microservices/standalone modes, smoke tests, container restart, update from the released version, switch microservices → stack → microservices (`Switch-OCI-Docker`: data kept, `docker-utils.sh verify-switch` checks leftover containers and event bus queues that collect events with no consumer); on macOS the `macOS-script-check` job runs `.github/scripts/macos-check/check.sh` against a fake docker (no VM, no containers) |
 | `ci-oci-install.yml` | Linux package install tests |
 | `ci-oci-update.yml` | Update mechanism tests |

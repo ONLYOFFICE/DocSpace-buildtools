@@ -35,7 +35,6 @@
  # SPDX-License-Identifier: AGPL-3.0-only
  #
 
-
 set -e
 
 package_manager="yum"
@@ -44,43 +43,41 @@ product="apps"
 legacy_product="docspace"
 product_name="${package_sysname^^} Apps"
 package="${package_sysname}-${product}"
-INSTALLATION_TYPE="enterprise"
-MAKESWAP="true"
 RES_APP_INSTALLED="is already installed"
 RES_CHECK_PORTS="Please make sure that the ports are free."
 RES_INSTALL_SUCCESS="Thank you for installing ${product_name}."
 RES_QUESTIONS="In case you have any questions contact us via http://support.onlyoffice.com or visit our forum at http://community.onlyoffice.com"
-RES_MARIADB="To continue the installation, you need to remove MariaDB"
+
+# These three are not taken from the environment
+INSTALLATION_TYPE="enterprise"
+MAKESWAP="true"
 INSTALL_FLUENT_BIT="true"
 
-require_value() {
-    [ -n "${2-}" ] || { echo "Error: Missing value for ${1}" >&2; exit 1; }
-}
-
 while [ "$1" != "" ]; do
-    case "$1" in
+    case $1 in
         -h | '-?' | --help ) ;;
         # Only whether a value is present goes to the check, a secret value would show in the xtrace output
-        -* ) require_value "$1" "${2:+set}" ;;
+        -* ) [ -n "${2:+set}" ] || { echo "Error: Missing value for ${1%%=*}" >&2; exit 1; } ;;
     esac
 
-	case $1 in
-        -u | --update )                     [ -n "$2" ] && UPDATE=$2 && shift ;;
-        -uni | --uninstall )                [ -n "$2" ] && UNINSTALL=$2 && shift ;;
-        -je | --jwtenabled )                [ -n "$2" ] && JWT_ENABLED=$2 && shift ;;
-        -jh | --jwtheader )                 [ -n "$2" ] && JWT_HEADER=$2 && shift ;;
-        -js | --jwtsecret )                 [ -n "$2" ] && JWT_SECRET=$2 && shift ;;
-        -gb | --gitbranch )                 [ -n "$2" ] && GIT_BRANCH=$2 && shift ;;
-        -ifb | --installfluentbit )         [ -n "$2" ] && INSTALL_FLUENT_BIT=$2 && shift ;;
-        -av | --appsversion | -dsv | --docspaceversion ) [ -n "$2" ] && PRODUCT_VERSION=$2 && shift ;;
-        -du | --dashboardsusername )        [ -n "$2" ] && export DASHBOARDS_USERNAME=$2 && shift ;;
-        -dp | --dashboardspassword )        [ -n "$2" ] && export DASHBOARDS_PASSWORD=$2 && shift ;;
-        -ls | --localscripts )              [ -n "$2" ] && LOCAL_SCRIPTS=$2 && shift ;;
-        -skiphc | --skiphardwarecheck )     [ -n "$2" ] && SKIP_HARDWARE_CHECK=$2 && shift ;;
-        -it | --installationtype | --installation_type ) [ -n "$2" ] && INSTALLATION_TYPE="${2,,}" && shift ;;
-        -ms | --makeswap )                  [ -n "$2" ] && MAKESWAP=$2 && shift ;;
+    case $1 in
+        -it | --installationtype | --installation_type ) INSTALLATION_TYPE=${2,,}; shift ;;
+        -u | --update ) UPDATE=$2; shift ;;
+        -uni | --uninstall ) UNINSTALL=$2; shift ;;
+        -je | --jwtenabled ) JWT_ENABLED=$2; shift ;;
+        -jh | --jwtheader ) JWT_HEADER=$2; shift ;;
+        -js | --jwtsecret ) JWT_SECRET=$2; shift ;;
+        -ifb | --installfluentbit ) INSTALL_FLUENT_BIT=$2; shift ;;
+        -du | --dashboardsusername ) export DASHBOARDS_USERNAME=$2; shift ;;
+        -dp | --dashboardspassword ) export DASHBOARDS_PASSWORD=$2; shift ;;
+        -av | --appsversion | -dsv | --docspaceversion ) PRODUCT_VERSION=$2; shift ;;
+        -gb | --gitbranch ) GIT_BRANCH=$2; shift ;;
+        -ls | --localscripts ) LOCAL_SCRIPTS=$2; shift ;;
+        -skiphc | --skiphardwarecheck ) SKIP_HARDWARE_CHECK=$2; shift ;;
+        -ms | --makeswap ) MAKESWAP=$2; shift ;;
+        -ht | --helptarget ) HELP_TARGET=$2; shift ;;
         -h | '-?' | --help )
-            echo "  Usage $0 [PARAMETER] [[PARAMETER], ...]"
+            echo "  Usage ${HELP_TARGET:-$0} [PARAMETER] [[PARAMETER], ...]"
             echo "    Parameters:"
             echo "      -it, --installationtype           installation type (community|developer|enterprise)"
             echo "      -u, --update                      use to update existing components (true|false)"
@@ -98,6 +95,13 @@ while [ "$1" != "" ]; do
             echo
             exit 0
         ;;
+        # Secrets of the Docker version: the value is skipped even when it looks like a parameter, or the warning about it would print it
+        -p | --password | -mk | --machinekey | -mysqlrp | --mysqlrootpassword | -mysqlp | --mysqlpassword | -rdspass | --redispassword | -rbtpass | --rabbitmqpassword )
+            echo "Warning: $1 is a parameter of the Docker version, it is ignored" >&2; shift ;;
+        # An unknown parameter becomes an error in the next release
+        -*=* ) echo "Warning: unknown parameter ${1%%=*} is ignored" >&2 ;;
+        # Its value is skipped too, or a secret that starts with - would be printed as one more parameter. The name of the next parameter is not a value
+        -* ) echo "Warning: unknown parameter $1 is ignored" >&2; case $2 in '-?' ) ;; [!-]* | *[!a-z_-]* ) shift ;; esac ;;
     esac
     shift
 done
@@ -106,55 +110,43 @@ UPDATE="${UPDATE:-false}"
 LOCAL_SCRIPTS="${LOCAL_SCRIPTS:-false}"
 SKIP_HARDWARE_CHECK="${SKIP_HARDWARE_CHECK:-false}"
 
-case "${INSTALLATION_TYPE}" in
-    community | developer | enterprise ) ;;
-    * ) echo "Error: Invalid --installationtype '${INSTALLATION_TYPE}'. Valid values: community, developer, enterprise." >&2; exit 1 ;;
-esac
-
-validate_bool() {
-    case "$2" in
-        true | false ) ;;
-        * ) echo "Error: Invalid ${1} '${2}'. Valid values: true, false." >&2; exit 1 ;;
-    esac
-}
-
-validate_bool --update "$UPDATE"
-validate_bool --localscripts "$LOCAL_SCRIPTS"
-validate_bool --skiphardwarecheck "$SKIP_HARDWARE_CHECK"
-validate_bool --makeswap "$MAKESWAP"
-validate_bool --installfluentbit "$INSTALL_FLUENT_BIT"
-[ -n "$UNINSTALL" ] && validate_bool --uninstall "$UNINSTALL"
-[ -n "$JWT_ENABLED" ] && validate_bool --jwtenabled "$JWT_ENABLED"
-
 DOWNLOAD_URL_PREFIX="https://download.onlyoffice.com/${product}"
-[ -n "$GIT_BRANCH" ] && DOWNLOAD_URL_PREFIX="https://raw.githubusercontent.com/ONLYOFFICE/${legacy_product}-buildtools/${GIT_BRANCH}/install/OneClickInstall"
+[ -n "${GIT_BRANCH}" ] && DOWNLOAD_URL_PREFIX="https://raw.githubusercontent.com/ONLYOFFICE/${legacy_product}-buildtools/${GIT_BRANCH}/install/OneClickInstall"
 
-source_remote_script() {
-    local SCRIPT_BODY
+# Sources a part of the installer. Exits itself on errors: a call inside || or an if condition would switch off set -e for the whole part
+load_part() {
+    local PART_BODY
 
-    SCRIPT_BODY=$(curl -fsSL --retry 3 --retry-delay 2 "${DOWNLOAD_URL_PREFIX}/$1") || { echo "Error: failed to download $1" >&2; return 1; }
-    bash -n <<< "${SCRIPT_BODY}" || { echo "Error: downloaded $1 is not a valid script" >&2; return 1; }
-    source <(printf '%s\n' "${SCRIPT_BODY}")
+    if [ "${LOCAL_SCRIPTS}" = "true" ]; then
+        source "$1"
+        return 0
+    fi
+    PART_BODY=$(curl -fsSL --retry 3 --retry-delay 2 "${DOWNLOAD_URL_PREFIX}/$1") || { echo "Error: failed to download $1" >&2; exit 1; }
+    [ -n "${PART_BODY}" ] || { echo "Error: downloaded $1 is empty" >&2; exit 1; }
+    bash -n <<< "${PART_BODY}" || { echo "Error: downloaded $1 is not a valid script" >&2; exit 1; }
+    source <(printf '%s\n' "${PART_BODY}")
 }
 
-# Run uninstall if requested
-if [ "${UNINSTALL}" == "true" ]; then
-    if [ "${LOCAL_SCRIPTS}" == "true" ]; then
-        source common/swap.sh
-        source install-RedHat/uninstall.sh
-    else
-        source_remote_script common/swap.sh
-        source_remote_script install-RedHat/uninstall.sh
-    fi
+load_part common/lib.sh
+load_part common/rabbitmq.sh
+
+validate_choice --installationtype "${INSTALLATION_TYPE}" community developer enterprise
+validate_bool --update "${UPDATE}"
+validate_bool --uninstall "${UNINSTALL:-false}"
+validate_bool --localscripts "${LOCAL_SCRIPTS}"
+validate_bool --skiphardwarecheck "${SKIP_HARDWARE_CHECK}"
+validate_bool --makeswap "${MAKESWAP}"
+validate_bool --installfluentbit "${INSTALL_FLUENT_BIT}"
+validate_bool --jwtenabled "${JWT_ENABLED:-true}"
+
+if [ "${UNINSTALL}" = "true" ]; then
+    load_part common/swap.sh
+    load_part install-RedHat/uninstall.sh
     exit 0
 fi
 
 # Check hardware, architecture and OS support before the host is modified.
-if [ "$LOCAL_SCRIPTS" = "true" ]; then
-	source install-RedHat/tools.sh
-else
-	source_remote_script install-RedHat/tools.sh
-fi
+load_part install-RedHat/tools.sh
 
 cat > /etc/yum.repos.d/onlyoffice.repo <<END
 [onlyoffice]
@@ -165,29 +157,15 @@ enabled=1
 gpgkey=https://download.onlyoffice.com/GPG-KEY-ONLYOFFICE
 END
 
-if [ "$LOCAL_SCRIPTS" = "true" ]; then
-	source common/check-ports.sh
-	source common/swap.sh
-	source common/preserve-docs.sh
-else
-	source_remote_script common/check-ports.sh
-	source_remote_script common/swap.sh
-	source_remote_script common/preserve-docs.sh
-fi
+load_part common/check-ports.sh
+load_part common/swap.sh
+load_part common/docs-db.sh
+load_part common/rpm.sh
+load_part common/preserve-docs.sh
+load_part common/mysql.sh
 
 prepare_docs_install
-if [ "$UPDATE" != "true" ] || [ "${PRODUCT_INSTALLED}" = false ] || [ "${RESUME_DOCS_INSTALL}" = true ]; then
-	get_required_ports
-	prepare_docs_nginx
-	check_ports
-	# Product configuration may adjust the Docs binding after these checks.
-	DOCS_RECONFIGURED=true
-fi
+claim_required_ports
 
-if [ "$LOCAL_SCRIPTS" = "true" ]; then
-	source install-RedHat/install-preq.sh
-	source install-RedHat/install-app.sh
-else
-	source_remote_script install-RedHat/install-preq.sh
-	source_remote_script install-RedHat/install-app.sh
-fi
+load_part install-RedHat/install-preq.sh
+load_part install-RedHat/install-app.sh

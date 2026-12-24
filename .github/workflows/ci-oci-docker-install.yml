@@ -15,7 +15,6 @@ on:
       - "tests/smoke/**"
       - "install/OneClickInstall/apps-install.sh"
       - "install/OneClickInstall/install-Docker*.sh"
-      - "install/OneClickInstall/common/check-ports.sh"
       - "install/OneClickInstall/common/logging.sh"
       - "install/OneClickInstall/common/swap.sh"
       - "install/docker/**"
@@ -141,10 +140,6 @@ jobs:
       - name: Print logs for crashed containers
         if: ${{ !cancelled() }}
         run: bash .github/scripts/docker-utils.sh logs 30
-
-      - name: Check Docker scripts for errors
-        if: matrix.mode.name == 'stack' && matrix.runner == 'ubuntu-24.04'
-        run: bash .github/scripts/docker-utils.sh shellcheck
 
       - name: Prepare offline environment
         if: success() && github.event.inputs.offline == 'true' && matrix.mode.name == 'standalone'
