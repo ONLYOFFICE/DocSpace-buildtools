@@ -110,8 +110,10 @@ install/
   OneClickInstall/          — Installer scripts (Debian, RedHat, Docker, universal); install-Docker-docs.sh is sourced
                               by install-Docker.sh (adopting an existing Docs container, rollback, HTTPS handoff)
     common/                 — Shared helpers: logging.sh (loaded by apps-install.sh; OneClick*.log with masked secrets,
-                              kept only on failure), check-ports.sh, preserve-docs.sh, swap.sh; a new file here must also be added
-                              to the oci-release.yml upload list and the ci-oci-docker-install.yml path filter
+                              kept only on failure), lib.sh, deb.sh, rpm.sh, docs-db.sh (Docs database, values saved in local.json),
+                              swap.sh: the same in OneClickInstall-Docs and OneClickInstall-Workspace (swap.sh only in the latter),
+                              change all the copies; check-ports.sh and preserve-docs.sh are only here. The DEB and RPM entry scripts
+                              load a part inside the function load_part, so a variable for other parts must not use declare, which keeps it there
   common/                   — Shared packaging: build-services.py/sh, build-linux-package.sh, changelog.sh,
                               packages-build.sh, plugins-build.sh, offline-self-extracting.sh, systemd/,
                               product-configuration, product-ssl-setup (installed as apps-configuration / apps-ssl-setup)

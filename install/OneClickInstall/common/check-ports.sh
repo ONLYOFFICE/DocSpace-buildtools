@@ -38,6 +38,9 @@
 
 set -e
 
+# The entry scripts of earlier releases do not load the shared helpers
+declare -F die >/dev/null || { echo "Error: a new version of the installer was released, download it again and start it" >&2; exit 1; }
+
 cat<<EOF
 
 #######################################
@@ -46,36 +49,8 @@ cat<<EOF
 
 EOF
 
-package_installed() {
-	if command -v dpkg-query >/dev/null 2>&1; then
-		[ "$(dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null)" = "installed" ]
-	elif command -v rpm >/dev/null 2>&1; then
-		rpm -q "$1" >/dev/null 2>&1
-	else
-		return 1
-	fi
-}
-
-# Prints the installed package matching a name or glob on DEB, or a name or provided capability on RPM
-dependency_installed() {
-	local MATCHED
-	if command -v dpkg-query >/dev/null 2>&1; then
-		MATCHED=$(dpkg-query -W -f='${Package} ${db:Status-Status}\n' "$1" 2>/dev/null | awk '$2 == "installed" { print $1; exit }')
-	else
-		MATCHED=$(rpm -q --whatprovides --qf '%{NAME}\n' "$1" 2>/dev/null) || return 1
-		MATCHED=${MATCHED%%$'\n'*}
-	fi
-	[ -n "${MATCHED}" ] && echo "${MATCHED}"
-}
-
 get_required_ports() {
-	if ! command -v ss >/dev/null 2>&1; then
-		if command -v dpkg >/dev/null 2>&1; then
-			apt-get install -yq iproute2
-		elif command -v rpm >/dev/null 2>&1; then
-			${package_manager} -y install iproute
-		fi
-	fi
+	install_ss
 
 	# Use the same port sets when relocating Docs and checking for conflicts.
 	PRODUCT_PORTS=(
@@ -102,10 +77,10 @@ get_required_ports() {
 	if [ "$DOCUMENT_SERVER_INSTALLED" != "true" ]; then
 		DEPENDENCY_PORTS+=("${DS_PORT:-8083}" 8000)
 		# Debian and RPM distros use different PostgreSQL server package names.
-		if command -v dpkg-query >/dev/null 2>&1; then
-			add_dependency_port 5432 postgresql 'postgresql-[0-9]*'
-		else
+		if is_rpm_host; then
 			add_dependency_port 5432 postgresql-server
+		else
+			add_dependency_port 5432 postgresql 'postgresql-[0-9]*'
 		fi
 		add_dependency_port "${RABBITMQ_PORT:-5672}" rabbitmq-server
 		add_dependency_port "${REDIS_PORT:-6379}" redis-server "${REDIS_PACKAGE:-redis}"
@@ -117,17 +92,12 @@ get_required_ports() {
 }
 
 check_ports() {
+	local REQUIRED_PORTS USED_PORTS
 	# Claim 443 only when taking over an inherited certificate.
 	[ -n "$INHERIT_SSL_DOMAIN" ] && PRODUCT_PORTS+=(443)
 
-	USED_PORTS=""
-	for PORT in $(printf "%s\n" "${PRODUCT_PORTS[@]}" "${DEPENDENCY_PORTS[@]}" | sort -n -u); do
-		[[ "$PORT" =~ ^[0-9]+$ ]] || continue
-		if ss -H -lnt | awk '{print $4}' | grep -qE ":${PORT}$"; then
-			USED_PORTS="${USED_PORTS}${USED_PORTS:+, }${PORT}"
-		fi
-	done
-
+	mapfile -t REQUIRED_PORTS < <(printf "%s\n" "${PRODUCT_PORTS[@]}" "${DEPENDENCY_PORTS[@]}" | grep -xE '[0-9]+' | sort -n -u)
+	USED_PORTS=$(get_used_ports "${REQUIRED_PORTS[@]}")
 	if [ -n "$USED_PORTS" ]; then
 		echo "The following TCP ports are already in use: $USED_PORTS"
 		echo "$RES_CHECK_PORTS"
