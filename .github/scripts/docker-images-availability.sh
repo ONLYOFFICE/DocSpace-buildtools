@@ -51,7 +51,7 @@ mapfile -t SERVICES < <(
     | REPO=r DOCKER_IMAGE_PREFIX=p DOCKER_TAG=t docker buildx bake -f - --print 2>/dev/null \
     | jq -r '.target | .[] | .tags[]' \
     | sed -E 's#^r/p-?##; s#:t$##' \
-    | grep -vE '^(dotnet|java|node|)$'
+    | grep -vE '^(dotnet|node|)$'
 )
 
 PIDS=()

@@ -38,6 +38,9 @@
 
 set -e
 
+# The entry scripts of earlier releases do not load the shared helpers
+declare -F die >/dev/null || { echo "Error: a new version of the installer was released, download it again and start it" >&2; exit 1; }
+
 cat<<EOF
 
 #######################################
@@ -52,7 +55,7 @@ for SVC in $package_services; do
 done
 
 # Only the install-preq.sh run that changed those rules adds postgresql to package_services; a running server applies them after a reload
-case " ${package_services} " in *" postgresql "*) systemctl reload postgresql || echo "Warning: could not reload PostgreSQL, see: systemctl status postgresql; journalctl -u postgresql" >&2; repair_docs_db_login ;; esac
+case " ${package_services} " in *" postgresql "*) systemctl reload postgresql || warn "could not reload PostgreSQL, see: systemctl status postgresql; journalctl -u postgresql"; repair_docs_db_login ;; esac
 
 ds_pkg_name="${package_sysname}-documentserver"
 case "${INSTALLATION_TYPE}" in
@@ -61,26 +64,6 @@ case "${INSTALLATION_TYPE}" in
 esac
 
 DS_COMMON_NAME=${DS_COMMON_NAME:-ds}
-setup_postgres_db() {
-	DS_DB_NAME=${DS_DB_NAME:-$DS_COMMON_NAME}
-	DS_DB_USER=${DS_DB_USER:-$DS_COMMON_NAME}
-
-	if ! su - postgres -s /bin/bash -c "psql -lqt" | cut -d \| -f 1 | grep -q "${DS_DB_NAME}"; then
-		# A new Docs database gets its own password instead of the well-known default
-		DS_DB_PWD=${DS_DB_PWD:-$(cat /dev/urandom | tr -dc A-Za-z0-9 | head -c 24)}
-		# The statement goes through stdin, so the password never appears in a command line
-		su - postgres -s /bin/bash -c "psql -v ON_ERROR_STOP=1" <<< "CREATE USER ${DS_DB_USER} WITH password '${DS_DB_PWD//"'"/"''"}';"
-		su - postgres -s /bin/bash -c "psql -c \"CREATE DATABASE ${DS_DB_NAME} OWNER ${DS_DB_USER};\""
-	elif [ -z "${DS_DB_PWD}" ]; then
-		# A kept database keeps the password of the Docs that used it, so reinstalling or switching the edition does not rotate it
-		DS_DB_PWD=$(get_saved_config_value services.CoAuthoring.sql.dbPass)
-		if [ -z "${DS_DB_PWD}" ] || ! PGPASSWORD="${DS_DB_PWD}" psql -h localhost -U "${DS_DB_USER}" -d "${DS_DB_NAME}" -w -c ';' >/dev/null 2>&1; then
-			# Nothing else knows the password of a kept database without a working config, so the Docs installed now sets a fresh one
-			DS_DB_PWD=$(cat /dev/urandom | tr -dc A-Za-z0-9 | head -c 24)
-			su - postgres -s /bin/bash -c "psql -v ON_ERROR_STOP=1" <<< "ALTER USER ${DS_DB_USER} WITH password '${DS_DB_PWD}';"
-		fi
-	fi
-}
 
 # True when a package other than Docs still records /etc/onlyoffice with an owner other than root:root; the packages are left in CONFIG_DIR_HOLDERS
 config_dir_held_by_older_package() {
@@ -152,7 +135,7 @@ if [ "${MYSQL_FIRST_TIME_INSTALL}" = "true" ]; then
 		MYSQL=(mysql --connect-expired-password -u"$MYSQL_SERVER_USER" -D mysql)
 		if [ -n "$MYSQL_TEMPORARY_ROOT_PASS" ]; then
 			# The temporary password stays in /var/log/mysqld.log, so root gets a new random password instead of keeping it (the fixed prefix satisfies the default password policy, and avoids ; and = that break connection strings)
-			MYSQL_ROOT_PASS=${MYSQL_ROOT_PASS:-"Aa1_$(cat /dev/urandom | tr -dc A-Za-z0-9 | head -c 20)"}
+			MYSQL_ROOT_PASS=${MYSQL_ROOT_PASS:-"Aa1_$(random_string 20)"}
 			# The client reads the password from the environment, so it never appears in a command line
 			export MYSQL_PWD="$MYSQL_TEMPORARY_ROOT_PASS"
 		fi
@@ -177,17 +160,14 @@ elif [ "$PRODUCT_INSTALLED" = "false" ]; then
 	# MySQL predates this run, so its root password was not set here.
 	MYSQL_WAIT_DEADLINE=$((SECONDS + 60))
 	until mysql_responds; do
-		if [ "${SECONDS}" -ge "${MYSQL_WAIT_DEADLINE}" ]; then
-			echo "ERROR: MySQL is already installed but does not answer on ${MYSQL_PROBE_HOST}:${MYSQL_SERVER_PORT}." >&2
-			exit 1
-		fi
+		[ "${SECONDS}" -lt "${MYSQL_WAIT_DEADLINE}" ] || die "MySQL is already installed but does not answer on ${MYSQL_PROBE_HOST}:${MYSQL_SERVER_PORT}."
 		sleep 1
 	done
 
 	if [ -z "${MYSQL_ROOT_PASS}" ] || ! mysql_root_connects "${MYSQL_ROOT_PASS}"; then
 		# Earlier installers derived this from MySQL's temporary password.
 		MYSQL_RECOVERED_PASS=$(grep "temporary password" /var/log/mysqld.log 2>/dev/null | tail -1 | rev | cut -d " " -f 1 | rev | sed -e 's/;/%/g' -e 's/=/%/g')
-		MYSQL_SAVED_PASS=$(head -n 1 "${MYSQL_ROOT_PASS_FILE}" 2>/dev/null)
+		MYSQL_SAVED_PASS=$(head -n 1 "${MYSQL_ROOT_PASS_FILE}" 2>/dev/null) || true
 
 		if [ -n "${MYSQL_SAVED_PASS}" ] && mysql_root_connects "${MYSQL_SAVED_PASS}"; then
 			MYSQL_ROOT_PASS="${MYSQL_SAVED_PASS}"
@@ -196,26 +176,25 @@ elif [ "$PRODUCT_INSTALLED" = "false" ]; then
 		elif [ -n "${MYSQL_RECOVERED_PASS}" ] && mysql_root_connects "${MYSQL_RECOVERED_PASS}"; then
 			MYSQL_ROOT_PASS="${MYSQL_RECOVERED_PASS}"
 		else
-			echo "ERROR: cannot connect to MySQL at ${MYSQL_PROBE_HOST}:${MYSQL_SERVER_PORT} as '${MYSQL_SERVER_USER}'." >&2
-			echo "Pass a working password in the MYSQL_ROOT_PASS environment variable, or remove MySQL together with /var/lib/mysql and run the installer again." >&2
-			echo "Note: a '${MYSQL_SERVER_USER}' user authenticated by unix socket cannot be used, the product connects over TCP." >&2
-			exit 1
+			die "cannot connect to MySQL at ${MYSQL_PROBE_HOST}:${MYSQL_SERVER_PORT} as '${MYSQL_SERVER_USER}'.
+Pass a working password in the MYSQL_ROOT_PASS environment variable, or remove MySQL together with /var/lib/mysql and run the installer again.
+Note: a '${MYSQL_SERVER_USER}' user authenticated by unix socket cannot be used, the product connects over TCP."
 		fi
 	fi
 fi
 
 if [ "$DOCUMENT_SERVER_INSTALLED" = "false" ]; then
-    declare -x DS_PORT=${DS_PORT:-8083}
-    declare -x LISTEN_ADDRESS=127.0.0.1:${DS_PORT}
-    declare -x JWT_ENABLED=${JWT_ENABLED:-true}
+    export DS_PORT=${DS_PORT:-8083}
+    export LISTEN_ADDRESS=127.0.0.1:${DS_PORT}
+    export JWT_ENABLED=${JWT_ENABLED:-true}
     # Reinstalling or switching the edition keeps the JWT secret and header of the Docs installed before, so Apps keeps talking to it
-    declare -x JWT_SECRET=${JWT_SECRET:-$(get_saved_config_value services.CoAuthoring.secret.inbox.string)}
-    declare -x JWT_SECRET=${JWT_SECRET:-$(cat /dev/urandom | tr -dc A-Za-z0-9 | head -c 32)}
-    declare -x JWT_HEADER=${JWT_HEADER:-$(get_saved_config_value services.CoAuthoring.token.inbox.header)}
-    declare -x JWT_HEADER=${JWT_HEADER:-AuthorizationJwt}
+    export JWT_SECRET=${JWT_SECRET:-$(get_saved_config_value services.CoAuthoring.secret.inbox.string)}
+    export JWT_SECRET=${JWT_SECRET:-$(random_string 32)}
+    export JWT_HEADER=${JWT_HEADER:-$(get_saved_config_value services.CoAuthoring.token.inbox.header)}
+    export JWT_HEADER=${JWT_HEADER:-AuthorizationJwt}
     [ -n "${WOPI_ENABLED}" ] && export WOPI_ENABLED
 
-    [ "$INSTALLATION_TYPE" != "community" ] && setup_postgres_db
+    [ "$INSTALLATION_TYPE" != "community" ] && setup_docs_db "${DS_DB_HOST:-localhost}"
 
     ${package_manager} -y install ${ds_pkg_name} --nobest # --nobest for rhel 8 compatibility
 
@@ -282,10 +261,7 @@ fi
 repair_openssh_after_openssl_upgrade
 
 # An unapplied Docs update must not end as success
-if [ "${DS_UPDATE_SKIPPED}" = "true" ]; then
-	echo "ERROR: ${ds_pkg_installed_name} not updated: /etc/${package_sysname} is held by ${CONFIG_DIR_HOLDERS}; update it and run the installer again." >&2
-	exit 1
-fi
+[ "${DS_UPDATE_SKIPPED}" != "true" ] || die "${ds_pkg_installed_name} not updated: /etc/${package_sysname} is held by ${CONFIG_DIR_HOLDERS}; update it and run the installer again."
 
 echo ""
 echo "$RES_INSTALL_SUCCESS"

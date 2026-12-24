@@ -38,9 +38,8 @@
 
 set -e
 
-command_exists () {
-	type "$1" &> /dev/null;
-}
+# The entry scripts of earlier releases do not load the shared helpers
+declare -F die >/dev/null || { echo "Error: a new version of the installer was released, download it again and start it" >&2; exit 1; }
 
 # Prevent package auto-updates.
 hold_package_version() {
@@ -75,46 +74,7 @@ hold_package_version() {
 	fi
 }
 
-check_hardware () {
-	local DISK_REQUIREMENTS=40960
-	local MEMORY_REQUIREMENTS=8000
-	local CORE_REQUIREMENTS=4
-
-	AVAILABLE_DISK_SPACE=$(df -Pm / | awk 'NR == 2 { print $4 }')
-	TOTAL_MEMORY=$(free --mega | awk '/^Mem:/ { print $2 }')
-	CPU_CORES_NUMBER=$(nproc --all)
-
-	local requirements_not_met=""
-
-	if (( AVAILABLE_DISK_SPACE < DISK_REQUIREMENTS )); then
-		requirements_not_met="${requirements_not_met}\n  - at least ${DISK_REQUIREMENTS} MB of free disk space (available: ${AVAILABLE_DISK_SPACE} MB)"
-	fi
-
-	if (( TOTAL_MEMORY < MEMORY_REQUIREMENTS )); then
-		requirements_not_met="${requirements_not_met}\n  - at least ${MEMORY_REQUIREMENTS} MB of RAM (available: ${TOTAL_MEMORY} MB)"
-	fi
-
-	if (( CPU_CORES_NUMBER < CORE_REQUIREMENTS )); then
-		requirements_not_met="${requirements_not_met}\n  - a CPU with at least ${CORE_REQUIREMENTS} cores (available: ${CPU_CORES_NUMBER})"
-	fi
-
-	if [ -n "${requirements_not_met}" ]; then
-		printf "Minimal requirements are not met, your system needs:%b\n\n" "${requirements_not_met}"
-
-		# Without a terminal or in non-interactive mode there is nobody to ask
-		if [ "${NON_INTERACTIVE:-false}" = "true" ] || [ ! -t 0 ]; then
-			echo "To skip this check, use the --skiphardwarecheck true parameter"
-			exit 1
-		fi
-
-		read -r -p "Continue installation anyway? (y/N): " CONTINUE_CHOICE
-		[[ "${CONTINUE_CHOICE,,}" =~ ^(y|yes)$ ]] || exit 1
-	fi
-}
-
-if [ "$SKIP_HARDWARE_CHECK" != "true" ]; then
-	check_hardware
-fi
+check_hardware 40960 8000 4
 
 ARCH="$(dpkg --print-architecture)"
 if [[ "$ARCH" != "amd64" && "$ARCH" != "arm64" ]]; then
@@ -128,15 +88,12 @@ if [ -f /etc/lsb-release ] ; then
         DIST=$(grep '^DISTRIB_ID' /etc/lsb-release | awk -F= '{ print $2 }')
         REV=$(grep '^DISTRIB_RELEASE' /etc/lsb-release | awk -F= '{ print $2 }')
         DISTRIB_CODENAME=$(grep '^DISTRIB_CODENAME' /etc/lsb-release | awk -F= '{ print $2 }')
-        DISTRIB_RELEASE=$(grep '^DISTRIB_RELEASE' /etc/lsb-release | awk -F= '{ print $2 }')
 elif [ -f /etc/lsb_release ] || [ -f /usr/bin/lsb_release ] ; then
         DIST=$(lsb_release -a 2>&1 | grep 'Distributor ID:' | awk -F ":" '{print $2 }' | tr -d '[:space:]')
         REV=$(lsb_release -a 2>&1 | grep 'Release:' | awk -F ":" '{print $2 }' | tr -d '[:space:]')
         DISTRIB_CODENAME=$(lsb_release -a 2>&1 | grep 'Codename:' | awk -F ":" '{print $2 }' | tr -d '[:space:]')
-        DISTRIB_RELEASE=$(lsb_release -a 2>&1 | grep 'Release:' | awk -F ":" '{print $2 }' | tr -d '[:space:]')
 elif [ -f /etc/os-release ] ; then
         DISTRIB_CODENAME=$(grep '^VERSION=' /etc/os-release | awk -F= '{ print $2 }' | sed 's/"//g; s/[0-9]//g; s/)$//g; s/(//g' | tr -d '[:space:]')
-        DISTRIB_RELEASE=$(grep '^VERSION_ID=' /etc/os-release | awk -F= '{ print $2 }' | sed 's/"//g; s/[0-9]//g; s/)$//g; s/(//g' | tr -d '[:space:]')
 fi
 
 DIST=$(echo "$DIST" | tr '[:upper:]' '[:lower:]' | xargs)

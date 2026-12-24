@@ -78,19 +78,22 @@ jobs:
       - name: Upload scripts
         run: |
           cd ${{ env.SCRIPT_DIR }}
-          aws s3 cp . ${{ secrets.AWS_BUCKET_URL_OCI }}/ \
-            --recursive \
-            --acl public-read \
-            --content-type application/x-sh \
-            --metadata-directive REPLACE \
-            --exclude '*' \
+          upload() {
+            aws s3 cp . ${{ secrets.AWS_BUCKET_URL_OCI }}/ \
+              --recursive \
+              --acl public-read \
+              --content-type application/x-sh \
+              --metadata-directive REPLACE \
+              --exclude '*' \
+              "$@"
+          }
+
+          # The shared helpers go first, so that a new entry script never looks for a file that is not published yet
+          upload --include="common/*"
+          upload \
             --include="${{ env.PRODUCT }}-install.sh" \
             --include="${{ env.PRODUCT }}-developer-install.sh" \
             --include="${{ env.PRODUCT }}-enterprise-install.sh" \
-            --include="common/check-ports.sh" \
-            --include="common/logging.sh" \
-            --include="common/preserve-docs.sh" \
-            --include="common/swap.sh" \
             --include="install-RedHat.sh" \
             --include="install-RedHat/*" \
             --include="install-Debian.sh" \

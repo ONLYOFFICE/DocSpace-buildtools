@@ -32,8 +32,24 @@ fi
 DS_COMPOSE_FILES=(-f "${DOCKERCOMPOSE}/ds.yml")
 [ ! -f "${DOCKERCOMPOSE}/config/ds-mounts.json" ] || DS_COMPOSE_FILES+=(-f "${DOCKERCOMPOSE}/config/ds-mounts.json")
 
+get_env_parameter() {
+  awk -v KEY="$1" '{ eq=index($0,"="); name=substr($0,1,eq-1); gsub(/^[ \t]+|[ \t]+$/,"",name); if (eq && name == KEY) { value=substr($0,eq+1); gsub(/^[ \t]+|[ \t\r]+$/,"",value); gsub(/^"|"$/,"",value); print value; exit } }' "${DOCKERCOMPOSE}/.env"
+}
+
+# Sets the given .env parameters (KEY1|KEY2) as shell variables with ${PRODUCT} and ${CONTAINER_PREFIX} in their values expanded
+eval_env_parameters() {
+  eval "$(grep -E "^[[:space:]]*($1)=" "${DOCKERCOMPOSE}/.env" | tr -d '\r' | sed -E 's/^([^=]*=)[[:space:]]+([^#[:space:]])/\1\2/')"
+}
+
+# Prints the container name kept in the .env parameter $1, or onlyoffice-$2 without it; a subshell, because PRODUCT of .env is not the PRODUCT of this script
+get_container_name() (
+  eval_env_parameters "PRODUCT|CONTAINER_PREFIX|$1"
+  echo "${!1:-onlyoffice-$2}"
+)
+
+PROXY_CONTAINER=$(get_container_name PROXY_HOST proxy)
 PROXY_SSL_CONF="${DOCKERCOMPOSE}/config/nginx/proxy/onlyoffice-proxy-ssl.conf"
-EXTERNAL_PORT_HTTPS=$(awk -F= '/^[[:space:]]*EXTERNAL_PORT_HTTPS=/{gsub(/^[[:space:]]*/,"",$2); gsub(/"/,"",$2); print $2; exit}' "${DOCKERCOMPOSE}/.env")
+EXTERNAL_PORT_HTTPS=$(get_env_parameter EXTERNAL_PORT_HTTPS)
 EXTERNAL_PORT_HTTPS="${EXTERNAL_PORT_HTTPS:-443}"
 
 # Detect which application topology is actually deployed, so the app tier is recreated
@@ -41,7 +57,6 @@ EXTERNAL_PORT_HTTPS="${EXTERNAL_PORT_HTTPS:-443}"
 APPS_COMPOSE_FILE="apps.yml"
 if docker ps --format '{{.Image}}' | grep -qE "(${PRODUCT}|${LEGACY_PRODUCT})-dotnet:"; then
   APPS_COMPOSE_FILE="apps-stack.yml"
-  eval "$(grep -E '^(NODE_CONTAINER_NAME|DOTNET_CONTAINER_NAME)=' "${DOCKERCOMPOSE}/.env" | tr -d '\r')"
 fi
 
 help(){
@@ -77,7 +92,7 @@ help(){
 
 # Certbot shares the ACME webroot volume with the proxy, whatever the Compose project is called.
 resolve_webroot_volume() {
-  WEBROOT_VOLUME=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/letsencrypt"}}{{.Name}}{{end}}{{end}}' onlyoffice-proxy 2>/dev/null || true)
+  WEBROOT_VOLUME=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/letsencrypt"}}{{.Name}}{{end}}{{end}}' "${PROXY_CONTAINER}" 2>/dev/null || true)
   WEBROOT_VOLUME="${WEBROOT_VOLUME:-${COMPOSE_PROJECT_NAME:-$(basename "${DOCKERCOMPOSE}")}_webroot_path}"
 }
 
@@ -153,7 +168,7 @@ check_file_format() {
 }
 
 db() { 
-  eval "$(grep -E '(PRODUCT|CONTAINER_PREFIX|NETWORK_NAME|MYSQL_HOST|MYSQL_CONTAINER_NAME|MYSQL_PORT|MYSQL_USER|MYSQL_PASSWORD|MYSQL_DATABASE)=' "${DOCKERCOMPOSE}/.env" | tr -d '\r')"
+  eval_env_parameters "PRODUCT|CONTAINER_PREFIX|NETWORK_NAME|MYSQL_HOST|MYSQL_CONTAINER_NAME|MYSQL_PORT|MYSQL_USER|MYSQL_PASSWORD|MYSQL_DATABASE"
   # The password reaches the client through the environment, so it is not part of any command line
   MYSQL_PWD="${MYSQL_PASSWORD}" docker run --rm -e MYSQL_PWD --network="${NETWORK_NAME}" mysql:"$(docker images --format '{{.Tag}}' mysql | head -n1 || echo latest)" \
       mysql -h"${MYSQL_HOST:-$MYSQL_CONTAINER_NAME}" -P"${MYSQL_PORT:-3306}" -u"${MYSQL_USER}" "${MYSQL_DATABASE}" "$@"
@@ -170,9 +185,11 @@ check_docker_compose() {
 
 # Recreating the app tier while ASC.Migration.Runner runs leaves tables without their __EFMigrationsHistory rows, and the queries below need the finished schema.
 wait_for_migration() {
-  local CONTAINER="onlyoffice-migration-runner" STATE WAITING="false" DEADLINE=$((SECONDS + 1800))
+  local CONTAINER STATE WAITING="false" DEADLINE=$((SECONDS + 1800))
   if [ "$APPS_COMPOSE_FILE" = "apps-stack.yml" ]; then
-    CONTAINER="${DOTNET_CONTAINER_NAME:-onlyoffice-dotnet-services}"
+    CONTAINER=$(get_container_name DOTNET_CONTAINER_NAME dotnet-services)
+  else
+    CONTAINER=$(get_container_name MIGRATION_RUNNER_HOST migration-runner)
   fi
   while STATE=$(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "${CONTAINER}" 2>/dev/null); do
     [ "${STATE}" = "running starting" ] || { [ "${STATE%% *}" = "running" ] && docker top "${CONTAINER}" 2>/dev/null | grep -qF "ASC.Migration.Runner"; } || break
@@ -212,12 +229,12 @@ case $1 in
   -d | --default )
     echo "Return to the default proxy configuration..."
     wait_for_migration || exit 1
-    if [ -z "$(awk -F '=' '/^\s*DOCUMENT_SERVER_URL_EXTERNAL/{gsub(/^[[:space:]]*"|"[[:space:]]*$/, "", $2); print $2}' ${DOCKERCOMPOSE}/.env)" ]; then
-      sed "s#\(APP_URL_PORTAL=\).*#\1\"http://onlyoffice-router:8092\"#g" -i ${DOCKERCOMPOSE}/.env
+    if [ -z "$(get_env_parameter DOCUMENT_SERVER_URL_EXTERNAL)" ]; then
+      sed "s#\(APP_URL_PORTAL=\).*#\1\"http://$(get_container_name ROUTER_HOST router):8092\"#g" -i ${DOCKERCOMPOSE}/.env
     else
       # An external Docs calls back to this server: keep the host of the HTTPS address like the installer does, the public IP is only a fallback.
-      APP_URL_PORTAL=$(awk -F= '/^[[:space:]]*APP_URL_PORTAL=/{gsub(/^[[:space:]]*/,"",$2); gsub(/["\r]/,"",$2); print $2; exit}' "${DOCKERCOMPOSE}/.env")
-      EXTERNAL_PORT=$(awk -F= '/^[[:space:]]*EXTERNAL_PORT=/{gsub(/^[[:space:]]*/,"",$2); gsub(/["\r]/,"",$2); print $2; exit}' "${DOCKERCOMPOSE}/.env")
+      APP_URL_PORTAL=$(get_env_parameter APP_URL_PORTAL)
+      EXTERNAL_PORT=$(get_env_parameter EXTERNAL_PORT)
       PORTAL_HOST=$(awk -F'[/:]' '$1 == "https" {print $4}' <<< "${APP_URL_PORTAL}")
       if [ -z "${PORTAL_HOST}" ] && [[ "${APP_URL_PORTAL}" != http://* || "${APP_URL_PORTAL}" == *:8092 ]]; then
         PORTAL_HOST=$(curl -s -4 -m 10 ifconfig.me || true)
@@ -229,8 +246,8 @@ case $1 in
     sed -i "s~\(APP_CORE_SERVER_ROOT=\).*~\1\"\"~g" ${DOCKERCOMPOSE}/.env
     [[ -f "${CRON_FILE}" ]] && rm -rf "${CRON_FILE}"
 
-    if docker ps -f "name=onlyoffice-proxy" --format '{{.Names}}' | grep -q "onlyoffice-proxy"; then
-      if docker ps -f "name=onlyoffice-proxy" --format "{{.Ports}}" | grep -q "443"; then
+    if docker ps -f "name=${PROXY_CONTAINER}" --format '{{.Names}}' | grep -q "${PROXY_CONTAINER}"; then
+      if docker ps -f "name=${PROXY_CONTAINER}" --format "{{.Ports}}" | grep -q "443"; then
         ${DOCKER_COMPOSE} -f ${DOCKERCOMPOSE}/proxy-ssl.yml down
       fi
     fi
@@ -243,7 +260,7 @@ case $1 in
       sed -i '/USE_UNAUTHORIZED_STORAGE/d' ${DOCKERCOMPOSE}/ds.yml
       sed -i 's/^\([[:space:]]*\)-\(.*${CERTIFICATE_PATH}.*\)/\1#-\2/' ${DOCKERCOMPOSE}/${APPS_COMPOSE_FILE} ${DOCKERCOMPOSE}/ds.yml
       if [ "$APPS_COMPOSE_FILE" = "apps-stack.yml" ]; then
-        ${DOCKER_COMPOSE} -f ${DOCKERCOMPOSE}/${APPS_COMPOSE_FILE} up --force-recreate -d "${NODE_CONTAINER_NAME:-onlyoffice-node-services}"
+        ${DOCKER_COMPOSE} -f ${DOCKERCOMPOSE}/${APPS_COMPOSE_FILE} up --force-recreate -d onlyoffice-node-services
       else
         ${DOCKER_COMPOSE} -f ${DOCKERCOMPOSE}/${APPS_COMPOSE_FILE} up --force-recreate -d onlyoffice-doceditor onlyoffice-sdk onlyoffice-login onlyoffice-ssoauth
       fi
@@ -252,7 +269,7 @@ case $1 in
 
     ${DOCKER_COMPOSE} -f ${DOCKERCOMPOSE}/proxy.yml up --force-recreate -d
     if [ "$APPS_COMPOSE_FILE" = "apps-stack.yml" ]; then
-      ${DOCKER_COMPOSE} -f ${DOCKERCOMPOSE}/${APPS_COMPOSE_FILE} up --force-recreate -d "${DOTNET_CONTAINER_NAME:-onlyoffice-dotnet-services}"
+      ${DOCKER_COMPOSE} -f ${DOCKERCOMPOSE}/${APPS_COMPOSE_FILE} up --force-recreate -d onlyoffice-dotnet-services
     else
       ${DOCKER_COMPOSE} -f ${DOCKERCOMPOSE}/${APPS_COMPOSE_FILE} up --force-recreate -d onlyoffice-files
     fi
@@ -279,7 +296,7 @@ case $1 in
         echo "Error: missing webroot_path volume" && exit 1
       fi
 
-      if ! docker ps -f "name=onlyoffice-proxy" --format '{{.Names}}' | grep -q "onlyoffice-proxy"; then
+      if ! docker ps -f "name=${PROXY_CONTAINER}" --format '{{.Names}}' | grep -q "${PROXY_CONTAINER}"; then
         echo "Error: the proxy container is not running" && exit 1
       fi
 
@@ -298,7 +315,7 @@ case $1 in
           --cert-name "$CERT_NAME" --agree-tos --email "$MAIL" \
           -d "${DOMAINS[@]}"
       else
-        if docker port onlyoffice-proxy 80/tcp 2>/dev/null | grep -q ':80$'; then
+        if docker port "${PROXY_CONTAINER}" 80/tcp 2>/dev/null | grep -q ':80$'; then
           ${DOCKER_CMD} -v "${WEBROOT_VOLUME}:$WEBROOT_PATH" \
             ${CERTBOT_IMAGE} certonly \
             --expand --webroot -w "$WEBROOT_PATH" --key-type rsa \

@@ -72,13 +72,10 @@ if [ -f "/etc/${package_sysname}/documentserver/nginx/ds.conf.apps.bak" ] \
 	if DOCS_RUNTIME_LIST=$(docs_runtime_packages) && [ -n "${DOCS_RUNTIME_LIST}" ]; then
 		mapfile -t DOCS_RUNTIME_PACKAGES <<< "${DOCS_RUNTIME_LIST}"
 	else
-		echo "Warning: the packages Docs runs on could not be determined, so every installed Docs-related server and its dependencies are kept." >&2
+		warn "the packages Docs runs on could not be determined, so every installed Docs-related server and its dependencies are kept."
 		mapfile -t DOCS_RUNTIME_PACKAGES < <(rpm -qa --qf '%{NAME}\n' \
 			| grep -E "^${package_sysname}-documentserver(-de|-ee)?$|^(nginx|mysql|postgresql|redis|valkey|rabbitmq|erlang)(-|$)")
-		if [ "${#DOCS_RUNTIME_PACKAGES[@]}" -eq 0 ]; then
-			echo "Cannot preserve Docs dependencies: no matching installed packages found. Check the saved Docs state before retrying." >&2
-			exit 1
-		fi
+		[ "${#DOCS_RUNTIME_PACKAGES[@]}" -gt 0 ] || die "cannot preserve Docs dependencies: no matching installed packages found. Check the saved Docs state before retrying."
 		# DNF 4 and 5 use different options for resolving installed dependencies.
 		if dnf repoquery --help | grep -q -- --providers-of; then
 			DOCS_RUNTIME_DEPENDENCIES=$(dnf -q --disablerepo='*' repoquery --installed \
@@ -127,7 +124,7 @@ fi
 [ "$DIST" = "centos" ] && TESTING_REPO="--enablerepo=$( [ "$REV" -ge "9" ] && echo "crb" || echo "powertools" )"
 if [ "$DIST" = "redhat" ] && [ "$REV" -ge 9 ]; then 
 	LADSPA_PACKAGE_VERSION=$(curl -fsSL "${EPEL_URL}/10/Everything/${ARCH}/Packages/l/" | grep -oP 'ladspa-[0-9].*?\.rpm' | sort -V | tail -n 1)
-	[ -n "${LADSPA_PACKAGE_VERSION}" ] || { echo "ERROR: ladspa package not found for ${ARCH}" >&2; exit 1; }
+	[ -n "${LADSPA_PACKAGE_VERSION}" ] || die "ladspa package not found for ${ARCH}"
 	if [ "${PRESERVE_DOCS}" = false ] || ! rpm -q ladspa >/dev/null 2>&1; then
 		import_pinned_rpm_key "${EPEL_URL}RPM-GPG-KEY-EPEL-10" "${EPEL_KEY_FINGERPRINTS[10]}" || exit 1
 		install_signed_rpm "${EPEL_URL}10/Everything/${ARCH}/Packages/l/${LADSPA_PACKAGE_VERSION}" ${package_manager} "${DOCS_RPM_OPTIONS[@]}" install -y || exit 1
@@ -136,22 +133,9 @@ fi
 
 # Add RabbitMQ and Erlang repos.
 if [ "$DIST" != "fedora" ] && { [ "${PRESERVE_DOCS}" = false ] || ! rpm -q rabbitmq-server >/dev/null 2>&1; }; then
-	add_rabbitmq_repo "${RABBIT_DIST_VER}" || exit 1
+	add_rabbitmq_repo "${REV}" || exit 1
 	enable_rabbitmq_feature_flags
-	if [ "$ARCH" = "aarch64" ]; then
-		ERLANG_MAJOR=$(dnf repoquery -q --disablerepo='*' --enablerepo='rabbitmq_rabbitmq-server' --requires --latest-limit=1 rabbitmq-server | awk '/^erlang >= / {split($3,v,"."); print v[1]; exit}')
-		# An empty major would let the URL pattern below match any Erlang release
-		[ -n "${ERLANG_MAJOR}" ] || { echo "ERROR: the Erlang version required by rabbitmq-server could not be determined" >&2; exit 1; }
-		# The release list is several MB: keep it in a file so that an xtrace log does not print it
-		ERLANG_RELEASES_FILE=$(mktemp) || { echo "ERROR: a temporary file for the Erlang release list could not be created" >&2; exit 1; }
-		curl -fsSL --retry 3 --connect-timeout 30 --speed-limit 1024 --speed-time 60 "https://api.github.com/repos/rabbitmq/erlang-rpm/releases?per_page=100" -o "${ERLANG_RELEASES_FILE}" || { rm -f "${ERLANG_RELEASES_FILE}"; echo "ERROR: the Erlang release list could not be downloaded from the GitHub API" >&2; exit 1; }
-		ERLANG_RPM_URL=$(grep -oP "https://github.com/rabbitmq/erlang-rpm/releases/download/v${ERLANG_MAJOR}\.[^\"]*/erlang-${ERLANG_MAJOR}\.[0-9.]+-1\.el${REV}\.${ARCH}\.rpm" "${ERLANG_RELEASES_FILE}" | head -n 1)
-		rm -f "${ERLANG_RELEASES_FILE}"
-		[ -n "${ERLANG_RPM_URL}" ] || { echo "ERROR: erlang package not found for ${ARCH}" >&2; exit 1; }
-		${package_manager} "${DOCS_RPM_OPTIONS[@]}" -y install "${ERLANG_RPM_URL}"
-	else
-		add_erlang_repo "${RABBIT_DIST_VER}" || exit 1
-	fi
+	setup_erlang "${REV}" "${DOCS_RPM_OPTIONS[@]}"
 fi
 
 # Add Node.js repo, also when Docs is preserved: an installed older nodejs has to be upgraded to the version Apps requires.
@@ -181,21 +165,21 @@ if [ "${PRESERVE_DOCS_MYSQL}" = false ]; then
 	curl -fsSL -o "${MYSQL_REPO_TMP}/RPM-GPG-KEY-mysql-2025" https://repo.mysql.com/RPM-GPG-KEY-mysql-2025 \
 		&& echo "${MYSQL_KEY_SHA256}  ${MYSQL_REPO_TMP}/RPM-GPG-KEY-mysql-2025" | sha256sum -c - >/dev/null \
 		&& rpm --import "${MYSQL_REPO_TMP}/RPM-GPG-KEY-mysql-2025" \
-		|| { rm -rf "${MYSQL_REPO_TMP}"; echo "ERROR: the MySQL signing key could not be downloaded or does not match its checksum" >&2; exit 1; }
+		|| { rm -rf "${MYSQL_REPO_TMP}"; die "the MySQL signing key could not be downloaded or does not match its checksum"; }
 	if curl -fsSL -o "${MYSQL_REPO_TMP}/${MYSQL_REPO_PACKAGE}" "https://repo.mysql.com/${MYSQL_REPO_PACKAGE}"; then
 		rpmkeys -D "_pkgverify_level all" --checksig "${MYSQL_REPO_TMP}/${MYSQL_REPO_PACKAGE}" >/dev/null \
-			|| { rm -rf "${MYSQL_REPO_TMP}"; echo "ERROR: ${MYSQL_REPO_PACKAGE} is not signed with the MySQL key" >&2; exit 1; }
+			|| { rm -rf "${MYSQL_REPO_TMP}"; die "${MYSQL_REPO_PACKAGE} is not signed with the MySQL key"; }
 		yum "${DOCS_RPM_OPTIONS[@]}" install -y "${MYSQL_REPO_TMP}/${MYSQL_REPO_PACKAGE}" || true
 	else
 		# Not fatal: an already installed release package still provides the repository checked below
-		echo "WARNING: ${MYSQL_REPO_PACKAGE} could not be downloaded from repo.mysql.com" >&2
+		warn "${MYSQL_REPO_PACKAGE} could not be downloaded from repo.mysql.com"
 	fi
 	rm -rf "${MYSQL_REPO_TMP}"
 	yum-config-manager --disable 'mysql*' >/dev/null 2>&1 || true
-	yum-config-manager --enable "${MYSQL_LTS_REPO}" >/dev/null 2>&1 || { echo "ERROR: failed to enable ${MYSQL_LTS_REPO} repo" >&2; exit 1; }
+	yum-config-manager --enable "${MYSQL_LTS_REPO}" >/dev/null 2>&1 || die "failed to enable ${MYSQL_LTS_REPO} repo"
 	[ "$DIST" = "fedora" ] && sed -i "s/\$releasever/${MYSQL_REPO_REV}/g" /etc/yum.repos.d/mysql-community*.repo
 	MYSQL_CANDIDATE="$(dnf repoquery -q --available --repo="${MYSQL_LTS_REPO}" --queryformat='%{version}\n' mysql-community-server 2>/dev/null | grep -E '^[0-9]' | sort -V | tail -n1)"
-	[[ -n "${MYSQL_CANDIDATE}" && "${MYSQL_CANDIDATE}" == ${MYSQL_LTS_MAJOR}.* ]] || { echo "ERROR: mysql-community-server ${MYSQL_LTS_MAJOR}.x not available for ${DIST}${REV}, found: '${MYSQL_CANDIDATE}'" >&2; exit 1; }
+	[[ -n "${MYSQL_CANDIDATE}" && "${MYSQL_CANDIDATE}" == ${MYSQL_LTS_MAJOR}.* ]] || die "mysql-community-server ${MYSQL_LTS_MAJOR}.x not available for ${DIST}${REV}, found: '${MYSQL_CANDIDATE}'"
 	# Databases kept from a removed MySQL ignore a new root password, so install-app.sh connects to them like to an installed MySQL
 	rpm -q mysql-community-server >/dev/null 2>&1 || [ -d /var/lib/mysql/mysql ] || MYSQL_FIRST_TIME_INSTALL="true"
 fi
@@ -205,7 +189,7 @@ curl -fsSL https://artifacts.opensearch.org/releases/bundle/opensearch/3.x/opens
 OPENSEARCH_VERSION="3.5.0"
 export OPENSEARCH_JAVA_HOME="${OPENSEARCH_JAVA_HOME:-/usr/share/opensearch/jdk}"
 # Only the package scripts need it (the security plugin is removed afterwards); the fixed prefix satisfies the password policy
-export OPENSEARCH_INITIAL_ADMIN_PASSWORD="Aa1!$(cat /dev/urandom | tr -dc A-Za-z0-9 | head -c 16)"
+export OPENSEARCH_INITIAL_ADMIN_PASSWORD="Aa1!$(random_string 16)"
 
 # Add OpenSearch Dashboards repo.
 if [ ${INSTALL_FLUENT_BIT} == "true" ]; then
@@ -238,19 +222,6 @@ if [ "${DIST}" = "redhat" ] && [ "${REV}" = "8" ]; then
   install_signed_rpm "https://download1.rpmfusion.org/free/el/rpmfusion-free-release-${REV}.noarch.rpm" ${package_manager} "${DOCS_RPM_OPTIONS[@]}" -y install || exit 1
 fi
 
-if [ "$DIST" = "fedora" ] && [ "$REV" -ge 44 ]; then
-cat > /etc/yum.repos.d/adoptium.repo <<END
-[Adoptium]
-name=Adoptium
-baseurl=https://packages.adoptium.net/artifactory/rpm/fedora/$REV/\$basearch
-enabled=1
-gpgcheck=1
-gpgkey=https://packages.adoptium.net/artifactory/api/gpg/key/public
-END
-fi
-
-JAVA_VERSION=25
-JAVA_PKG=$([ "$DIST" = "fedora" ] && [ "$REV" -ge 44 ] && echo "jre-${JAVA_VERSION}-headless" || echo "java-${JAVA_VERSION}-openjdk-headless")
 DOTNET_VERSION="11.0"
 # RabbitMQ gets the loopback-only settings of setup_rabbitmq (install/common/product-configuration, keep in sync) before its package starts it, so it never listens on all interfaces
 if [ "${PRESERVE_DOCS}" != true ] && ! package_installed rabbitmq-server; then
@@ -271,7 +242,7 @@ if [ "${PRESERVE_DOCS}" != true ] && ! package_installed rabbitmq-server; then
 fi
 PREREQUISITE_PACKAGES=(
 	python3 nodejs "aspnetcore-runtime-${DOTNET_VERSION}" "opensearch-${OPENSEARCH_VERSION}"
-	mysql-community-server rabbitmq-server "${REDIS_PACKAGE}" SDL2 expect "${JAVA_PKG}"
+	mysql-community-server rabbitmq-server "${REDIS_PACKAGE}" SDL2 expect
 )
 [ "$DIST" = fedora ] || PREREQUISITE_PACKAGES+=(epel-release)
 if [ "${PRESERVE_DOCS}" = true ]; then
@@ -290,10 +261,6 @@ fi
 # These packages can upgrade OpenSSL past the installed OpenSSH; repair it now so a failure below does not leave the host without SSH
 repair_openssh_after_openssl_upgrade
 
-# Set Java ${JAVA_VERSION} as the default version
-JAVA_PATH=$(find /usr/lib/jvm/ -name "java" -path "*java-${JAVA_VERSION}*" | head -1)
-alternatives --install /usr/bin/java java "$JAVA_PATH" 100 && alternatives --set java "$JAVA_PATH"
-
 # Add repo and install Fluent Bit.
 if [ "${INSTALL_FLUENT_BIT}" == "true" ]; then 
 	[ "$DIST" != "fedora" ] && FLUENT_BIT_INSTALL_YUM_PARAMETERS="${DOCS_RPM_OPTIONS[*]}" \
@@ -309,7 +276,7 @@ if command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled && [ "$(getenforc
 	if [ "${ALLOW_HTTPD_T_PERMISSIVE:-false}" = "true" ]; then
 		semanage permissive -a httpd_t
 	else
-		echo "Warning: SELinux is enforcing. Not making httpd_t permissive automatically; set ALLOW_HTTPD_T_PERMISSIVE=true only if AVC logs show it is required." >&2
+		warn "SELinux is enforcing. Not making httpd_t permissive automatically; set ALLOW_HTTPD_T_PERMISSIVE=true only if AVC logs show it is required."
 	fi
 fi
 
@@ -325,8 +292,7 @@ if [ "$INSTALLATION_TYPE" != "community" ] && [ "${PRESERVE_DOCS}" = false ]; th
 	fi
 	postgresql-setup --initdb || true
 
-	sed -E -i "s/(host\s+(all|replication)\s+all\s+(127\.0\.0\.1\/32|\:\:1\/128)\s+)(ident|trust|md5)/\1scram-sha-256/" /var/lib/pgsql/data/pg_hba.conf
-	sed -i "s/^#\?password_encryption = .*/password_encryption = 'scram-sha-256'/" /var/lib/pgsql/data/postgresql.conf
+	configure_postgres_auth
 
 	package_services+=" postgresql"
 fi

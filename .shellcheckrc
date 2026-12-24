@@ -1,0 +1,19 @@
+# Rules that do not fit the installers, in every script of this repository; tests/lint/shared-files.sh keeps this file the same in all the OneClickInstalls
+
+# The parts of an installer are found through variables or downloaded
+disable=SC1090
+
+# The entry scripts and the parts they source set variables for each other
+disable=SC2034,SC2154
+
+# Lists are split into words on purpose, as in rpm -e $(rpm -qa ...); elsewhere the output is a single word
+disable=SC2046
+
+# local NAME=$(...): the exit code is checked by the value
+disable=SC2155
+
+# The scripts run only with GNU and BusyBox cp, where -r is the same as -R
+disable=SC2336
+
+# Every /bin/sh of the supported systems knows local
+disable=SC3043

@@ -227,6 +227,9 @@ if [ "$LOCAL_SCRIPTS" != "true" ]; then
     bash -n "${SCRIPT_NAME}" || { echo "Downloaded ${SCRIPT_NAME} has invalid Bash syntax" >&2; exit 1; }
 fi
 
+# The values of these parameters are masked in the log
+LOG_SECRET_PARAMETERS="-p --password -mysqlrp --mysqlrootpassword -mysqlp --mysqlpassword -mk --machinekey -js --jwtsecret -rdspass --redispassword -rbtpass --rabbitmqpassword -dp --dashboardspassword"
+
 # The log is optional: when the logging helpers cannot be loaded, the installation runs without it
 if [ "$ENABLE_LOGGING" = "true" ]; then
     LOGGING_SCRIPT="common/logging.sh"

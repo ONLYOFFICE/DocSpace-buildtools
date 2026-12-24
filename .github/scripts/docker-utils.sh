@@ -4,7 +4,6 @@
 #   docker-utils.sh check-services SERVICES   — verify all services were created ("auto": by the detected mode)
 #   docker-utils.sh status                    — print health status for all containers
 #   docker-utils.sh logs [TAIL]               — print logs for unhealthy containers and exit on failure
-#   docker-utils.sh shellcheck                — run ShellCheck on all docker scripts
 #   docker-utils.sh smoke-test [PYTEST_ARGS]  — run browser smoke tests (env: LICENSE, SMOKE_SUMMARY_TITLE)
 #   docker-utils.sh restart SERVICES          — recreate the installed containers, keeping volumes
 #   docker-utils.sh log-audit                 — fail on OOM kills and crashed containers, warn on restarts and log errors
@@ -134,6 +133,13 @@ run_installer() {
   fi
   [ -n "${DOCKER_TAG:-}" ] && INSTALL_ARGS+=(-dsv "$DOCKER_TAG")
 
+  # The outbound-proxy of GitHub holds 127.0.0.2:443 on some runners (actions/runner-images#15496), so HTTPS gets another port there; a port published by Docker does not count
+  local PORT_OWNER; PORT_OWNER=$(sudo ss -Hltnp 'sport = :443' | grep -v docker-proxy | tr -s ' ' | paste -sd';' || true)
+  if [ -n "$PORT_OWNER" ]; then
+    echo "::notice::Port 443 is taken on this runner, HTTPS is installed on port 8443. Owner: ${PORT_OWNER}"
+    INSTALL_ARGS+=(-eph 8443)
+  fi
+
   sed -i "1i set -x" "$PATCHED_SCRIPT"
 
   sudo env COMPOSE_PROGRESS=quiet bash "$PATCHED_SCRIPT" "${INSTALL_ARGS[@]}" || exit $?
@@ -157,15 +163,6 @@ check_services() {
       { echo "::error::$SERVICE was not created"; MISSING_COUNT=$((MISSING_COUNT+1)); }
   done
   [ "$MISSING_COUNT" -gt 0 ] && { echo "::error::$MISSING_COUNT service(s) were not created."; exit 1; } || true
-}
-
-run_shellcheck() {
-  set -eux
-  sudo apt-get install -y shellcheck
-  find install/docker -type f -name "*.sh" | cat - <(printf '%s\n' install/OneClickInstall/install-Docker{,-docs}.sh .github/scripts/docker-utils.sh) \
-    | xargs shellcheck --exclude="$(awk '!/^#|^$/ {print $1}' tests/lint/sc_ignore | paste -sd ",")" \
-      --severity=warning | tee sc_output
-  awk '/\(warning\):/ {w++} /\(error\):/ {e++} END {if (w+e) printf "::warning ::ShellCheck detected %d warnings and %d errors\n", w+0, e+0}' sc_output
 }
 
 # Services of the installed deployment, as the matrix of the install workflow lists them
@@ -492,7 +489,6 @@ case "$COMMAND" in
   check-services)   check_services "$2" ;;
   status)           print_status ;;
   logs)             print_logs ;;
-  shellcheck)       run_shellcheck ;;
   smoke-test)       shift; smoke_test "$@" ;;
   restart)          restart_services "$2" ;;
   log-audit)        log_audit ;;

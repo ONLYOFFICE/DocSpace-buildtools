@@ -4,7 +4,7 @@ ONLYOFFICE Apps Build Tools — build scripts, Docker configurations, installati
 
 ## Tech Stack
 
-.NET (C#), Node.js, Java, Python 3, Bash/PowerShell, Docker/BuildX, Nginx, Supervisor, MySQL, Redis, RabbitMQ, OpenSearch
+.NET (C#), Node.js, Python 3, Bash/PowerShell, Docker/BuildX, Nginx, Supervisor, MySQL, Redis, RabbitMQ, OpenSearch
 
 ## Common Commands
 
@@ -77,9 +77,9 @@ install/
         apps.profiles.yml     — Profile-based configs (local dev)
         apps.overcome.yml     — Local dev overrides
         dnsmasq.yml           — DNS for local dev
-        build-identity.yml    — ASC.Identity (Java) build
+        identity.dev.yml      — ASC.Identity from the local build (-i)
       supervisor/           — Supervisor configs baked into images:
-        stack/                — apps-stack.yml services (dotnet/node/java; dotnet runs the one ASC.Monolith process, port SERVICE_MONOLITH_PORT); start-after-migration.py starts
+        stack/                — apps-stack.yml services (dotnet/node; dotnet runs the one ASC.Monolith process, port SERVICE_MONOLITH_PORT); start-after-migration.py starts
                                 ASC.Migration.Runner once MySQL is reachable, then the other services
         standalone.conf       — standalone image
     config/                 — Mounted by the Compose files: apps-ssl-setup, mysql.cnf, fluent-bit.conf, nginx/ (proxy, router)
@@ -101,8 +101,10 @@ install/
   OneClickInstall/          — Installer scripts (Debian, RedHat, Docker, universal); install-Docker-docs.sh is sourced
                               by install-Docker.sh (adopting an existing Docs container, rollback, HTTPS handoff)
     common/                 — Shared helpers: logging.sh (loaded by apps-install.sh; OneClick*.log with masked secrets,
-                              kept only on failure), check-ports.sh, preserve-docs.sh, swap.sh; a new file here must also be added
-                              to the oci-release.yml upload list and the ci-oci-docker-install.yml path filter
+                              kept only on failure), lib.sh, deb.sh, rpm.sh, docs-db.sh (Docs database, values saved in local.json),
+                              swap.sh: the same in OneClickInstall-Docs and OneClickInstall-Workspace (swap.sh only in the latter),
+                              change all the copies; check-ports.sh and preserve-docs.sh are only here. The DEB and RPM entry scripts
+                              load a part inside the function load_part, so a variable for other parts must not use declare, which keeps it there
   common/                   — Shared packaging: build-services.py/sh, build-linux-package.sh, changelog.sh,
                               packages-build.sh, plugins-build.sh, offline-self-extracting.sh, systemd/,
                               product-configuration, product-ssl-setup (installed as apps-configuration / apps-ssl-setup)
@@ -123,7 +125,7 @@ scripts/                    — Service startup: aichat, identity, ssoauth, webd
 start/                      — Dev lifecycle: start/stop/restart (.sh + .bat + .py)
 build/                      — Build and deploy scripts: build*.sh/.bat, build.backend.docker.py, buildAndDeploy, publish
 migrations/                 — runMigrations*.sh/.bat, createMigrations.bat
-tests/                      — arm/ (ARM64 package install), lint/, smoke/, vagrant/ + run.*tests*.{sh,bat,py}, run.e2e.*.bat
+tests/                      — arm/ (ARM64 package install), lint/ (files shared with the other OneClickInstalls), smoke/, vagrant/ + run.*tests*.{sh,bat,py}, run.e2e.*.bat
 tools/                      — runasadmin.bat, debuginfo.py, requirements.txt, run.dnsmasq.py, clear.backend.docker.py, campaigns.downloader.py, check.sh
 .github/workflows/          — GitHub Actions workflows (see CI/CD section)
 ```
@@ -151,7 +153,7 @@ docker compose --env-file .env -f apps.yml -f build/dev/apps.overcome.yml up -d
 
 | Workflow | Purpose |
 |----------|---------|
-| `main-build.yml` | Multi-arch Docker build (dotnet + node + java + standalone); the `prepare` job computes the tag of every branch once and pins the commits of all source repositories (`.github/scripts/secure-rebuild.sh`), they become build args and `com.onlyoffice.docspace.*` image labels; the build itself is `.github/scripts/docker-build.sh` (shared with `secure-rebuild.yml`, so change the build there); cron builds (or the `trivy` input) call `trivy-scan.yml` per branch |
+| `main-build.yml` | Multi-arch Docker build (dotnet + node + standalone); the `prepare` job computes the tag of every branch once and pins the commits of all source repositories (`.github/scripts/secure-rebuild.sh`), they become build args and `com.onlyoffice.docspace.*` image labels; the build itself is `.github/scripts/docker-build.sh` (shared with `secure-rebuild.yml`, so change the build there); cron builds (or the `trivy` input) call `trivy-scan.yml` per branch |
 | `build_packages.yml` | DEB/RPM packages |
 | `config-build.yml` | Config-triggered builds |
 | `cron-build.yml` | Nightly scheduled builds |
@@ -165,18 +167,20 @@ docker compose --env-file .env -f apps.yml -f build/dev/apps.overcome.yml up -d
 
 | Workflow | Purpose |
 |----------|---------|
+| `.gitea/workflows/lint.yml` | Pull request checks, run in Gitea (the workflows of `.github/workflows` run only on the GitHub mirror, Gitea ignores that directory while `.gitea/workflows` exists): syntax and ShellCheck of `install/OneClickInstall`, `install/docker`, `tests` and `.github/scripts` (a warning fails it, common rules in `.shellcheckrc`); `tests/lint/shared-files.sh` compares the files that must stay identical in OneClickInstall-Docs and OneClickInstall-Workspace, its `Shared files` job is red until all three have the same change (compared with their `develop` on GitHub), do not make it a required check |
 | `ci-oci-docker-install.yml` | OneClickInstall Docker tests: install in stack/microservices/standalone modes, smoke tests, container restart, update from the released version, switch microservices → stack → microservices (`Switch-OCI-Docker`: data kept, `docker-utils.sh verify-switch` checks leftover containers and event bus queues that collect events with no consumer); on macOS the `macOS-script-check` job runs `.github/scripts/macos-check/check.sh` against a fake docker (no VM, no containers) |
 | `ci-oci-install.yml` | Linux package install tests |
 | `ci-oci-update.yml` | Update mechanism tests |
 | `ci-windows-install.yml` | Windows EXE tests of a ready Jenkins `appserver.exe` build (no build in CI) on `windows-2022`: clean install of Prerequisites + edition, checklist (incl. the installer hardening: LocalService services, APPDIR and settings-key ACLs, own DB/broker users on a fresh install, no secrets on sampled command lines) and state scripts in `.github/scripts/windows/`, smoke test (`smoke.ps1` turns known failures into warnings), update from the released Community; secrets `JENKINS_AUTH`, `JENKINS_HOST` (host name only, kept out of the logs), `LICENSE_ENTERPRISE`, `LICENSE_DEVELOPER` (wizard licenses of the editions) |
 | `rebuild-boxes.yml` | Rebuild Vagrant boxes for install tests |
-| `trivy-scan.yml` | Trivy scan of the `dotnet`/`node`/`java`/standalone images of a tag (HIGH/CRITICAL with a fix, secrets): the repository is public, so the log and the job summary get counts only and the findings go only to code scanning (SARIF under the source branch, write access); never fails the build; Trivy pinned in `TRIVY_VERSION`, accepted findings in `.github/trivyignore.yaml`; the daily ga-common Telegram digest (`workflows-notify.yaml`) reads the counts from the `Trivy <tag> (<branch>)` annotation of the `Scan` job, so keep that title, the message format and the job name in sync |
+| `trivy-scan.yml` | Trivy scan of the `dotnet`/`node`/standalone images of a tag (HIGH/CRITICAL with a fix, secrets): the repository is public, so the log and the job summary get counts only and the findings go only to code scanning (SARIF under the source branch, write access); never fails the build; Trivy pinned in `TRIVY_VERSION`, accepted findings in `.github/trivyignore.yaml`; the daily ga-common Telegram digest (`workflows-notify.yaml`) reads the counts from the `Trivy <tag> (<branch>)` annotation of the `Scan` job, so keep that title, the message format and the job name in sync |
 
 ## Smoke Tests
 
 `tests/smoke/smoke_test.py` runs against a live portal (`SERVER_URL`); `.github/scripts/docker-utils.sh smoke-test [PYTEST_ARGS]` wraps it for CI.
 Tests run in file order and share state. Markers select phases: `bootstrap` (settings, wizard, auth), `seed` (creates data, writes `SMOKE_STATE_FILE`), `verify` (checks the data after a restart or update).
 Examples: `-m "bootstrap or seed"` before an update, `-m "bootstrap or verify"` after it. `DEPLOYMENT_MODE` (set by docker-utils.sh) gates mode-specific tests.
+`test_create_document` repeats the first document creation once, with a `::warning::`, when it times out (HTTP 504 or no answer): services may still warm up on a slow machine right after an install.
 `SMOKE_SUMMARY_FILE` receives a result line written by `tests/smoke/conftest.py`. The job summary is published only when the job failed or a section is open (failed tests, audit findings, unhealthy containers).
 `test_dashboards` runs wherever `DASHBOARDS_USERNAME`/`DASHBOARDS_PASSWORD` are set (`docker-utils.sh` in stack/microservices, `tests/vagrant/smoke-test.sh` and the ARM job via `post-install.sh dashboards-credentials`, `smoke.ps1` from the registry): it checks the basic auth, the `onlyoffice-fluent-bit` index with a date `@timestamp`, logs of the last 15 minutes and a temporary index pattern.
 `docker-utils.sh smoke-test` first waits for the Document Server font generation (it restarts docservice and drops editor sessions) and prints the Document Server container logs when the tests fail; editor tests also wait for Document Server themselves.
@@ -187,7 +191,7 @@ Examples: `-m "bootstrap or seed"` before an update, `-m "bootstrap or verify"` 
 - All config via `.env` in `install/docker/` (~200 vars) and JSON in `config/`
 - Three editions: Community, Enterprise, Developer (toggled via env vars and appsettings overrides)
 - `run/` contains per-service launchers; `start/` orchestrates all services together
-- Windows services: dev via `run/` (WinSW `.xml` + `sc` for `.bat`); `Apps.aip` installs all Apps services as `NT AUTHORITY\LocalService` (node/Java ones wrapped by WinSW, configs in `install/win/runtime/winsw/*.xml`, `Normal` priority); OpenResty and OpenSearch come from their own `.aip`. Linux uses Supervisor (Docker) or systemd (packages)
+- Windows services: dev via `run/` (WinSW `.xml` + `sc` for `.bat`); `Apps.aip` installs all Apps services as `NT AUTHORITY\LocalService` (those with a config in `install/win/runtime/winsw/*.xml` are wrapped by WinSW, `Normal` priority); OpenResty and OpenSearch come from their own `.aip`. Linux uses Supervisor (Docker) or systemd (packages)
 - Secrets stay off command lines, xtrace and logs: installers pass them through the environment, stdin or files; package configs are `root:onlyoffice` (640/750, `.private` 700); the Windows settings key and install directory are locked to SYSTEM/Administrators
 - Installers use dedicated DB/broker accounts on a fresh install (MySQL `<db>_user`, a generated RabbitMQ password instead of `guest`); upgrades keep the working credentials
 

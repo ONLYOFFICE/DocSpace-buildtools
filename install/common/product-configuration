@@ -191,8 +191,19 @@ restart_services() {
 	systemctl restart openresty
 
 	echo -n "Updating database... "
-	systemctl start "${PRODUCT}-migration-runner" || true
-	timeout 60 bash -c "while systemctl is-active "${PRODUCT}-migration-runner" &>/dev/null; do sleep 1; done" && echo "OK" || echo "Timeout reached"
+	local MIGRATION_RUNNER="${PRODUCT}-migration-runner" MIGRATION_RESTARTS MIGRATION_STATUS="OK" DEADLINE=$((SECONDS + 600))
+	systemctl start "${MIGRATION_RUNNER}" || true
+	MIGRATION_RESTARTS=$(systemctl show -p NRestarts --value "${MIGRATION_RUNNER}") || true
+	# Identity exits while the tables of the migration are missing, so a long migration has to finish first; systemd restarting a failed run ends the wait
+	while systemctl is-active --quiet "${MIGRATION_RUNNER}" && [ "$(systemctl show -p NRestarts --value "${MIGRATION_RUNNER}")" = "${MIGRATION_RESTARTS}" ]; do
+		[ "${SECONDS}" -lt "${DEADLINE}" ] || { MIGRATION_STATUS="Timeout reached"; break; }
+		sleep 1
+	done
+	if [ "$(systemctl show -p NRestarts --value "${MIGRATION_RUNNER}")" -gt "${MIGRATION_RESTARTS:-0}" ] || \
+		[ "$(systemctl show -p Result --value "${MIGRATION_RUNNER}")" != "success" ]; then
+		MIGRATION_STATUS="FAILED, see journalctl -u ${MIGRATION_RUNNER}"
+	fi
+	echo "${MIGRATION_STATUS}"
 
 	echo -n "Restarting services... "
 	systemctl enable "${SERVICES_LIST[@]}" >/dev/null 2>&1
@@ -325,11 +336,6 @@ establish_mysql_conn(){
 	json_configuration "${USER_CONF}" "ConnectionStrings.default.connectionString" "${CONNECTION_STRING}"
 	json_configuration "${APP_DIR}/apisystem.${ENVIRONMENT}.json" "ConnectionStrings.default.connectionString" "${CONNECTION_STRING}"
 	json_configuration "${USER_CONF}" "migration.enabled" "true"
-
-	env_configuration "$APP_DIR/systemd.env" JDBC_URL "${DB_HOST}:${DB_PORT}"
-	env_configuration "$APP_DIR/systemd.env" JDBC_DATABASE "$DB_NAME"
-	env_configuration "$APP_DIR/systemd.env" JDBC_USER_NAME "$DB_USER"
-	env_configuration "$APP_DIR/systemd.env" JDBC_PASSWORD "$DB_PWD"
 
 	# Every ConnectionString of the runner settings gets the value through the environment, so the password never appears in a command line
 	RUNNER_CONNECTION_STRING="${CONNECTION_STRING}" ${JSON} "$PRODUCT_DIR/services/ASC.Migration.Runner/appsettings.runner.json" -e \
@@ -924,9 +930,10 @@ product_configuration(){
 
 	[ -f "$APP_DIR/systemd.env" ] || touch "$APP_DIR/systemd.env"
 	chmod o-rwx "$APP_DIR/systemd.env"
+	# The Java identity service read these; an update drops them, the database password among them
+	sed -i -E '/^(JDBC_(URL|DATABASE|USER_NAME|PASSWORD)|SPRING_PROFILES_ACTIVE|SPRING_APPLICATION_SIGNATURE_SECRET)=/d' "$APP_DIR/systemd.env"
 
 	env_configuration "$APP_DIR/systemd.env" ENVIRONMENT "${ENVIRONMENT}"
-	env_configuration "$APP_DIR/systemd.env" SPRING_PROFILES_ACTIVE "prod,server"
 	env_configuration "$APP_DIR/systemd.env" API_HOST "http://127.0.0.1:8092"
 	env_configuration "$APP_DIR/systemd.env" AI_SERVICE_URL "http://127.0.0.1:5157"
 	env_configuration "$APP_DIR/systemd.env" DOCSPACE_INTERNAL "true"
@@ -943,7 +950,6 @@ product_configuration(){
 	json_configuration "${USER_CONF}" "core.base-domain" "${APP_HOST}"
 	json_configuration "${APP_DIR}/apisystem.${ENVIRONMENT}.json" "core.base-domain" "${APP_HOST}"
 
-	env_configuration "$APP_DIR/systemd.env" SPRING_APPLICATION_SIGNATURE_SECRET "${CORE_MACHINEKEY}"
 	env_configuration "$APP_DIR/systemd.env" SPRING_APPLICATION_ENCRYPTION_SECRET "${ENCRYPTION_SECRET:-$(generate_key "encryption")}"
 
 	echo "OK"

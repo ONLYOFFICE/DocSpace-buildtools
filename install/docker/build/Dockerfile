@@ -250,7 +250,7 @@ RUN SERVICES="${SRC_PATH}/publish-${TARGETARCH}/services" && \
         "${SERVICES}/ASC.Web.Studio/service"
 
 # node build
-FROM node:${NODE_VERSION} AS build-node-services
+FROM --platform=$BUILDPLATFORM node:${NODE_VERSION} AS build-node-services
 ARG SRC_PATH
 WORKDIR ${SRC_PATH}/server
 COPY --from=src ${SRC_PATH}/server/common/ASC.SsoAuth ./common/ASC.SsoAuth
@@ -259,7 +259,7 @@ COPY --from=src ${SRC_PATH}/server/common/ASC.AI.Chat ./common/ASC.AI.Chat
 # Node.js 26+ images ship no yarn (and 25+ no corepack): yarn 1.22.22 is the one the Node.js 24 and 25 images had,
 # it hands each service over to the yarn release its .yarnrc.yml names in yarnPath
 # Only production dependencies: the lockfile is checked first, then dev dependencies are dropped; AI.Chat runs its .ts sources, they stay
-# Node runs under QEMU here for arm64 and Node.js 26 now and then dies there with SIGILL, so the npm and yarn installs go through retry
+# Runs on the build host for both CPUs: under QEMU Node.js 26 dies with SIGILL on some runners, on every retry
 RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
     set -e; command -v yarn >/dev/null || { retry npm install -g yarn@1.22.22 && npm cache clean --force; }; \
     for svc in ASC.SsoAuth ASC.AI.Chat; do \
@@ -267,9 +267,14 @@ RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retr
     done && \
     yarn cache clean --all && \
     find ${SRC_PATH}/server/common -regextype posix-extended -type f \( -regex '.*\.(js|mjs|cjs|css|ts|mts|cts)\.map' -o \( -path '*/node_modules/*' -regex '.*\.d\.[cm]?ts' \) \) -delete && \
-    # The yarn release and install state (.yarn) and the AI.Chat package tarball are needed only by the install; .yarnrc.yml installs esbuild for both CPUs (Bug 84155), the image keeps its own
-    rm -rf ${SRC_PATH}/server/common/*/.yarn ${SRC_PATH}/server/common/*/*.tgz \
-        "${SRC_PATH}/server/common/ASC.AI.Chat/node_modules/@esbuild/linux-$([ "$(dpkg --print-architecture)" = amd64 ] && echo arm64 || echo x64)"
+    # The yarn release and install state (.yarn) and the AI.Chat package tarball are needed only by the install
+    rm -rf ${SRC_PATH}/server/common/*/.yarn ${SRC_PATH}/server/common/*/*.tgz
+
+# .yarnrc.yml installs esbuild, the only package with CPU-specific files, for both CPUs (Bug 84155), the image keeps its own; ARG stays below the install so that both CPUs share it
+ARG TARGETARCH
+RUN rm -rf "${SRC_PATH}/server/common/ASC.AI.Chat/node_modules/@esbuild/linux-$([ "${TARGETARCH}" = amd64 ] && echo arm64 || echo x64)" && \
+    # Fails the build if .yarnrc.yml no longer brings the esbuild of this CPU
+    ls "${SRC_PATH}/server/common/ASC.AI.Chat/node_modules/@esbuild"/linux-*/bin/esbuild
 
 # build frondend from client
 FROM --platform=$BUILDPLATFORM node:${NODE_VERSION} AS build-node
@@ -354,6 +359,8 @@ RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retr
     rm -rf ${SRC_PATH}/buildtools
 
 # java build
+# Not used since ASC.Identity moved to .NET: no target depends on build-java or javarun, so BuildKit skips them.
+# Both stages and docker-identity-entrypoint.sh are removed in the next release.
 FROM --platform=$BUILDPLATFORM maven:${MAVEN_VERSION} AS build-java
 ARG SRC_PATH
 
@@ -789,17 +796,15 @@ COPY --from=build-site-core --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${
 
 CMD ["ASC.Site.Core.dll", "ASC.Site.Core"]
 
-## ASC.Identity.Authorization ##
-FROM javarun AS identity-authorization
-WORKDIR ${BUILD_PATH}/services/ASC.Identity.Authorization/
-COPY --from=build-java --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish/services/ASC.Identity.Authorization/app.jar .
-CMD ["ASC.Identity.Authorization"]
+## ASC.Identity ##
+# One service under two image names; only the log name differs
+FROM dotnetrun AS identity-api
+WORKDIR ${BUILD_PATH}/services/ASC.Identity/
+COPY --from=build-dotnet --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Identity/service/ .
+CMD ["ASC.Identity.dll", "ASC.Identity.Registration"]
 
-## ASC.Identity.Registration ##
-FROM javarun AS identity-api
-WORKDIR ${BUILD_PATH}/services/ASC.Identity.Registration/
-COPY --from=build-java --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish/services/ASC.Identity.Registration/app.jar .
-CMD ["ASC.Identity.Registration"]
+FROM identity-api AS identity-authorization
+CMD ["ASC.Identity.dll", "ASC.Identity.Authorization"]
 
 ## image for k8s bin-share ##
 FROM busybox:${BUSYBOX_VERSION} AS bin_share
@@ -879,22 +884,6 @@ COPY --from=build-node-services --chown=onlyoffice:onlyoffice ${SRC_PATH}/server
 
 CMD ["supervisord", "-n"]
 
-## Java Services ##
-FROM javarun AS java-services
-USER root
-RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
-    retry apt-get update && \
-    retry apt-get install -y --no-install-recommends supervisor && \
-    mkdir -p /var/log/supervisor && chown -R onlyoffice:onlyoffice /var/log/supervisor && \
-    rm -rf /var/lib/apt/lists/*
-USER onlyoffice
-
-COPY --from=src --chown=onlyoffice:onlyoffice ${SRC_PATH}/buildtools/install/docker/build/supervisor/stack/java_services.conf /etc/supervisor/conf.d/supervisord.conf
-COPY --from=build-java --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish/services/ASC.Identity.Authorization/app.jar ${BUILD_PATH}/services/ASC.Identity.Authorization/app.jar
-COPY --from=build-java --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish/services/ASC.Identity.Registration/app.jar ${BUILD_PATH}/services/ASC.Identity.Registration/app.jar
-
-CMD ["supervisord", "-n"]
-
 FROM node:${NODE_PATCH_VERSION}-bookworm-slim AS node-bin
 # The symbol table is for debuggers only; the dynamic symbols native addons link against stay
 RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
@@ -904,11 +893,6 @@ RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retr
     strip --strip-unneeded /usr/local/bin/node; \
     # Node runs under QEMU here for arm64 and now and then dies there with SIGILL
     retry node --version
-
-# The CDS archives for heaps without compressed oops and for compact object headers serve JVM flags the Identity service does not use
-FROM eclipse-temurin:${JAVA_RUN_VERSION} AS jre-standalone
-RUN rm -f /opt/java/openjdk/lib/server/classes_coh.jsa /opt/java/openjdk/lib/server/classes_nocoops.jsa /opt/java/openjdk/lib/server/classes_nocoops_coh.jsa && \
-    test -f /opt/java/openjdk/lib/server/classes.jsa
 
 FROM ${MCP_IMAGE} AS mcp
 
@@ -988,13 +972,6 @@ COPY --from=build-plugins --chown=onlyoffice:onlyoffice ${SRC_PATH}/plugins/publ
 COPY --from=build-dotnet-standalone ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Monolith/service ${SRC_PATH}/publish/services/backend/
 COPY --from=build-dotnet-standalone ${SRC_PATH}/publish-${TARGETARCH}/services/ASC.Migration.Runner/service ${SRC_PATH}/publish/services/backend/
 
-# java Identity (OAuth)
-ENV JAVA_HOME=/opt/java
-ENV PATH=/opt/java/bin:${PATH}
-
-COPY --from=jre-standalone /opt/java/openjdk /opt/java
-COPY --from=build-java --chown=onlyoffice:onlyoffice ${SRC_PATH}/publish/services/ASC.Identity.minified/app.jar ${SRC_PATH}/publish/services/ASC.Identity.minified/app.jar
-
 # mcp
 COPY --from=mcp --chown=onlyoffice:onlyoffice  /srv/onlyoffice-docspace-mcp/bin ${SRC_PATH}/publish/services/onlyoffice-apps-mcp/bin
 COPY --from=mcp --chown=onlyoffice:onlyoffice  /srv/onlyoffice-docspace-mcp/LICENSE ${SRC_PATH}/publish/services/onlyoffice-apps-mcp/LICENSE
@@ -1007,8 +984,7 @@ RUN set -eux; \
     chown onlyoffice:onlyoffice /app/onlyoffice/config; \
     sed -i -e 's#$public_root#/var/www/public/#' -e "/map \$scheme \$document_server {/,/}/ s|default \"http://[^\"]*\";|default \$document_server_vs_path;|" /etc/nginx/conf.d/onlyoffice.conf; \
     # route every .NET backend upstream to the single monolith port
-    sed -i -E "s#default \"(http://127.0.0.1):(5000|5003|5004|5007|5010|5012|5157)\";#default \"\1:5051\";#g" "/etc/nginx/conf.d/onlyoffice.conf"; \
-    sed -i 's#http://127.0.0.1:9090#http://127.0.0.1:8080#g' /etc/nginx/conf.d/onlyoffice.conf && \
+    sed -i -E "s#default \"(http://127.0.0.1):(5000|5003|5004|5007|5010|5012|5157|8080|9090)\";#default \"\1:5051\";#g" "/etc/nginx/conf.d/onlyoffice.conf" && \
     # The router runs in this same openresty, as in the DEB/RPM packages, and the main config sits under /usr/local/openresty, so relative includes would miss /etc/nginx.
     sed -i -e 's/\$router_host/127.0.0.1/g' -e 's#include includes/#include /etc/nginx/includes/#' /app/onlyoffice/template/nginx/onlyoffice-proxy.conf /app/onlyoffice/template/nginx/onlyoffice-proxy-ssl.conf && \
     # Paths are fixed in the shared config (proxy-ssl.yml bind-mounts a host cert there); the entrypoint envsubst's them per SSL_CERT_PATH/SSL_KEY_PATH instead, since standalone takes its certificate from a mounted directory, not a fixed host path.

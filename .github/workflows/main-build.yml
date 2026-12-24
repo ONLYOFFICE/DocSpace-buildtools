@@ -129,7 +129,7 @@ jobs:
       fail-fast: false
       matrix:
         branch: ${{ fromJson(needs.prepare.outputs.branches) }}
-        service: [dotnet, node, java, standalone]
+        service: [dotnet, node, standalone]
     steps:
       # The build commands come from the built buildtools commit (.github/scripts/docker-build.sh),
       # so DocSpace Secure Rebuild later builds a release exactly as it was built here
