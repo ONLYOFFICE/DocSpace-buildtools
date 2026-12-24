@@ -47,7 +47,6 @@ RES_APP_INSTALLED="is already installed"
 RES_CHECK_PORTS="Please make sure that the ports are free."
 RES_INSTALL_SUCCESS="Thank you for installing ${product_name}."
 RES_QUESTIONS="In case you have any questions contact us via http://support.onlyoffice.com or visit our forum at http://community.onlyoffice.com"
-RES_MARIADB="To continue the installation, you need to remove MariaDB"
 
 # These three are not taken from the environment
 INSTALLATION_TYPE="enterprise"
@@ -102,7 +101,7 @@ while [ "$1" != "" ]; do
         # An unknown parameter becomes an error in the next release
         -*=* ) echo "Warning: unknown parameter ${1%%=*} is ignored" >&2 ;;
         # Its value is skipped too, or a secret that starts with - would be printed as one more parameter. The name of the next parameter is not a value
-        -* ) echo "Warning: unknown parameter $1 is ignored" >&2; case $2 in [!-]* | *[!a-z_?-]* ) shift ;; esac ;;
+        -* ) echo "Warning: unknown parameter $1 is ignored" >&2; case $2 in '-?' ) ;; [!-]* | *[!a-z_-]* ) shift ;; esac ;;
     esac
     shift
 done
@@ -129,6 +128,7 @@ load_part() {
 }
 
 load_part common/lib.sh
+load_part common/rabbitmq.sh
 
 validate_choice --installationtype "${INSTALLATION_TYPE}" community developer enterprise
 validate_bool --update "${UPDATE}"
@@ -162,15 +162,10 @@ load_part common/swap.sh
 load_part common/docs-db.sh
 load_part common/rpm.sh
 load_part common/preserve-docs.sh
+load_part common/mysql.sh
 
 prepare_docs_install
-if [ "${UPDATE}" != "true" ] || [ "${PRODUCT_INSTALLED}" = "false" ] || [ "${RESUME_DOCS_INSTALL}" = "true" ]; then
-    get_required_ports
-    prepare_docs_nginx
-    check_ports
-    # Product configuration may adjust the Docs binding after these checks.
-    DOCS_RECONFIGURED=true
-fi
+claim_required_ports
 
 load_part install-RedHat/install-preq.sh
 load_part install-RedHat/install-app.sh

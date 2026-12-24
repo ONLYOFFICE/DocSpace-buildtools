@@ -38,14 +38,10 @@
 
 set -e
 
-# The entry scripts of earlier releases do not load the shared helpers
-declare -F die >/dev/null || { echo "Error: a new version of the installer was released, download it again and start it" >&2; exit 1; }
+# The entry scripts of earlier releases do not load all the shared helpers
+declare -F limit_rabbitmq_to_loopback >/dev/null || { echo "Error: a new version of the installer was released, download it again and start it" >&2; exit 1; }
 
-echo "
-#######################################
-#  UNINSTALL ${product_name}
-#######################################
-"
+print_title "UNINSTALL ${product_name}"
 
 mapfile -t PACKAGES_TO_UNINSTALL < <(rpm -qa --qf '%{NAME}\n' | grep -E "^(${package}|${legacy_product})(-|$)" || true)
 if [ "${#PACKAGES_TO_UNINSTALL[@]}" -eq 0 ] \
@@ -111,14 +107,7 @@ if [ "${KEEP_DOCS}" = true ]; then
     restore_docs_data_access "/etc/${package_sysname}/documentserver/nginx/ds.conf" || exit 1
 fi
 [ "${REMOVE_RESULT}" -eq 0 ] || exit "${REMOVE_RESULT}"
-# The loopback-only RabbitMQ settings of setup_rabbitmq outlive the RabbitMQ package, and the epmd override breaks the next RabbitMQ installed without them
-if ! rpm -q rabbitmq-server >/dev/null 2>&1; then
-    rm -f /etc/systemd/system/epmd.socket.d/apps.conf /etc/rabbitmq/apps_erl_inetrc
-    rmdir /etc/systemd/system/epmd.socket.d 2>/dev/null || true
-    [ ! -f /etc/rabbitmq/rabbitmq-env.conf ] || sed -i '/^[[:space:]]*\(export[[:space:]]\+\)\?ERL_\(EPMD_ADDRESS\|INETRC\)=/d; /inet_dist_use_interface/d' /etc/rabbitmq/rabbitmq-env.conf
-    [ ! -f /etc/rabbitmq/rabbitmq.conf ] || sed -i '/^[[:space:]]*listeners\.tcp\.1[[:space:]]*=[[:space:]]*127\.0\.0\.1:[0-9]\+[[:space:]]*$/d' /etc/rabbitmq/rabbitmq.conf
-    systemctl daemon-reload
-fi
+remove_rabbitmq_loopback_settings
 # MySQL leaves its databases and the log with their temporary root password behind, and a new installation cannot use them without their root password
 [ "${DELETE_MYSQL_DATA}" != true ] || rm -rf /var/lib/mysql /var/log/mysqld.log
 [ "${KEEP_DOCS}" = true ] || [ "${UNINSTALL_DEPENDENCIES}" != true ] || yum autoremove -y

@@ -38,16 +38,10 @@
 
 set -e
 
-# The entry scripts of earlier releases do not load the shared helpers
-declare -F die >/dev/null || { echo "Error: a new version of the installer was released, download it again and start it" >&2; exit 1; }
+# The entry scripts of earlier releases do not load all the shared helpers
+declare -F limit_rabbitmq_to_loopback >/dev/null || { echo "Error: a new version of the installer was released, download it again and start it" >&2; exit 1; }
 
-cat<<EOF
-
-#######################################
-#  CHECK PORTS
-#######################################
-
-EOF
+print_title "CHECK PORTS"
 
 get_required_ports() {
 	install_ss
@@ -103,4 +97,14 @@ check_ports() {
 		echo "$RES_CHECK_PORTS"
 		exit 1
 	fi
+}
+
+# Moves Docs off the ports that Apps needs and checks that they are free; an update of an installed Apps skips it, as Apps itself listens on them
+claim_required_ports() {
+	[ "${UPDATE}" != "true" ] || [ "${PRODUCT_INSTALLED}" = "false" ] || [ "${RESUME_DOCS_INSTALL}" = "true" ] || return 0
+	get_required_ports
+	prepare_docs_nginx
+	check_ports
+	# Product configuration may adjust the Docs binding after these checks.
+	DOCS_RECONFIGURED=true
 }
