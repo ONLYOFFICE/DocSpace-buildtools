@@ -67,6 +67,3 @@ addFilter(r'dangerous-command-in-%(pre|postun)')
 
 # Log rotation is handled by nlog
 addFilter(r'log-files-without-logrotate')
-
-# The JAR index (META-INF/INDEX.LIST) is ignored at run-time since JDK 18
-addFilter(r'jar-not-indexed')

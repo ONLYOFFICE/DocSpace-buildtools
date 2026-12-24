@@ -38,6 +38,9 @@
 
 set -e
 
+# The entry scripts of earlier releases do not load the shared helpers
+declare -F die >/dev/null || { echo "Error: a new version of the installer was released, download it again and start it" >&2; exit 1; }
+
 echo "
 #######################################
 #  UNINSTALL ${product_name}
@@ -97,11 +100,7 @@ remove_apps_packages() {
 
 # Restore the standalone Docs configuration before removing Apps.
 if [ "${KEEP_DOCS}" = true ]; then
-    if [ "${LOCAL_SCRIPTS}" = "true" ]; then
-        source common/preserve-docs.sh
-    else
-        source_remote_script common/preserve-docs.sh
-    fi
+    load_part common/preserve-docs.sh
 
     restore_docs_configuration "/etc/${package_sysname}/documentserver/nginx/ds.conf" || exit 1
 fi
@@ -122,7 +121,7 @@ if ! rpm -q rabbitmq-server >/dev/null 2>&1; then
 fi
 # MySQL leaves its databases and the log with their temporary root password behind, and a new installation cannot use them without their root password
 [ "${DELETE_MYSQL_DATA}" != true ] || rm -rf /var/lib/mysql /var/log/mysqld.log
-[ "${KEEP_DOCS}" = true ] || yum autoremove -y
+[ "${KEEP_DOCS}" = true ] || [ "${UNINSTALL_DEPENDENCIES}" != true ] || yum autoremove -y
 yum clean all
 
 rm -f -- "/etc/cron.weekly/${product}-renew-letsencrypt" "/etc/cron.weekly/${legacy_product}-renew-letsencrypt" \

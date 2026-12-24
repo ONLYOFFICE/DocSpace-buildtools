@@ -32,7 +32,7 @@ if containers or images:
     subprocess.run(db_command, shell=True)
 
     print("Remove docker contatiners 'Identity'")
-    identity_command = f"docker compose -f {os.path.join(docker_dir, 'identity.yml')} down --volumes"
+    identity_command = f"docker compose --env-file {os.path.join(docker_dir, '.env')} -f {os.path.join(docker_dir, 'build', 'dev', 'identity.dev.yml')} down --volumes"
     subprocess.run(identity_command, shell=True)
 
     print("Remove docker base images (onlyoffice/4testing-apps)")

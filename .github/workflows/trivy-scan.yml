@@ -108,7 +108,7 @@ jobs:
                ([.Results[]? | (.Secrets // [])[]] | length)] | @tsv'
           SUMMARY_TABLE=""; ANNOTATION=""; TOTAL=0; FAILED=0
 
-          for SERVICE in dotnet node java standalone; do
+          for SERVICE in dotnet node standalone; do
             # The standalone image is published without a per-service suffix.
             SUFFIX=$([ "$SERVICE" = standalone ] && echo "" || echo "-${SERVICE}")
             IMAGE="${REPO}/${DOCKER_IMAGE_PREFIX}${SUFFIX}:${DOCKER_TAG}"
