@@ -22,6 +22,7 @@ RECORDINGS = Path(os.environ.get("RECORDINGS_DIR", "/recordings"))
 TRACKS = Path(os.environ.get("TRACKS_DIR", "/tracks"))
 PEOPLE = RECORDINGS / ".people"
 WAIT = 45  # seconds for the tracks service to close its file after the recorder has left
+LEAVES = 20  # seconds a recorder may take to leave the meeting after its recording ended
 KEEP = 86400  # seconds after which what no recording took is deleted
 TITLE = "participant:"
 
@@ -74,17 +75,15 @@ def span(video):
 
 
 def started(part):
-    """When the part's sound began; `None` when its file does not say."""
-    if not (part / "done").exists():
-        # nothing is added to the directory after the file, until tracks-done.sh runs: "done" is then a moment away
-        return 0 if (part / "finalize.log").exists() else part.stat().st_mtime
+    """When the part's sound began, which the file says from its start; `None` when it does not."""
     created = tag(probe(part / "recording.mka")["format"], "creation_time")
     return datetime.datetime.fromisoformat(created.replace("Z", "+00:00")).timestamp() if created else None
 
 
 def own(meeting, began, ended):
     """The meeting's parts that belong to this recording. A meeting recorded twice in a row has those of the other
-    recording as well, which another recorder may still be writing or reading."""
+    recording as well. One part may belong to both: the sound goes on when the next recorder joins before this one
+    has left."""
     mine = []
     for part in parts_of(meeting):
         try:
@@ -127,7 +126,9 @@ def add(video, parts, people, began):
         subprocess.run(
             ["nice", "-n", "10", "ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(video), *inputs,
              "-map", "0:v", "-map", "0:a", *maps, "-c", "copy", *sum(([f"-c:a:{n}", "libopus"] for n in range(1, len(titles) + 1)), []),
-             "-ac:a", "1", "-b:a", "32k", "-compression_level", "0", *options, "-movflags", "+faststart", "-f", "mp4", str(out)],
+             "-ac:a", "1", "-b:a", "32k", "-compression_level", "0", *options,
+             # what was said after the recording ended is not in it either
+             "-t", about["format"]["duration"], "-movflags", "+faststart", "-f", "mp4", str(out)],
             check=True, timeout=1800,
         )  # fmt: skip
         shutil.copystat(video, out)
@@ -140,7 +141,9 @@ def add(video, parts, people, began):
 def tidy(meeting, parts, ended):
     """Deletes the sound this recording took and the meeting's list, and what no recording took in a day."""
     for part in parts:
-        shutil.rmtree(part, ignore_errors=True)
+        # one that went on after this recording is the next one's too, which deletes it
+        if 0 < mtime(part / "done") <= ended + LEAVES:
+            shutil.rmtree(part, ignore_errors=True)
     if meeting and not parts_of(meeting):
         # one written after this recording ended is of the next recording of the same meeting
         file = PEOPLE / f"{meeting}.json"
@@ -162,12 +165,11 @@ def main(directory):
             return
         began, ended = span(videos[0])
         until = time.time() + WAIT
-        while not (found := own(meeting, began, ended)) or not all((p / "done").exists() for p in found):
+        while not (parts := own(meeting, began, ended)) or not all((p / "done").exists() for p in parts):
             if time.time() > until:
                 break
             time.sleep(1)
-        # a file still being written is left out
-        parts = [p for p in found if (p / "done").exists()]
+        # a file still being written, for the next recording, has this one's sound by now
         print(f"{directory.name}: {add(videos[0], parts, people, began) if parts else 0} tracks of participants")
     finally:
         tidy(meeting, parts, ended)
