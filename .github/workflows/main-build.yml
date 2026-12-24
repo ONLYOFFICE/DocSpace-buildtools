@@ -31,7 +31,7 @@ on:
         default: false
         type: boolean
 
-  # Pushes do not start a build: cron-build.yml sends the changed branches on schedule
+  # Pushes do not start a build: cron-build.yml sends the changed branches at night, by day a build is started manually
   repository_dispatch:
     types:
       - cron-trigger-action

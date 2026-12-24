@@ -2,7 +2,6 @@ name: Trigger Build [Cron]
 
 on:
   schedule:
-    - cron: '0 8,11,14,17 * * *' # Only the branches changed since the previous run
     - cron: '0 20 * * *' # Every day at 20:00 UTC
 
 permissions:
@@ -11,8 +10,6 @@ permissions:
 jobs:
   trigger-builds:
     runs-on: ubuntu-latest
-    env:
-      NIGHTLY: ${{ github.event.schedule == '0 20 * * *' }} # Same string as the cron above
     steps:
       - name: Check out the code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -38,7 +35,7 @@ jobs:
 
       - name: Find Changed Branches
         id: changed-branches
-        continue-on-error: ${{ env.NIGHTLY == 'true' }} # Then the nightly run builds all branches
+        continue-on-error: true # Then all branches are built
         env:
           GH_TOKEN: ${{ secrets.TOKEN }}
           BRANCHES: ${{ steps.list-branches.outputs.branches }}
@@ -62,11 +59,9 @@ jobs:
           touch built-sources.txt
           grep -vxFf built-sources.txt sources.txt | sed 's|.*refs/heads/||' > changed.txt
 
-          # At night a branch without changes is built again if its last scheduled build did not succeed
-          if [ "${NIGHTLY}" = true ]; then
-            gh run list --repo "${GITHUB_REPOSITORY}" --workflow main-build.yml --event repository_dispatch --limit 100 --json conclusion,displayTitle \
-              --jq '[.[] | {conclusion, branch: (.displayTitle | split("] ")[1] // "" | split(" ")[])}] | unique_by(.branch)[] | select(.conclusion | IN("", "success") | not) | .branch' >> changed.txt
-          fi
+          # A branch without changes is built again if its last scheduled build did not succeed
+          gh run list --repo "${GITHUB_REPOSITORY}" --workflow main-build.yml --event repository_dispatch --limit 100 --json conclusion,displayTitle \
+            --jq '[.[] | {conclusion, branch: (.displayTitle | split("] ")[1] // "" | split(" ")[])}] | unique_by(.branch)[] | select(.conclusion | IN("", "success") | not) | .branch' >> changed.txt
 
           CHANGED=$(grep -xFf <(tr ' ' '\n' <<< "${BRANCHES}") changed.txt | sort -u | xargs)
           mv sources.txt built-sources.txt
@@ -76,7 +71,7 @@ jobs:
       - name: Dispatch Action main build
         env:
           GH_TOKEN: ${{ secrets.TOKEN }}
-          # All branches when the search for changes failed at night
+          # All branches when the search for changes failed
           BRANCHES: ${{ steps.changed-branches.outcome == 'failure' && steps.list-branches.outputs.branches || steps.changed-branches.outputs.branches }}
         run: |
           # One run per branch, so a failure in one branch does not cancel the others
@@ -87,7 +82,6 @@ jobs:
           done
 
       - name: Dispatch Action build packages
-        if: env.NIGHTLY == 'true'
         env:
           GH_TOKEN: ${{ secrets.TOKEN }}
           WORKFLOW_FILE: build_packages.yml
