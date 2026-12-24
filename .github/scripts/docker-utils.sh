@@ -101,7 +101,9 @@ compose_args() {
 
 # The 4testing images carry the builds of every branch, so a release or hotfix branch takes the newest build of its own version
 branch_docker_tag() {
-  local VERSION TOKEN TAG
+  local VERSION TOKEN TAG IMAGE=4testing-apps-api
+  # The standalone image is published on its own, and -api is the last tagged of the service images, so each mode follows its own image
+  [[ "${1:-}" != *standalone* ]] || IMAGE=4testing-apps
   VERSION=$(grep -oP '^(release|hotfix)/v\K[0-9]+\.[0-9]+\.[0-9]+' <<< "${GITHUB_REF_NAME:-}" || true)
   [ -n "$VERSION" ] || return 0
   # The credentials and the token reach jq and curl through the environment and pipes, so no process gets them as arguments
@@ -110,9 +112,9 @@ branch_docker_tag() {
   # Docker Hub lists ordering=last_updated newest first (unlike the DRF convention; -last_updated is oldest first), so the latest build is on the first page
   TAG=$({ [ -z "$TOKEN" ] || printf 'Authorization: JWT %s\n' "$TOKEN"; } \
     | curl -fsS --retry 3 --max-time 30 -H @- \
-      "https://hub.docker.com/v2/repositories/onlyoffice/4testing-apps/tags?page_size=100&ordering=last_updated&name=${VERSION}." \
+      "https://hub.docker.com/v2/repositories/onlyoffice/${IMAGE}/tags?page_size=100&ordering=last_updated&name=${VERSION}." \
     | jq -r '.results[].name' | grep -E "^${VERSION//./\\.}\.[0-9]+$" | sort -V | tail -n 1 || true)
-  [ -n "$TAG" ] || { echo "::error::No 4testing-apps image tag for ${VERSION}." >&2; return 1; }
+  [ -n "$TAG" ] || { echo "::error::No ${IMAGE} image tag for ${VERSION}." >&2; return 1; }
   echo "$TAG"
 }
 
@@ -127,7 +129,7 @@ run_installer() {
   [ "${IS_4TESTING:-true}" != "false" ] && \
     INSTALL_ARGS+=(-s 4testing- -un "$DOCKERHUB_USERNAME_PAT" -p "$DOCKERHUB_TOKEN_PAT")
   if [ "${IS_4TESTING:-true}" != "false" ] && [ -z "${DOCKER_TAG:-}" ]; then
-    DOCKER_TAG=$(branch_docker_tag) || exit 1
+    DOCKER_TAG=$(branch_docker_tag "$*") || exit 1
     [ -n "$DOCKER_TAG" ] && echo "4testing image tag of ${GITHUB_REF_NAME}: ${DOCKER_TAG}"
   fi
   [ -n "${DOCKER_TAG:-}" ] && INSTALL_ARGS+=(-dsv "$DOCKER_TAG")
