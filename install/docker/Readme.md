@@ -35,12 +35,13 @@ install/docker/
 │   ├── Dockerfile.ffvideo    #   ffmpeg helper image
 │   ├── build.hcl             #   buildx bake definition (multi-arch)
 │   ├── build.yml             #   compose build definition
+│   ├── meet-chat-layout.sh   #   settings of the meetings and the chat for the standalone image
 │   ├── entrypoints/          #   scripts COPY'd into images at build time
 │   │   ├── docker-entrypoint.py
 │   │   ├── docker-identity-entrypoint.sh
 │   │   ├── docker-migration-entrypoint.sh
 │   │   ├── docker-healthchecks-entrypoint.sh
-│   │   ├── docker-standalone-entrypoint.sh
+│   │   ├── docker-standalone-entrypoint.sh / standalone-meet-chat.sh / run-with-settings.sh / migrate-and-run.sh
 │   │   ├── docker-bin-share-entrypoint.sh / docker-wait-bin-share-entrypoint.sh
 │   │   └── prepare-nginx-router.sh
 │   ├── dev/                  #   local-dev-only Compose overlays (build/build.backend.docker.py)
@@ -51,7 +52,7 @@ install/docker/
 │   │   └── identity.dev.yml      #   ASC.Identity from the local build
 │   └── supervisor/            #   supervisor configs baked into images
 │       ├── stack/                 #   apps-stack.yml services (dotnet/node)
-│       └── standalone.conf        #   standalone image
+│       └── standalone*.conf       #   standalone image, its optional meetings and chat
 └── standalone/               # single-container (standalone) stack
 ```
 
@@ -171,6 +172,8 @@ docker compose \
 ```
 
 ### Meetings and team chat (optional)
+
+The standalone image has both inside, see [its README](standalone/README.md#meetings-and-team-chat-optional).
 
 `meet.yml` runs each portal's meetings under `/meet/` and `chat.yml` its team
 chat under `/chat/`, on the portal's own host; a portal registers itself in

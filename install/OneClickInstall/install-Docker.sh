@@ -345,7 +345,7 @@ uninstall() {
             [ "${RESTORE_DOCS}" != true ] || return 1
         }
         if [[ "${REMOVE_DATA_SERVICES,,}" =~ ^(y|yes)$ ]]; then
-            # Meetings and chat data that a switch to standalone keeps; docker-compose.yml does not declare these volumes
+            # Data of meetings and chat, also when they are off now or came from another mode: docker-compose.yml does not declare all of it
             docker volume rm -f "${COMPOSE_PROJECT_NAME:-$PACKAGE_SYSNAME}"_{postgres_data,chat_files,meet_keys,meet_config,meet_recordings,meet_transcripts,meet_tracks,meet_models} >/dev/null
         fi
     else
@@ -648,16 +648,26 @@ check_ports () {
 	check_meet_port
 }
 
-# The meetings' media port, a UDP one: checked while the meetings are not installed yet, also on a portal's update
+# The meetings' media port, a UDP one: checked unless a running container of ours has it, also on a portal's update
 check_meet_port () {
-	if [ "${INSTALL_MEET}" = "true" ] && [ -z "$(docker ps -aq -f "name=^${PACKAGE_SYSNAME}-meet$" 2>/dev/null)" ]; then
+	if [ "${INSTALL_MEET}" = "true" ] && \
+		! { docker port "${PACKAGE_SYSNAME}-meet"; docker port "${PACKAGE_SYSNAME}-${PRODUCT}"; } 2>/dev/null | grep -q "/udp -> .*:${MEET_PORT:-10000}$"; then
 		if is_macos; then
 			CHECK_RESULT=$(netstat -an | awk '$1 ~ /^udp/ {print $4}' | { grep "\.${MEET_PORT:-10000}$" || true; })
 		else
 			CHECK_RESULT=$(netstat -lnu | awk '{print $4}' | { grep ":${MEET_PORT:-10000}$" || true; })
 		fi
 		if [[ $CHECK_RESULT != "" ]]; then
-			echo "The following UDP Port must be available for the meetings: ${MEET_PORT:-10000}"
+			# The default gives way and stays undecided; chosen or installed meetings stop the run before it changes anything
+			if [ "${MEET_ENABLED}" != "true" ]; then
+				echo "Note: UDP port ${MEET_PORT:-10000} is in use, so the meetings stay off; turn them on with --installmeet true --meetport <port>."
+				INSTALL_MEET="false"
+				return 0
+			fi
+			echo "The following UDP Port must be available for the meetings: ${MEET_PORT:-10000}. Free it or choose another one with --meetport <port>."
+			# In the other modes "false" leaves a container of the meetings, and the next run would turn them on again
+			{ [ "${DEPLOYMENT_MODE}" != "standalone" ] && [ -n "$(docker ps -aq -f "name=^${PACKAGE_SYSNAME}-meet$" 2>/dev/null)" ]; } || \
+				echo "To go on without the meetings, run with --installmeet false."
 			exit 1
 		fi
 	fi
@@ -1085,13 +1095,13 @@ download_files () {
 check_staged_files () {
 	local BASE_DIR="${STAGING_DIR}"
 
+	save_meet_chat_params
+
 	check_docker_image
 
 	services_check_connection
 
 	save_common_params
-
-	save_meet_chat_params
 }
 
 # Shared by all deployment modes; a repeated run after an interrupted one reads them from .env, as the containers may be gone by then
@@ -1376,7 +1386,7 @@ setup_dashboards_index_pattern () {
 }
 
 # Meetings (meet.yml) and the team chat (chat.yml): optional services under /meet/ and /chat/ of every portal host.
-# Without --installmeet / --installchat an update keeps what is installed and a new installation has neither.
+# Without --installmeet / --installchat an update keeps the choice; a new installation has both in standalone and neither in the other modes.
 uuid_lower () {
 	if [ -r /proc/sys/kernel/random/uuid ]; then
 		cat /proc/sys/kernel/random/uuid
@@ -1393,19 +1403,41 @@ MEET_CHAT_PARAMS=(DOCSPACE_DEPLOYMENT_ID POSTGRES_HOST POSTGRES_PORT POSTGRES_US
 	MEET_TRANSCRIPTS_MAX_MB MEET_TRANSCRIPTS_DISK_MB MEET_TRANSCRIBER_MAX_MINUTES MEET_TRANSCRIBER_LANGUAGE MEET_TRANSCRIBER_CPUS MEET_TRANSCRIBER_MEMORY MEET_TRANSCRIBER_MODELS_URL
 	MEET_GATE_APP_PASSWORD MEET_GATE_ADMIN_PASSWORD CHAT_APP_DATABASE_PASSWORD CHAT_ADMIN_DATABASE_PASSWORD CHAT_ADMIN_TOKEN)
 
+# <meet|chat>: a container of its own, or MEET_ENABLED/CHAT_ENABLED of the standalone container.
+# .env keeps the two in every mode and answers when the containers are missing: a repeated run after a failed update or switch must not turn them off.
+is_meet_chat_installed () {
+	[ -n "$(docker ps -aq -f "name=^${PACKAGE_SYSNAME}-$1$" 2>/dev/null)" ] || \
+		[ "$(get_env_parameter "${1^^}_ENABLED" "${PACKAGE_SYSNAME}-${PRODUCT}")" = "true" ]
+}
+
+# <MEET|CHAT>: INSTALL_* where no flag sets it, and *_ENABLED for .env: true, "" for off, nothing while it is not decided.
+# Standalone has both inside its container and turns them on unless they are off; the other modes only keep what is installed.
+set_meet_chat_choice () {
+	local INSTALL="INSTALL_$1" ENABLED="$1_ENABLED" SAVED=""
+	if grep -qs "^[[:space:]]*${ENABLED}=" "${BASE_DIR}/.env"; then
+		[ "$(get_env_parameter "${ENABLED}")" = "true" ] && SAVED="true" || SAVED='""'
+	fi
+	[ "${!INSTALL}" != "false" ] || SAVED='""'
+	if [ "${DEPLOYMENT_MODE}" = "standalone" ]; then
+		# No image of their own to pull there
+		[ "${!INSTALL}" != "pull" ] || printf -v "${INSTALL}" '%s' ""
+		# Not decided until the image is there, see decide_standalone_meet_chat
+		if [ -z "${!INSTALL}${SAVED}" ] && ! is_meet_chat_installed "${1,,}"; then
+			printf -v "${INSTALL}" "true"
+			printf -v "${ENABLED}" '%s' ""
+			return 0
+		fi
+	fi
+	[ -n "${!INSTALL}" ] || printf -v "${INSTALL}" "$(is_meet_chat_installed "${1,,}" && echo true || echo false)"
+	[ "${!INSTALL}" != "true" ] || SAVED="true"
+	printf -v "${ENABLED}" '%s' "${SAVED}"
+}
+
 set_meet_chat_params () {
 	local NAME
-	if [ -z "${INSTALL_MEET}" ]; then
-		INSTALL_MEET=$([ -n "$(docker ps -aq -f "name=^${PACKAGE_SYSNAME}-meet$" 2>/dev/null)" ] && echo true || echo false)
-	fi
-	if [ -z "${INSTALL_CHAT}" ]; then
-		INSTALL_CHAT=$([ -n "$(docker ps -aq -f "name=^${PACKAGE_SYSNAME}-chat$" 2>/dev/null)" ] && echo true || echo false)
-	fi
-	if [ "${DEPLOYMENT_MODE}" = "standalone" ] && { [ "${INSTALL_MEET}" != "false" ] || [ "${INSTALL_CHAT}" != "false" ]; }; then
-		echo "Note: meetings and chat are not available in --deployment-mode standalone; --installmeet/--installchat are ignored, the data of installed ones is kept."
-		INSTALL_MEET="false"
-		INSTALL_CHAT="false"
-	fi
+	INSTALL_MEET_GIVEN="${INSTALL_MEET}" INSTALL_CHAT_GIVEN="${INSTALL_CHAT}"
+	set_meet_chat_choice MEET
+	set_meet_chat_choice CHAT
 
 	# An address given for this run wins over the portal's domain, the saved one is only a fallback
 	MEET_PUBLIC_URL_GIVEN="${MEET_PUBLIC_URL}"
@@ -1441,21 +1473,38 @@ set_meet_chat_params () {
 	fi
 }
 
+# Turns meetings and chat on inside the standalone container; the other modes only read it back, see set_meet_chat_choice
+save_enabled_meet_chat () {
+	local NAME
+	for NAME in MEET_ENABLED CHAT_ENABLED; do
+		# An empty value means off, so what is not decided is commented out. The line keeps its place, MEET_HOST_PORT below reads it
+		if [ -n "${!NAME}" ]; then
+			sed -i "s/^\(\s*\)#${NAME}=/\1${NAME}=/" "${BASE_DIR}/.env"
+			reconfigure "${NAME}" "${!NAME}"
+		else
+			sed -i "s/^\(\s*\)${NAME}=/\1#${NAME}=/" "${BASE_DIR}/.env"
+		fi
+	done
+}
+
 # Writes the kept settings to the staged .env in every mode, also when this run does not touch meetings and chat
 save_meet_chat_params () {
 	local NAME PORT_SUFFIX=""
+	save_enabled_meet_chat
 	# Empty until meetings or chat are installed for the first time
 	[ -n "${DOCSPACE_DEPLOYMENT_ID}" ] || return 0
 	if [ "${INSTALL_MEET}" = "true" ]; then
 		[ "${EXTERNAL_PORT_HTTPS:-443}" = "443" ] || PORT_SUFFIX=":${EXTERNAL_PORT_HTTPS}"
-		# The meeting server's own address is the portal's: its meetings are served under /meet/ of the portal's host
-		[ -n "${MEET_PUBLIC_URL_GIVEN}" ] || [ -z "${APP_DOMAIN_PORTAL}" ] || MEET_PUBLIC_URL="https://${APP_DOMAIN_PORTAL}${PORT_SUFFIX}"
+		# The meeting server's own address is the portal's: its meetings are served under /meet/ of the portal's host.
+		# The first domain of a wildcard certificate can be the wildcard itself.
+		[ -n "${MEET_PUBLIC_URL_GIVEN}" ] || [ -z "${APP_DOMAIN_PORTAL}" ] || MEET_PUBLIC_URL="https://${APP_DOMAIN_PORTAL#\*.}${PORT_SUFFIX}"
 		MEET_PUBLIC_URL="${MEET_PUBLIC_URL:-https://localhost}"
 	fi
 	for NAME in "${MEET_CHAT_PARAMS[@]}"; do
 		reconfigure "${NAME}" "${!NAME}"
 	done
-	reconfigure MEET_CONFIG_SUM "$(cat "${BASE_DIR}"/config/meet/*.* | cksum | tr -d '[:space:]')"
+	# Standalone has these files inside its image
+	[ "${DEPLOYMENT_MODE}" = "standalone" ] || reconfigure MEET_CONFIG_SUM "$(cat "${BASE_DIR}"/config/meet/*.* | cksum | tr -d '[:space:]')"
 	# reconfigure leaves the default of .env (true) where there is no value
 	[ -n "${MEET_TRANSCRIPTS}" ] || sed -i "s~^\(\s*MEET_TRANSCRIPTS=\).*~\1~" "${BASE_DIR}/.env"
 }
@@ -1534,13 +1583,57 @@ install_meet_chat () {
 		elif [ -n "$(docker ps -aq -f "name=^${PACKAGE_SYSNAME}-meet-tracks$")" ]; then
 			${DOCKER_COMPOSE} -f "${BASE_DIR}/meet-tracks.yml" down
 		fi
+	fi
+
+	print_meet_chat_notes
+}
+
+# An image older than this installer (--appsversion) has neither meetings nor chat: .env keeps what was chosen, and the default stays undecided
+decide_standalone_meet_chat () {
+	local FOUND
+	[[ "${INSTALL_PRODUCT} ${INSTALL_MEET} ${INSTALL_CHAT}" = true*true* ]] || return 0
+	FOUND="$(docker run --rm --user 0 --entrypoint sh "$(get_env_parameter "REGISTRY")${IMAGE_NAME}:${DOCKER_TAG}" -c '[ ! -d /app/onlyoffice/template/meet ] || echo both')" || exit 1
+	if [ "${FOUND}" != "both" ]; then
+		echo "Note: this version of ${PRODUCT_NAME} has no meetings and chat."
+		INSTALL_MEET="false" INSTALL_CHAT="false"
+		# Nothing listens on the media port; the next run takes the line from the new .env again
+		sed -i 's~^\(\s*MEET_HOST_PORT=\).*~\1~' "${BASE_DIR}/.env"
+		return 0
+	fi
+	[ "${INSTALL_MEET}" != "true" ] || MEET_ENABLED="true"
+	[ "${INSTALL_CHAT}" != "true" ] || CHAT_ENABLED="true"
+	save_enabled_meet_chat
+}
+
+# The portal starts without a meetings or chat program that fails, so the installer asks each of them itself
+check_standalone_meet_chat () {
+	local CHECK CHECKS=() DEADLINE=$((SECONDS + 90)) ASK="curl -fs -o /dev/null --max-time 5 http://127.0.0.1"
+	[ "${INSTALL_CHAT}" != "true" ] || CHECKS+=("${ASK}:5180/readyz")
+	# meet-focus has no address to ask, so supervisor tells whether it runs
+	[ "${INSTALL_MEET}" != "true" ] || CHECKS+=("${ASK}:5184/healthz" "${ASK}:5280/health" "${ASK}:5185/about/health" "supervisorctl status meet-focus | grep -q ' RUNNING '")
+	for CHECK in "${CHECKS[@]}"; do
+		until docker exec "${CONTAINER_NAME}" sh -c "${CHECK}"; do
+			if [ "${SECONDS}" -ge "${DEADLINE}" ]; then
+				echo "Error: meetings or chat did not start; check 'docker exec ${CONTAINER_NAME} supervisorctl status' and the logs in /var/log/supervisor of the container." >&2
+				START_FAILED="true"
+				return 0
+			fi
+			sleep 3
+		done
+	done
+}
+
+print_meet_chat_notes () {
+	if [ "${INSTALL_MEET}" = "true" ]; then
 		if [[ ! "${MEET_PUBLIC_URL}" =~ ^https:// ]] || [[ "${MEET_PUBLIC_URL}" = "https://localhost" ]]; then
 			echo "Note: meetings need the portal on HTTPS (camera and microphone); set it up with ${BASE_DIR}/config/${PRODUCT}-ssl-setup and run the update."
 		fi
 		echo "Note: open UDP port ${MEET_PORT} in the firewall for the meetings' media."
+		[ "${DEPLOYMENT_MODE}" != "standalone" ] || [ "${MEET_RECORDING}" != "true" ] || echo "Note: recording on the server and transcripts are not available in --deployment-mode standalone."
 	fi
-
-	echo "Turn on the plugins \"Meet\" and \"Chat\" in the portal: Developer Tools > Plugin SDK."
+	if [ "${INSTALL_MEET}" = "true" ] || [ "${INSTALL_CHAT}" = "true" ]; then
+		echo "Turn on the plugins \"Meet\" and \"Chat\" in the portal: Developer Tools > Plugin SDK."
+	fi
 }
 
 # replace_files makes config/ anew, and a router this run did not recreate (the same version) still has the deleted
@@ -1765,6 +1858,9 @@ dump_databases () {
 teardown_previous_deployment_mode () {
 	echo "Switching deployment mode from ${CURRENT_DEPLOYMENT_MODE} to ${DEPLOYMENT_MODE}; removing the previous app layer (MySQL/OpenSearch/Document Server are kept)..."
 
+	# An interrupted switch leaves neither the containers nor the new .env
+	[ ! -f "${BASE_DIR}/.env" ] || save_enabled_meet_chat
+
 	local TARGET_DEPLOYMENT_MODE="${DEPLOYMENT_MODE}"
 	DEPLOYMENT_MODE="${CURRENT_DEPLOYMENT_MODE}"
 	select_deployment_mode
@@ -1792,7 +1888,7 @@ teardown_previous_deployment_mode () {
 		[ -f "${BASE_DIR}/rabbitmq.yml" ] && ${DOCKER_COMPOSE} -f "${BASE_DIR}/rabbitmq.yml" down
 		[ -f "${BASE_DIR}/fluent.yml" ] && [ -f "${BASE_DIR}/dashboards.yml" ] && \
 			${DOCKER_COMPOSE} -f "${BASE_DIR}/fluent.yml" -f "${BASE_DIR}/dashboards.yml" down
-		# The standalone router has no routes to meetings and chat; their volumes stay for a switch back
+		# The same for meetings and chat; postgres is started again by docker-compose.yml with the same volume
 		local OPTIONAL_SERVICE
 		for OPTIONAL_SERVICE in meet-recorder meet-tracks meet chat postgres; do
 			[ -f "${BASE_DIR}/${OPTIONAL_SERVICE}.yml" ] && ${DOCKER_COMPOSE} -f "${BASE_DIR}/${OPTIONAL_SERVICE}.yml" down
@@ -1818,22 +1914,31 @@ standalone_compose_profiles () {
 	[[ -z ${MYSQL_HOST} ]] && [ "$INSTALL_MYSQL_SERVER" != "false" ] && PROFILES+=(mysql)
 	[[ -z ${ELK_HOST} ]] && [ "$INSTALL_ELASTICSEARCH" != "false" ] && PROFILES+=(opensearch)
 	{ [ "${DOCUMENT_SERVER_ATTACHED}" = "true" ] || { [[ -z ${DOCUMENT_SERVER_HOST} ]] && [ "$INSTALL_DOCUMENT_SERVER" != "false" ]; }; } && PROFILES+=(docs)
+	# "pull" by a flag downloads the image also while both are off
+	[[ -z ${POSTGRES_HOST} ]] && { [[ "${INSTALL_MEET} ${INSTALL_CHAT}" = *true* ]] || [[ "${INSTALL_PRODUCT} ${INSTALL_MEET_GIVEN} ${INSTALL_CHAT_GIVEN}" = pull*pull* ]]; } && PROFILES+=(postgres)
 	(IFS=,; echo "${PROFILES[*]}")
 }
 
 install_standalone () {
-	sed -i "s~^\(\s*COMPOSE_PROFILES=\).*~\1$(standalone_compose_profiles)~" "${BASE_DIR}/.env"
+	local PROFILES
+	if [ "$INSTALL_PRODUCT" == "true" ] && [ "${UPDATE}" = "true" ]; then
+		LOCAL_CONTAINER_TAG="$(docker inspect --format='{{index .Config.Image}}' "${CONTAINER_NAME}" 2>/dev/null | awk -F':' '{print $2}';)"
+		echo "Updating images from tag ${LOCAL_CONTAINER_TAG} to ${DOCKER_TAG}..."
+
+		if [ "$LOCAL_CONTAINER_TAG" != "$DOCKER_TAG" ]; then
+			compose_with_document_server_mounts "${COMPOSE_FILES[@]}" rm -sf "${PACKAGE_SYSNAME}-${PRODUCT}"
+			docker images --format "{{.Repository}}:{{.Tag}}" | grep -E "(^|/)${PACKAGE_SYSNAME}/[^/]+:${LOCAL_CONTAINER_TAG}$" | xargs -r docker rmi
+		fi
+	fi
+
+	# Downloads the new image, so only after the old one is removed; the profiles depend on it
+	decide_standalone_meet_chat
+	PROFILES=$(standalone_compose_profiles)
+	sed -i "s~^\(\s*COMPOSE_PROFILES=\).*~\1${PROFILES}~" "${BASE_DIR}/.env"
 
 	if [ "$INSTALL_PRODUCT" == "true" ]; then
-		if [ "${UPDATE}" = "true" ]; then
-			LOCAL_CONTAINER_TAG="$(docker inspect --format='{{index .Config.Image}}' "${CONTAINER_NAME}" 2>/dev/null | awk -F':' '{print $2}';)"
-			echo "Updating images from tag ${LOCAL_CONTAINER_TAG} to ${DOCKER_TAG}..."
-
-			if [ "$LOCAL_CONTAINER_TAG" != "$DOCKER_TAG" ]; then
-				compose_with_document_server_mounts "${COMPOSE_FILES[@]}" rm -sf "${PACKAGE_SYSNAME}-${PRODUCT}"
-				docker images --format "{{.Repository}}:{{.Tag}}" | grep -E "(^|/)${PACKAGE_SYSNAME}/[^/]+:${LOCAL_CONTAINER_TAG}$" | xargs -r docker rmi
-			fi
-		fi
+		# Compose leaves a container alone when its profile is not used any more: meetings and chat were turned off
+		[[ "${PROFILES}" = *postgres* ]] || COMPOSE_PROFILES="postgres" compose_with_document_server_mounts "${COMPOSE_FILES[@]}" rm -sf "${PACKAGE_SYSNAME}-postgres"
 
 		reconfigure GIT_BRANCH "${GIT_BRANCH}"
 		# A bundled or attached Docs calls back through the internal router; an external one needs a reachable URL.
@@ -1876,6 +1981,8 @@ install_standalone () {
 
 		chown_app_volumes || exit 1
 		finish_document_server_migration || exit 1
+		check_standalone_meet_chat
+		print_meet_chat_notes
 	elif [ "$INSTALL_PRODUCT" == "pull" ]; then
 		compose_with_document_server_mounts "${COMPOSE_FILES[@]}" pull
 	fi
@@ -1957,7 +2064,7 @@ check_docker_image () {
 	reconfigure DOCKER_TAG "${DOCKER_TAG}"
 	if [ "${OFFLINE_INSTALLATION}" != "false" ]; then
 		if [ "${DEPLOYMENT_MODE}" = "standalone" ]; then
-			[ "$INSTALL_PRODUCT" == "true" ] && offline_check_docker_image "${BASE_DIR}/docker-compose.yml"
+			[ "$INSTALL_PRODUCT" == "true" ] && COMPOSE_PROFILES="$(standalone_compose_profiles)" offline_check_docker_image "${BASE_DIR}/docker-compose.yml"
 		else
 			[ "$INSTALL_MYSQL_SERVER" == "true" ]       && offline_check_docker_image ${BASE_DIR}/db.yml
 			[ "$INSTALL_RABBITMQ" == "true" ]           && offline_check_docker_image ${BASE_DIR}/rabbitmq.yml

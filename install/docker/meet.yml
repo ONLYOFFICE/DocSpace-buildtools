@@ -72,29 +72,20 @@ services:
         condition: service_completed_successfully
       onlyoffice-meet-migrate:
         condition: service_completed_successfully
+    env_file: config/meet/meet.env
     environment:
       MEET_SERVICE: gate
       MEET_GATE_DATABASE_URL: postgresql://${MEET_GATE_ROLE_PREFIX:-gate}_app:${MEET_GATE_APP_PASSWORD}@${POSTGRES_HOST:-${POSTGRES_CONTAINER_NAME}}:${POSTGRES_PORT:-5432}/${MEET_GATE_DATABASE:-gate}
       MEET_GATE_ADMIN_DATABASE_URL: postgresql://${MEET_GATE_ROLE_PREFIX:-gate}_admin:${MEET_GATE_ADMIN_PASSWORD}@${POSTGRES_HOST:-${POSTGRES_CONTAINER_NAME}}:${POSTGRES_PORT:-5432}/${MEET_GATE_DATABASE:-gate}
-      MEET_GATE_AUTO_PROVISION: "true"
       MEET_GATE_DOCSPACE_API_BASE_URL: ${API_HOST}
       MEET_GATE_DOCSPACE_DEPLOYMENT_ID: ${DOCSPACE_DEPLOYMENT_ID}
-      MEET_GATE_SIGNING_KEY_ID: login-1
       MEET_GATE_SIGNING_KEY_FILE: /keys/meet/login.key
       MEET_GATE_PUBLIC_KEYS: login-1=/keys/meet/login.pub
-      MEET_GATE_SYSTEM_KEY_ID: system-1
       MEET_GATE_SYSTEM_KEY_FILE: /keys/meet/system.key
       MEET_GATE_SYSTEM_PUBLIC_KEYS: system-1=/keys/meet/system.pub
-      MEET_GATE_TOKEN_ISSUER: meet-gate
-      MEET_GATE_TOKEN_AUDIENCE: meet
       MEET_GATE_MEETING_URL: ${MEET_PUBLIC_URL}
       MEET_GATE_PORTAL_SCHEME: ${MEET_PORTAL_SCHEME}
       MEET_GATE_SIGNAL_API_URL: http://meet-web:5280
-      MEET_GATE_MUC_DOMAIN: muc.meet.jitsi
-      # a room's and a document's own meeting (the plugin meet), served on the portal's host
-      MEET_GATE_ROOM_MEETINGS: "true"
-      MEET_GATE_PORTAL_PATH: "true"
-      MEET_GATE_GUEST_START: "true"
       MEET_GATE_ROOM_NAME_KEY_FILE: /keys/meet/room-names.key
       # the recordings of meet-recorder.yml, saved into the portal with the session of the person who started them;
       # those nobody came back for are deleted after 7 days
@@ -139,6 +130,7 @@ services:
       onlyoffice-meet-gate:
         condition: service_started
         restart: true
+    env_file: config/meet/meet.env
     environment:
       TZ: UTC
       MEET_SERVICE: all${MEET_TRANSCRIPTS:+${MEET_TRANSCRIBER_TOKEN:+,transcriber}}
@@ -156,30 +148,17 @@ services:
       ENABLE_LETSENCRYPT: "0"
       JVB_PORT: ${MEET_PORT}
       JVB_ADVERTISE_IPS: ${MEET_PUBLIC_IP:-}
-      ENABLE_AUTH: "1"
-      AUTH_TYPE: jwt
-      JWT_APP_ID: meet-gate
-      JWT_ACCEPTED_ISSUERS: meet-gate
-      JWT_ACCEPTED_AUDIENCES: meet
       JWT_ASAP_KEYSERVER: http://meet-gate:8101/gate/v1/keys
-      # a token of one portal is refused in another portal's room: the tenant is the token's subject
-      JWT_ENABLE_DOMAIN_VERIFICATION: "true"
       JICOFO_ENABLE_AUTH: "1"
-      PROSODY_RESERVATION_ENABLED: "true"
       PROSODY_RESERVATION_REST_BASE_URL: http://meet-gate:8101/gate/v1/reservations
-      XMPP_CONFIGURATION: reservations_enable_max_occupants = true,reservations_skip_breakout_rooms = true
-      MAX_PARTICIPANTS: "500"
-      GLOBAL_MODULES: muc_end_meeting
+      # install/common/meet-chat/settings.sh reads XMPP_MODULES and XMPP_MUC_MODULES up to ${: keep them unquoted, the optional modules last
       # with recording, cws_identity names the person who started one, whose portal session saves it
       XMPP_MODULES: muc_size,persistent_lobby${MEET_RECORDING:+,cws_identity}
       # with transcripts, cws_tracks has each participant's sound sent to meet-tracks.yml while a recorder is in the meeting;
       # guests join under the name they give and wait in the meeting's lobby until a moderator lets them in; a
       # portal's people go straight in, and a meeting left without a moderator gets the portal's person who has been
       # in it longest
-      ENABLE_GUESTS: "1"
       XMPP_MUC_MODULES: token_affiliation,token_lobby_autostart,token_lobby_bypass,moderator_succession${MEET_TRANSCRIPTS:+${MEET_TRANSCRIBER_TOKEN:+,cws_tracks}}
-      # the guests and the recorder join without a token
-      XMPP_MUC_CONFIGURATION: token_verification_allowlist = { "guest.meet.jitsi"; "hidden.meet.jitsi" }
       GLOBAL_CONFIG: prosody_password_public_key_repo_url = "http://meet-gate:8101/gate/v1/system-keys"
       # recording on the server (meet-recorder.yml); the one into a file on the person's computer is then off
       ENABLE_RECORDING: ${MEET_RECORDING:-false}

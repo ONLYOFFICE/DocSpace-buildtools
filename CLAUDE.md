@@ -63,6 +63,7 @@ install/
       Dockerfile.ffvideo    — FFmpeg video processing
       build.hcl             — BuildX multi-arch config
       build.yml
+      meet-chat-layout.sh   — Lays out the settings of meetings and chat for the standalone image (from install/common/meet-chat/)
       .dockerignore
       entrypoints/          — Scripts COPY'd into images at build time:
         docker-entrypoint.py
@@ -70,6 +71,8 @@ install/
         docker-migration-entrypoint.sh
         docker-healthchecks-entrypoint.sh
         docker-standalone-entrypoint.sh
+        standalone-meet-chat.sh — meetings and chat inside the standalone image: settings and keys, sourced by the entrypoint above;
+                                supervisor starts their programs through migrate-and-run.sh / run-with-settings.sh
         docker-bin-share-entrypoint.sh / docker-wait-bin-share-entrypoint.sh
         prepare-nginx-router.sh
       dev/                  — Local-dev-only Compose overlays (build/build.backend.docker.py):
@@ -81,7 +84,7 @@ install/
       supervisor/           — Supervisor configs baked into images:
         stack/                — apps-stack.yml services (dotnet/node; dotnet runs the one ASC.Monolith process, port SERVICE_MONOLITH_PORT); start-after-migration.py starts
                                 ASC.Migration.Runner once MySQL is reachable, then the other services
-        standalone.conf       — standalone image
+        standalone.conf       — standalone image; standalone-meet.conf / standalone-chat.conf are added when MEET_ENABLED / CHAT_ENABLED is true
     config/                 — Mounted by the Compose files: apps-ssl-setup, mysql.cnf, fluent-bit.conf, nginx/ (proxy, router)
     standalone/             — Single-container (standalone) stack (own docker-compose.yml + config/apps-ssl-setup)
     apps.yml                — All ONLYOFFICE Apps services
@@ -96,7 +99,8 @@ install/
     meet.yml · chat.yml     — Optional meetings (/meet/) and team chat (/chat/) of the portals (--installmeet,
                               --installchat); their router routes (config/meet/router/, config/chat/router/) are
                               copied into config/nginx/services/, which apps.yml and apps-stack.yml mount into the
-                              router at /etc/nginx/includes/services/
+                              router at /etc/nginx/includes/services/. Their settings that do not depend on the containers are in
+                              config/meet/meet.env and config/chat/chat.env, the packages and the standalone image use the same files
     meet-recorder.yml       — Optional recording of the meetings on the server into their rooms (--meetrecording)
     meet-transcriber.yml    — Transcripts of videos on a machine of its own (--meettranscripts remote); by
                               default the meeting server's container makes them
@@ -117,7 +121,9 @@ install/
                               the function load_part, so a variable for other parts must not use declare, which keeps it there
   common/                   — Shared packaging: build-services.py/sh, build-linux-package.sh, changelog.sh,
                               packages-build.sh, plugins-build.sh, offline-self-extracting.sh, systemd/,
-                              product-configuration, product-ssl-setup (installed as apps-configuration / apps-ssl-setup)
+                              product-configuration, product-ssl-setup (installed as apps-configuration / apps-ssl-setup),
+                              meet-chat/ (addresses and paths of the meetings and the chat for the standalone image; settings.sh adds the
+                              settings they share with the containers)
   win/                      — Windows installer, installation in win/README.md: build/ (PowerShell:
                               build.ps1 runs the stages and holds the small ones, download.ps1, package.ps1, versions.ps1 the component versions;
                               lib/ helpers incl. configure-files.ps1 and build-openresty.ps1, which builds OpenResty from source

@@ -174,13 +174,13 @@ while [ "$1" != "" ]; do
             help_opt "--jwtsecret"           "<secret>"       "JWT secret key (default: random key)"
 
             echo
-            echo "MEETINGS AND CHAT (not in standalone mode; the portal needs HTTPS for meetings):"
-            help_opt "--installmeet"         "<true|false>"   "Install/update the portals' meetings under /meet/ (default: false, an update keeps what is installed)"
+            echo "MEETINGS AND CHAT (the portal needs HTTPS for meetings):"
+            help_opt "--installmeet"         "<true|false>"   "Install/update the portals' meetings under /meet/ (default: true in standalone, false in the other modes; an update keeps the choice)"
             help_opt "--meetport"            "<port>"         "UDP port of the meetings' media, open in the firewall (default: 10000)"
             help_opt "--meetpublicip"        "<ip[,ip]>"      "Public address(es) of the meetings' media behind NAT (default: found through STUN)"
             help_opt "--meetrecording"       "<true|false>"   "Record meetings on the server into their rooms; one at a time, about 2 CPUs and 2-4 GB (default: false, an update keeps it)"
             help_opt "--meettranscripts"     "<true|remote|false>" "Turn videos into text with own models: here (up to 2 CPUs and 4 GB) or on other machines (default: true, an update keeps it)"
-            help_opt "--installchat"         "<true|false>"   "Install/update the portals' team chat under /chat/ (default: false, an update keeps what is installed)"
+            help_opt "--installchat"         "<true|false>"   "Install/update the portals' team chat under /chat/ (default: true in standalone, false in the other modes; an update keeps the choice)"
 
             echo
             echo "DEPENDENCY SERVICES:"

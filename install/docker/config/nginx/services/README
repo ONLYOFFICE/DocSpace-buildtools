@@ -1,4 +1,4 @@
 # Router routes of the optional services: install-Docker.sh copies here the files of config/meet/router/ and
 # config/chat/router/ of the services that are installed. --installmeet false and --installchat false leave an
-# installed service and its routes as they are; to turn one off, remove its containers and run the update.
+# installed service and its routes as they are; to turn one off, remove its containers and run the update with that option.
 # The router mounts this folder at /etc/nginx/includes/services/ (apps.yml, apps-stack.yml).

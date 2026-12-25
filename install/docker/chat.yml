@@ -25,22 +25,13 @@ services:
     depends_on:
       onlyoffice-chat-migrate:
         condition: service_completed_successfully
+    env_file: config/chat/chat.env
     environment:
       CHAT_LISTEN: 0.0.0.0:8080
       CHAT_DATABASE_URL: postgresql://${CHAT_ROLE_PREFIX:-chat}_app:${CHAT_APP_DATABASE_PASSWORD}@${POSTGRES_HOST:-${POSTGRES_CONTAINER_NAME}}:${POSTGRES_PORT:-5432}/${CHAT_DATABASE:-chat}
-      CHAT_SESSION_ISSUER: onlyoffice-apps-chat
-      CHAT_SESSION_AUDIENCE: onlyoffice-chat
-      # one replica: its session key lives in memory, a restart only makes browsers fetch a new session
-      CHAT_SESSION_EPHEMERAL_KEY: "true"
       CHAT_DOCSPACE_API_BASE_URL: ${API_HOST}
       CHAT_DOCSPACE_DEPLOYMENT_ID: ${DOCSPACE_DEPLOYMENT_ID}
-      CHAT_DOCSPACE_AUTO_PROVISION_MEMBERS: "true"
-      # a portal gets a chat of its own on its first use
-      CHAT_DOCSPACE_AUTO_PROVISION_PORTALS: "true"
       CHAT_ADMIN_DATABASE_URL: postgresql://${CHAT_ROLE_PREFIX:-chat}_admin:${CHAT_ADMIN_DATABASE_PASSWORD}@${POSTGRES_HOST:-${POSTGRES_CONTAINER_NAME}}:${POSTGRES_PORT:-5432}/${CHAT_DATABASE:-chat}
-      # every portal host opens the socket
-      CHAT_WS_ALLOWED_ORIGINS: "*"
-      CHAT_WEB_BASE_PATH: /chat/
       # the control plane, private to the network: the meetings' gate sends invitations through it
       CHAT_ADMIN_LISTEN: 0.0.0.0:8081
       CHAT_ADMIN_TOKEN: ${CHAT_ADMIN_TOKEN}

@@ -10,6 +10,7 @@ The standalone deployment ships ONLYOFFICE Apps as a single-node, monolithic bui
 | **onlyoffice-document-server** | Document Server (editors) |
 | **onlyoffice-mysql-server** | MySQL database |
 | **onlyoffice-opensearch** | OpenSearch |
+| **onlyoffice-postgres** | PostgreSQL, only with meetings or the team chat |
 
 MySQL, OpenSearch and Document Server are each optional here (an external instance can replace the bundled one).
 
@@ -160,3 +161,36 @@ bash /app/onlyoffice/config/apps-ssl-setup --default
 
 
 Access ONLYOFFICE Apps at https://example.com/.
+
+---
+
+### Meetings and team chat (optional)
+
+The application container has both inside: each portal's meetings under `/meet/`
+and its team chat under `/chat/`, on the portal's own host. The OneClickInstall
+installer turns them on and does steps 1 and 2 below; `--installmeet false` /
+`--installchat false` turn them off. By hand they stay off until you:
+
+1. Set in `.env`:
+   - `MEET_ENABLED=true` and/or `CHAT_ENABLED=true`;
+   - `DOCSPACE_DEPLOYMENT_ID` (any UUID, kept for good) and `POSTGRES_PASSWORD`;
+   - for the meetings `MEET_PUBLIC_URL` (the portal's origin,
+     `https://example.com`) and the blank `MEET_*_PASSWORD`s;
+   - for the chat the blank `CHAT_*_PASSWORD`s (at least 16 characters) and
+     `CHAT_ADMIN_TOKEN`;
+   - `postgres` at the end of `COMPOSE_PROFILES`.
+2. `docker compose up -d`. The portal starts also when one of them does not:
+   `docker exec onlyoffice-apps supervisorctl status` shows the programs (`chat`
+   and `meet-*`), their logs are in `/var/log/supervisor` of the container.
+3. Turn on the plugins "Meet" and "Chat" in the portal: Developer
+   Tools > Plugin SDK.
+
+To turn one off, empty its `*_ENABLED` and run `docker compose up -d` again; the data stays.
+For your own PostgreSQL server leave `postgres` out of `COMPOSE_PROFILES` and see
+the [microservices README](../Readme.md#meetings-and-team-chat-optional).
+
+Meetings need the portal on HTTPS (camera and microphone) and the UDP port
+`MEET_PORT` (10000) open in the firewall; behind NAT set the public
+address in `MEET_PUBLIC_IP`, otherwise STUN finds it.
+
+Recording on the server and transcripts of videos are not available in this image.

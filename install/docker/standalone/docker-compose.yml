@@ -22,13 +22,7 @@ x-service: &x-service-base
     MYSQL_SSL_MODE: ${MYSQL_SSL_MODE:-none}
     # Empty on purpose: env_file passes the whole .env, and the application container has no use for the MySQL root password
     MYSQL_ROOT_PASSWORD: ""
-    # The same for the secrets of meetings and chat, which .env only keeps for a switch to another mode
-    POSTGRES_PASSWORD: ""
-    MEET_GATE_APP_PASSWORD: ""
-    MEET_GATE_ADMIN_PASSWORD: ""
-    CHAT_APP_DATABASE_PASSWORD: ""
-    CHAT_ADMIN_DATABASE_PASSWORD: ""
-    CHAT_ADMIN_TOKEN: ""
+    # The same for the secrets of recording and transcripts, which .env only keeps for a switch to another mode
     MEET_RECORDER_PASSWORD: ""
     MEET_TRANSCRIBER_TOKEN: ""
     MYSQL_DATABASE: ${MYSQL_DATABASE}
@@ -67,11 +61,16 @@ services:
       # Manual Compose installs use local storage; install-Docker.sh points this at its persistent Certbot directory so Apps sees the same renewal configuration.
       - ${LETSENCRYPT_CONFIG_DIR:-./config/nginx/ssl/letsencrypt}:/etc/letsencrypt
       - ./config/nginx/certs:/etc/nginx/certs:ro
+      # Meetings and chat: the same volumes as in meet.yml and chat.yml, so their data stays after a switch of the deployment mode
+      - ${VOLUMES_DIR:+${VOLUMES_DIR}/}meet_keys:/keys
+      - ${VOLUMES_DIR:+${VOLUMES_DIR}/}chat_files:/var/lib/onlyoffice-chat/files
       #- ${CONFIG_OVERRIDE}:/app/onlyoffice/config/appsettings.${INSTALLATION_TYPE}.json:ro
     ports:
       - "${EXTERNAL_PORT:-80}:80"
       - "${EXTERNAL_PORT_HTTPS:-443}:443"
-    # No fixed user: - the entrypoint needs root to fix up the app_data/log_data permissions it shares with onlyoffice-document-server (see fix-data-permissions.sh); every actual service still runs unprivileged via user=onlyoffice in supervisor/standalone.conf.
+      # Media of the meetings. While they are off it is a free port of 127.0.0.1: Compose has no optional ports
+      - "${MEET_HOST_PORT:-127.0.0.1:}:${MEET_PORT:-10000}/udp"
+    # No fixed user: - the entrypoint needs root to fix up the app_data/log_data permissions it shares with onlyoffice-document-server (see fix-data-permissions.sh); every actual service still runs unprivileged via user= in supervisor/standalone*.conf.
     cap_add:
       - SYS_NICE
     sysctls:
@@ -120,6 +119,27 @@ services:
       retries: 3
     volumes:
       - ${VOLUMES_DIR:+${VOLUMES_DIR}/}mysql_data:/var/lib/mysql
+
+  # Databases of the meetings and the team chat, the same service as in postgres.yml
+  onlyoffice-postgres:
+    profiles: ["postgres"]
+    image: ${REGISTRY}${POSTGRES_IMAGE_NAME}
+    container_name: ${POSTGRES_CONTAINER_NAME}
+    restart: always
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    expose:
+      - "5432"
+    healthcheck:
+      # Over TCP: the temporary server that runs the init script listens on the socket only
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    volumes:
+      - ${VOLUMES_DIR:+${VOLUMES_DIR}/}postgres_data:/var/lib/postgresql/data
+      - ./config/postgres:/docker-entrypoint-initdb.d:ro
 
   onlyoffice-opensearch:
     profiles: ["opensearch"]
@@ -205,6 +225,9 @@ volumes:
   ds_postgresql:
   webroot_path:
   mysql_data:
+  postgres_data:
+  chat_files:
+  meet_keys:
   os_data:
 
 networks:
