@@ -92,6 +92,15 @@ install/
     opensearch.yml          — OpenSearch
     identity.yml            — OAuth2 identity service
     ds.yml                  — ONLYOFFICE Document Server
+    postgres.yml            — Postgres with the databases of the optional meetings (gate) and team chat (chat)
+    meet.yml · chat.yml     — Optional meetings (/meet/) and team chat (/chat/) of the portals (--installmeet,
+                              --installchat); their router routes (config/meet/router/, config/chat/router/) are
+                              copied into config/nginx/services/, which apps.yml and apps-stack.yml mount into the
+                              router at /etc/nginx/includes/services/
+    meet-recorder.yml       — Optional recording of the meetings on the server into their rooms (--meetrecording)
+    meet-transcriber.yml    — Transcripts of videos on a machine of its own (--meettranscripts remote); by
+                              default the meeting server's container makes them
+    meet-tracks.yml         — With both: each participant's own sound of a recording, for names in its transcript
     migration-runner.yml    — DB migration runner container
     fluent.yml              — Fluent Bit log collector
     healthchecks.yml        — Health check UI

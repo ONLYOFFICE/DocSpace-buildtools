@@ -63,6 +63,11 @@ install/docker/
 | `apps-stack.yml` | Same application services bundled as one stack |
 | `db.yml` | MySQL |
 | `ds.yml` | ONLYOFFICE Document Server |
+| `meet.yml` · `chat.yml` | Meetings (`/meet/`) · team chat (`/chat/`) of the portals, optional |
+| `meet-recorder.yml` | Recording of the meetings into their rooms, optional |
+| `meet-tracks.yml` | Each participant's own sound of a recording, for the names in its transcript, optional |
+| `meet-transcriber.yml` | Transcripts of videos on machines of their own, optional |
+| `postgres.yml` | Postgres with the databases of the meetings and the team chat |
 | `redis.yml` · `rabbitmq.yml` | Redis · RabbitMQ |
 | `opensearch.yml` · `dashboards.yml` · `fluent.yml` | OpenSearch + Dashboards + Fluent Bit |
 | `identity.yml` | OAuth2 identity service |
@@ -164,6 +169,104 @@ docker compose \
   -f opensearch.yml -f proxy.yml -f rabbitmq.yml -f redis.yml \
   up -d
 ```
+
+### Meetings and team chat (optional)
+
+`meet.yml` runs each portal's meetings under `/meet/` and `chat.yml` its team
+chat under `/chat/`, on the portal's own host; a portal registers itself in
+both on its first use. The OneClickInstall installer does all of the below with
+`--installmeet true` / `--installchat true`. By hand:
+
+1. Set in `.env`: `DOCSPACE_DEPLOYMENT_ID` (any UUID, kept for good), for the
+   database server `POSTGRES_PASSWORD`, for the meetings `MEET_PUBLIC_URL` (the
+   portal's origin, `https://example.com`), the blank `MEET_*_PASSWORD`s and
+   `MEET_TRANSCRIBER_TOKEN` (`openssl rand -hex 32`), for
+   the chat the blank `CHAT_*_PASSWORD`s (at least 16 characters) and
+   `CHAT_ADMIN_TOKEN`. With both, `MEET_GATE_CHAT_ADMIN_URL=http://chat-server:8081`
+   lets a room's meeting invite its people through the chat.
+2. Copy the routes into the folder the router includes (`config/nginx/services/`,
+   mounted by `apps.yml` and `apps-stack.yml`):
+   `cp config/meet/router/* config/chat/router/* config/nginx/services/`.
+3. `docker compose -f postgres.yml up -d --wait`, then `docker compose -f chat.yml up -d`
+   and `docker compose -f meet.yml up -d`;
+   a router that was already running reloads them with
+   `docker exec onlyoffice-router nginx -s reload`.
+4. Turn on the plugins "Meet" and "Chat" in the portal: Developer
+   Tools > Plugin SDK.
+
+To keep the databases on your own PostgreSQL 16+ server (Amazon RDS and the like),
+leave `postgres.yml` out. Create the migration role and the databases there:
+
+```sql
+CREATE ROLE apps_migrator LOGIN CREATEROLE PASSWORD '...';
+CREATE DATABASE gate OWNER apps_migrator;
+CREATE DATABASE chat OWNER apps_migrator;
+```
+
+and set `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USER=apps_migrator` and
+`POSTGRES_PASSWORD` in `.env`. The services sign in with logins of their own,
+`<prefix>_app` and `<prefix>_admin`, which the migrations create. Installations
+that share a server need their own `MEET_GATE_DATABASE`, `MEET_GATE_ROLE_PREFIX`,
+`CHAT_DATABASE` and `CHAT_ROLE_PREFIX`, set before the first start.
+
+Meetings need the portal on HTTPS (camera and microphone) and the UDP port
+`MEET_PORT` (10000) open in the firewall; behind NAT set the public
+address in `MEET_PUBLIC_IP`, otherwise STUN finds it.
+
+By default a recording is a file on the computer of the person who makes it. To
+record on the server and save into the portal (`--meetrecording true` in the
+installer), set `MEET_RECORDING=true` and `MEET_RECORDER_PASSWORD` (letters and
+digits) in `.env`, then run `docker compose -f meet.yml up -d` and
+`docker compose -f meet-recorder.yml up -d`, and copy the routes again (step 2).
+
+- The recording goes into the meeting's room when the person who started it may
+  add files there, otherwise into "Meeting recordings" of their documents.
+- It is saved with that person's own portal session: when they leave the meeting,
+  or when they next open one. After 7 days without them it is deleted.
+- One recorder records one meeting at a time and takes about 2 CPUs and 2-4 GB of
+  memory while it does. It works inside the Docker network: no port, name or
+  certificate of its own.
+
+"Make a transcript" in a video's menu makes a Word document with its text beside
+it. The speech is recognized in the meeting server's container by models of its own
+(GigaAM for Russian, Whisper for other languages): nothing is sent to anyone
+else's service. It is on by default, once `MEET_TRANSCRIBER_TOKEN` is set; an empty
+`MEET_TRANSCRIPTS` (`--meettranscripts false` in the installer) turns it off. For
+meetings that already run, set the token (`openssl rand -hex 32`) and
+`MEET_TRANSCRIPTS=true` in `.env`, then run
+`docker compose -f meet.yml up -d --force-recreate onlyoffice-meet-keys`,
+`docker compose -f meet.yml up -d`, and copy the routes again (step 2).
+
+- The first transcript downloads the models from huggingface.co, 2.5 GB, into the
+  volume `meet_models`, and takes that much longer. `MEET_TRANSCRIBER_MODELS_URL`
+  names another server with the same paths.
+- One video at a time over all portals (`MEET_TRANSCRIPTS_CONCURRENT`); the
+  portals take turns. The queue survives a restart.
+- It takes up to 2 CPUs and 3 GB of memory while it works, after everything else
+  on the server, and does not begin with less than 3 GB free. A meeting being
+  recorded goes first, for 30 minutes at most.
+- The document is saved with the session of the person who asked for it: while
+  they have the portal open, or when they next open it. After 7 days without them
+  it is deleted. The copy of the video is deleted as soon as the text is ready.
+- With recording on the server too, the transcript of a recorded meeting says who
+  spoke: run `docker compose -f meet-tracks.yml up -d` and then
+  `docker compose -f meet-recorder.yml up -d` (the installer does both). It takes
+  up to 512 MB of memory. The recording then holds each participant's own sound as
+  further audio tracks; players play the first one, the whole meeting.
+- The people in a meeting should know that its recording may be transcribed.
+
+The work can be done on other machines. On the portal's server set
+`MEET_TRANSCRIBER_REMOTE=true` (`--meettranscripts remote`). On each of the
+other machines put `meet-transcriber.yml` and `.env` with the same `MEET_TRANSCRIBER_TOKEN` and with
+`MEET_TRANSCRIBER_GATE_URL=https://<the portal's address>`, then:
+
+```bash
+docker network create onlyoffice
+docker compose -f meet-transcriber.yml up -d
+```
+
+They ask the portal for work themselves and open no port. When one is down, the
+others take its work after 5 minutes.
 
 ### HTTPS / SSL
 

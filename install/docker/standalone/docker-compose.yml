@@ -22,6 +22,15 @@ x-service: &x-service-base
     MYSQL_SSL_MODE: ${MYSQL_SSL_MODE:-none}
     # Empty on purpose: env_file passes the whole .env, and the application container has no use for the MySQL root password
     MYSQL_ROOT_PASSWORD: ""
+    # The same for the secrets of meetings and chat, which .env only keeps for a switch to another mode
+    POSTGRES_PASSWORD: ""
+    MEET_GATE_APP_PASSWORD: ""
+    MEET_GATE_ADMIN_PASSWORD: ""
+    CHAT_APP_DATABASE_PASSWORD: ""
+    CHAT_ADMIN_DATABASE_PASSWORD: ""
+    CHAT_ADMIN_TOKEN: ""
+    MEET_RECORDER_PASSWORD: ""
+    MEET_TRANSCRIBER_TOKEN: ""
     MYSQL_DATABASE: ${MYSQL_DATABASE}
     MYSQL_USER: ${MYSQL_USER}
     MYSQL_PASSWORD: ${MYSQL_PASSWORD}

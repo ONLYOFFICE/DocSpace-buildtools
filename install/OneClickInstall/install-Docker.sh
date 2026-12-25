@@ -104,6 +104,12 @@ INSTALL_DOCUMENT_SERVER="true"
 INSTALL_ELASTICSEARCH="true"
 INSTALL_FLUENT_BIT="true"
 INSTALL_PRODUCT="true"
+# Meetings and the team chat: off unless asked; empty means "keep what is installed" on an update
+INSTALL_MEET=""
+INSTALL_CHAT=""
+MEET_RECORDING=""
+MEET_TRANSCRIPTS=""
+MEET_TRANSCRIBER_REMOTE=""
 UNINSTALL="false"
 USERNAME=""
 PASSWORD=""
@@ -116,6 +122,11 @@ MYSQL_ROOT_PASSWORD=""
 MYSQL_HOST=""
 MYSQL_PORT=""
 DATABASE_MIGRATION="true"
+
+POSTGRES_HOST=""
+POSTGRES_PORT=""
+POSTGRES_USER=""
+POSTGRES_PASSWORD=""
 
 ELK_VERSION=""
 ELK_SCHEME=""
@@ -333,15 +344,19 @@ uninstall() {
             echo "Failed to remove ${PRODUCT_NAME}."
             [ "${RESTORE_DOCS}" != true ] || return 1
         }
+        if [[ "${REMOVE_DATA_SERVICES,,}" =~ ^(y|yes)$ ]]; then
+            # Meetings and chat data that a switch to standalone keeps; docker-compose.yml does not declare these volumes
+            docker volume rm -f "${COMPOSE_PROJECT_NAME:-$PACKAGE_SYSNAME}"_{postgres_data,chat_files,meet_keys,meet_config,meet_recordings,meet_transcripts,meet_tracks,meet_models} >/dev/null
+        fi
     else
         [ "${RESTORE_DOCS}" = true ] || read -p "Uninstall all dependencies (mysql, opensearch and others)? (y/N): " REMOVE_DATA_SERVICES
 
         if [ "${RESTORE_DOCS}" = true ] || [[ "${REMOVE_DATA_SERVICES,,}" =~ ^(y|yes)$ ]]; then
-            SERVICES+=("db" "rabbitmq" "redis" "opensearch" "dashboards" "fluent")
+            SERVICES+=("db" "postgres" "rabbitmq" "redis" "opensearch" "dashboards" "fluent")
             [ "${RESTORE_DOCS}" = true ] || DOWN_ARGS+=(-v)
         fi
 
-        for SERVICE in "${SERVICES[@]}" "ds"; do
+        for SERVICE in "${SERVICES[@]}" "ds" "meet-recorder" "meet-tracks" "meet" "chat"; do
             if [[ -f "$BASE_DIR/$SERVICE.yml" ]]; then
                 echo "Uninstallation of $SERVICE..."
                 compose_with_document_server_mounts -f "$BASE_DIR/$SERVICE.yml" "${DOWN_ARGS[@]}" || {
@@ -628,6 +643,23 @@ check_ports () {
 	if [[ $USED_PORTS != "" ]]; then
 		echo "The following TCP Ports must be available: $USED_PORTS"
 		exit 1
+	fi
+
+	check_meet_port
+}
+
+# The meetings' media port, a UDP one: checked while the meetings are not installed yet, also on a portal's update
+check_meet_port () {
+	if [ "${INSTALL_MEET}" = "true" ] && [ -z "$(docker ps -aq -f "name=^${PACKAGE_SYSNAME}-meet$" 2>/dev/null)" ]; then
+		if is_macos; then
+			CHECK_RESULT=$(netstat -an | awk '$1 ~ /^udp/ {print $4}' | { grep "\.${MEET_PORT:-10000}$" || true; })
+		else
+			CHECK_RESULT=$(netstat -lnu | awk '{print $4}' | { grep ":${MEET_PORT:-10000}$" || true; })
+		fi
+		if [[ $CHECK_RESULT != "" ]]; then
+			echo "The following UDP Port must be available for the meetings: ${MEET_PORT:-10000}"
+			exit 1
+		fi
 	fi
 }
 
@@ -1058,6 +1090,8 @@ check_staged_files () {
 	services_check_connection
 
 	save_common_params
+
+	save_meet_chat_params
 }
 
 # Shared by all deployment modes; a repeated run after an interrupted one reads them from .env, as the containers may be gone by then
@@ -1341,6 +1375,193 @@ setup_dashboards_index_pattern () {
 	esac
 }
 
+# Meetings (meet.yml) and the team chat (chat.yml): optional services under /meet/ and /chat/ of every portal host.
+# Without --installmeet / --installchat an update keeps what is installed and a new installation has neither.
+uuid_lower () {
+	if [ -r /proc/sys/kernel/random/uuid ]; then
+		cat /proc/sys/kernel/random/uuid
+	else
+		uuidgen | tr '[:upper:]' '[:lower:]'
+	fi
+}
+
+# Kept between runs: the databases took the passwords when first created, and the deployment id ties the portals to their data
+MEET_CHAT_PARAMS=(DOCSPACE_DEPLOYMENT_ID POSTGRES_HOST POSTGRES_PORT POSTGRES_USER POSTGRES_PASSWORD
+	MEET_GATE_DATABASE MEET_GATE_ROLE_PREFIX CHAT_DATABASE CHAT_ROLE_PREFIX MEET_PUBLIC_URL MEET_PORTAL_SCHEME MEET_PORT MEET_PUBLIC_IP
+	MEET_RECORDING MEET_RECORDER_PASSWORD
+	MEET_TRANSCRIPTS MEET_TRANSCRIBER_TOKEN MEET_TRANSCRIBER_REMOTE MEET_TRANSCRIPTS_CONCURRENT MEET_TRANSCRIPTS_PORTAL_QUEUE
+	MEET_TRANSCRIPTS_MAX_MB MEET_TRANSCRIPTS_DISK_MB MEET_TRANSCRIBER_MAX_MINUTES MEET_TRANSCRIBER_LANGUAGE MEET_TRANSCRIBER_CPUS MEET_TRANSCRIBER_MEMORY MEET_TRANSCRIBER_MODELS_URL
+	MEET_GATE_APP_PASSWORD MEET_GATE_ADMIN_PASSWORD CHAT_APP_DATABASE_PASSWORD CHAT_ADMIN_DATABASE_PASSWORD CHAT_ADMIN_TOKEN)
+
+set_meet_chat_params () {
+	local NAME
+	if [ -z "${INSTALL_MEET}" ]; then
+		INSTALL_MEET=$([ -n "$(docker ps -aq -f "name=^${PACKAGE_SYSNAME}-meet$" 2>/dev/null)" ] && echo true || echo false)
+	fi
+	if [ -z "${INSTALL_CHAT}" ]; then
+		INSTALL_CHAT=$([ -n "$(docker ps -aq -f "name=^${PACKAGE_SYSNAME}-chat$" 2>/dev/null)" ] && echo true || echo false)
+	fi
+	if [ "${DEPLOYMENT_MODE}" = "standalone" ] && { [ "${INSTALL_MEET}" != "false" ] || [ "${INSTALL_CHAT}" != "false" ]; }; then
+		echo "Note: meetings and chat are not available in --deployment-mode standalone; --installmeet/--installchat are ignored, the data of installed ones is kept."
+		INSTALL_MEET="false"
+		INSTALL_CHAT="false"
+	fi
+
+	# An address given for this run wins over the portal's domain, the saved one is only a fallback
+	MEET_PUBLIC_URL_GIVEN="${MEET_PUBLIC_URL}"
+	# The container's password is the one its data took; a server of your own has its password in .env
+	POSTGRES_HOST=${POSTGRES_HOST:-$(get_env_parameter "POSTGRES_HOST")}
+	[ -n "${POSTGRES_HOST}" ] || POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-$(get_env_parameter "POSTGRES_PASSWORD" "${PACKAGE_SYSNAME}-postgres")}
+	for NAME in "${MEET_CHAT_PARAMS[@]}"; do
+		[ -n "${!NAME}" ] || printf -v "${NAME}" '%s' "$(get_env_parameter "${NAME}")"
+	done
+
+	# Transcripts are on unless they were switched off: then there is a token and MEET_TRANSCRIPTS is empty
+	[ -n "${MEET_TRANSCRIPTS}" ] || [ -n "${MEET_TRANSCRIBER_TOKEN}" ] || MEET_TRANSCRIPTS="true"
+	[ "${MEET_TRANSCRIPTS}" = "true" ] || MEET_TRANSCRIPTS=""
+
+	if [ "${INSTALL_MEET}" = "true" ] || [ "${INSTALL_CHAT}" = "true" ]; then
+		DOCSPACE_DEPLOYMENT_ID=${DOCSPACE_DEPLOYMENT_ID:-$(uuid_lower)}
+		# The password of a server of your own is not ours to make up
+		[ -n "${POSTGRES_HOST}" ] || POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-$(get_random_str 20)}
+	fi
+	if [ "${INSTALL_MEET}" = "true" ]; then
+		MEET_PORT=${MEET_PORT:-10000}
+		MEET_GATE_APP_PASSWORD=${MEET_GATE_APP_PASSWORD:-$(get_random_str 20)}
+		MEET_GATE_ADMIN_PASSWORD=${MEET_GATE_ADMIN_PASSWORD:-$(get_random_str 20)}
+		# Empty for none in .env
+		[ "${MEET_RECORDING}" = "true" ] || MEET_RECORDING=""
+		[ -z "${MEET_RECORDING}" ] || MEET_RECORDER_PASSWORD=${MEET_RECORDER_PASSWORD:-$(get_random_str 20)}
+		MEET_TRANSCRIBER_TOKEN=${MEET_TRANSCRIBER_TOKEN:-$(get_random_str 40)}
+	fi
+	if [ "${INSTALL_CHAT}" = "true" ]; then
+		CHAT_APP_DATABASE_PASSWORD=${CHAT_APP_DATABASE_PASSWORD:-$(get_random_str 20)}
+		CHAT_ADMIN_DATABASE_PASSWORD=${CHAT_ADMIN_DATABASE_PASSWORD:-$(get_random_str 20)}
+		CHAT_ADMIN_TOKEN=${CHAT_ADMIN_TOKEN:-$(get_random_str 40)}
+	fi
+}
+
+# Writes the kept settings to the staged .env in every mode, also when this run does not touch meetings and chat
+save_meet_chat_params () {
+	local NAME PORT_SUFFIX=""
+	# Empty until meetings or chat are installed for the first time
+	[ -n "${DOCSPACE_DEPLOYMENT_ID}" ] || return 0
+	if [ "${INSTALL_MEET}" = "true" ]; then
+		[ "${EXTERNAL_PORT_HTTPS:-443}" = "443" ] || PORT_SUFFIX=":${EXTERNAL_PORT_HTTPS}"
+		# The meeting server's own address is the portal's: its meetings are served under /meet/ of the portal's host
+		[ -n "${MEET_PUBLIC_URL_GIVEN}" ] || [ -z "${APP_DOMAIN_PORTAL}" ] || MEET_PUBLIC_URL="https://${APP_DOMAIN_PORTAL}${PORT_SUFFIX}"
+		MEET_PUBLIC_URL="${MEET_PUBLIC_URL:-https://localhost}"
+	fi
+	for NAME in "${MEET_CHAT_PARAMS[@]}"; do
+		reconfigure "${NAME}" "${!NAME}"
+	done
+	reconfigure MEET_CONFIG_SUM "$(cat "${BASE_DIR}"/config/meet/*.* | cksum | tr -d '[:space:]')"
+	# reconfigure leaves the default of .env (true) where there is no value
+	[ -n "${MEET_TRANSCRIPTS}" ] || sed -i "s~^\(\s*MEET_TRANSCRIPTS=\).*~\1~" "${BASE_DIR}/.env"
+}
+
+# The routes of the services the router includes (config/nginx/services/, mounted by apps.yml and apps-stack.yml):
+# those of an installed service, also one this run leaves as it is
+prepare_meet_chat_routes () {
+	local SERVICE ROUTES_DIR="${BASE_DIR}/config/nginx/services"
+	mkdir -p "${ROUTES_DIR}" || return 1
+	rm -f "${ROUTES_DIR}"/*-meet.* "${ROUTES_DIR}"/*-chat.*
+	for SERVICE in meet chat; do
+		if [ "$([ "${SERVICE}" = meet ] && echo "${INSTALL_MEET}" || echo "${INSTALL_CHAT}")" = "true" ] || \
+			[ -n "$(docker ps -aq -f "name=^${PACKAGE_SYSNAME}-${SERVICE}$" 2>/dev/null)" ]; then
+			cp -f "${BASE_DIR}/config/${SERVICE}/router/"* "${ROUTES_DIR}/" || return 1
+		fi
+	done
+	chmod 644 "${ROUTES_DIR}"/* 2>/dev/null || true
+}
+
+# The chat runs as nonroot (65532) and cannot write to a directory that Docker creates for root
+prepare_chat_files_dir () {
+	[ -n "${VOLUMES_DIR}" ] || return 0
+	mkdir -p "${VOLUMES_DIR}/chat_files" || return 1
+	if is_macos; then
+		chown_from_container "${VOLUMES_DIR}/chat_files" "65532:65532"
+	else
+		chown -R 65532:65532 "${VOLUMES_DIR}/chat_files"
+	fi
+}
+
+# Recordings get each participant's own sound, for transcripts with names, whichever machine makes these
+tracks_are_kept () {
+	[ "${MEET_RECORDING}" = "true" ] && [ "${MEET_TRANSCRIPTS}" = "true" ]
+}
+
+install_meet_chat () {
+	if [ -z "${POSTGRES_HOST}" ] && { [ "${INSTALL_MEET}" = "pull" ] || [ "${INSTALL_CHAT}" = "pull" ]; }; then
+		${DOCKER_COMPOSE} -f "${BASE_DIR}/postgres.yml" pull
+	fi
+	if [ "${INSTALL_MEET}" = "pull" ]; then
+		${DOCKER_COMPOSE} -f "${BASE_DIR}/meet.yml" pull
+		[ "${MEET_RECORDING}" != "true" ] || ${DOCKER_COMPOSE} -f "${BASE_DIR}/meet-recorder.yml" pull
+		! tracks_are_kept || ${DOCKER_COMPOSE} -f "${BASE_DIR}/meet-tracks.yml" pull
+	fi
+	if [ "${INSTALL_CHAT}" = "pull" ]; then
+		${DOCKER_COMPOSE} -f "${BASE_DIR}/chat.yml" pull
+	fi
+	[ "${INSTALL_MEET}" = "true" ] || [ "${INSTALL_CHAT}" = "true" ] || return 0
+
+	# --wait: both services migrate their databases as soon as they start
+	if [ -z "${POSTGRES_HOST}" ]; then
+		${DOCKER_COMPOSE} -f "${BASE_DIR}/postgres.yml" up -d --wait || return 1
+	fi
+
+	if [ "${INSTALL_CHAT}" = "true" ]; then
+		prepare_chat_files_dir || return 1
+		${DOCKER_COMPOSE} -f "${BASE_DIR}/chat.yml" up -d || return 1
+	fi
+
+	if [ "${INSTALL_MEET}" = "true" ]; then
+		# The invitations to a room's meeting go through the chat's bot, when there is a chat
+		if [ "${INSTALL_CHAT}" = "true" ] || [ -n "$(docker ps -aq -f "name=^${PACKAGE_SYSNAME}-chat$")" ]; then
+			reconfigure MEET_GATE_CHAT_ADMIN_URL "http://chat-server:8081"
+		fi
+		# The keys service runs once per start: a new chat token reaches the gate's volume
+		${DOCKER_COMPOSE} -f "${BASE_DIR}/meet.yml" up -d --force-recreate onlyoffice-meet-keys || return 1
+		${DOCKER_COMPOSE} -f "${BASE_DIR}/meet.yml" up -d || return 1
+		if [ "${MEET_RECORDING}" = "true" ]; then
+			${DOCKER_COMPOSE} -f "${BASE_DIR}/meet-recorder.yml" up -d || return 1
+		elif [ -n "$(docker ps -aq -f "name=^${PACKAGE_SYSNAME}-meet-recorder$")" ]; then
+			# The volume stays: the gate still saves the recordings made before
+			${DOCKER_COMPOSE} -f "${BASE_DIR}/meet-recorder.yml" down
+		fi
+		if tracks_are_kept; then
+			${DOCKER_COMPOSE} -f "${BASE_DIR}/meet-tracks.yml" up -d || return 1
+		elif [ -n "$(docker ps -aq -f "name=^${PACKAGE_SYSNAME}-meet-tracks$")" ]; then
+			${DOCKER_COMPOSE} -f "${BASE_DIR}/meet-tracks.yml" down
+		fi
+		if [[ ! "${MEET_PUBLIC_URL}" =~ ^https:// ]] || [[ "${MEET_PUBLIC_URL}" = "https://localhost" ]]; then
+			echo "Note: meetings need the portal on HTTPS (camera and microphone); set it up with ${BASE_DIR}/config/${PRODUCT}-ssl-setup and run the update."
+		fi
+		echo "Note: open UDP port ${MEET_PORT} in the firewall for the meetings' media."
+	fi
+
+	echo "Turn on the plugins \"Meet\" and \"Chat\" in the portal: Developer Tools > Plugin SDK."
+}
+
+# replace_files makes config/ anew, and a router this run did not recreate (the same version) still has the deleted
+# folder of the routes mounted: a reload would drop /meet/ and /chat/, only a restart mounts the new folder.
+refresh_router_routes () {
+	local ROUTER="${PACKAGE_SYSNAME}-router" ROUTES_DIR="${BASE_DIR}/config/nginx/services" MOUNTED WANTED
+	[ -n "$(docker ps -q -f "name=^${ROUTER}$")" ] || return 0
+	if ! ls "${ROUTES_DIR}"/server-*.conf >/dev/null 2>&1; then
+		# Neither is installed: only the routes of a service removed since the last run are to be dropped
+		docker exec "${ROUTER}" nginx -s reload >/dev/null 2>&1
+		return 0
+	fi
+	WANTED=$(cat "${ROUTES_DIR}"/server-*.conf | cksum)
+	MOUNTED=$(docker exec "${ROUTER}" sh -c 'cat /etc/nginx/includes/services/server-*.conf 2>/dev/null' | cksum)
+	if [ "${MOUNTED}" != "${WANTED}" ]; then
+		docker restart "${ROUTER}" >/dev/null
+	else
+		docker exec "${ROUTER}" sh -c 'nginx -t -q && nginx -s reload' >/dev/null 2>&1
+	fi || echo "Warning: the router did not take the routes of meetings and chat; restart ${ROUTER}." >&2
+}
+
 # Waits for the container that runs ASC.Migration.Runner (healthy for standalone/stack, exit code 0 for migration-runner): a restart mid-migration breaks the schema for good.
 wait_for_migration () {
 	local CONTAINER="$1" STATE RESULT RUNNER_SEEN="" DEADLINE=$((SECONDS + 1800))
@@ -1510,19 +1731,33 @@ backup_before_update () {
 
 	[ "${BACKUP_BEFORE_UPDATE}" = "true" ] || return 0
 
-	if [ -z "$(docker ps -q --filter "name=${MYSQL_CONTAINER}")" ]; then
+	if [ -n "$(docker ps -q --filter "name=${MYSQL_CONTAINER}")" ]; then
+		# shellcheck disable=SC2016 # the variables expand inside the container
+		dump_databases "${PRODUCT_NAME} database" "${MYSQL_CONTAINER}" "${BACKUP_DIR}/mysql.sql.gz" \
+			'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqldump -uroot --single-transaction --routines --triggers --no-tablespaces --databases "$MYSQL_DATABASE"'
+	else
 		echo "Warning: the bundled MySQL container is not running, the database backup is skipped." >&2
-		return 0
 	fi
 
-	echo -n "Dumping the ${PRODUCT_NAME} database to ${BACKUP_DIR}/mysql.sql.gz..."
-	if ( umask 077; docker exec "${MYSQL_CONTAINER}" sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqldump -uroot --single-transaction --routines --triggers --no-tablespaces --databases "$MYSQL_DATABASE"' \
-		| gzip > "${BACKUP_DIR}/mysql.sql.gz"; [ "${PIPESTATUS[*]}" = "0 0" ] ); then
+	# Only there when meetings or chat are installed
+	if [ -n "$(docker ps -q --filter "name=^${PACKAGE_SYSNAME}-postgres$")" ]; then
+		dump_databases "meetings and chat databases" "${PACKAGE_SYSNAME}-postgres" "${BACKUP_DIR}/postgres.sql.gz" \
+			"pg_dumpall -U postgres --clean --if-exists"
+	elif [ -n "$(docker ps -aq --filter "name=^${PACKAGE_SYSNAME}-postgres$")" ]; then
+		echo "Warning: the bundled Postgres container is not running, the backup of meetings and chat is skipped." >&2
+	fi
+}
+
+# Dumps the databases of a bundled container to a file; a failure only warns, because the update continues without it
+dump_databases () {
+	local TITLE="$1" CONTAINER="$2" DUMP_FILE="$3" DUMP_COMMAND="$4"
+	echo -n "Dumping the ${TITLE} to ${DUMP_FILE}..."
+	if ( umask 077; docker exec "${CONTAINER}" sh -c "${DUMP_COMMAND}" | gzip > "${DUMP_FILE}"; [ "${PIPESTATUS[*]}" = "0 0" ] ); then
 		echo "OK"
 	else
 		echo "FAILED"
-		rm -f "${BACKUP_DIR}/mysql.sql.gz"
-		echo "Warning: the database backup was not created, the update continues." >&2
+		rm -f "${DUMP_FILE}"
+		echo "Warning: the backup of the ${TITLE} was not created, the update continues." >&2
 	fi
 }
 
@@ -1557,6 +1792,11 @@ teardown_previous_deployment_mode () {
 		[ -f "${BASE_DIR}/rabbitmq.yml" ] && ${DOCKER_COMPOSE} -f "${BASE_DIR}/rabbitmq.yml" down
 		[ -f "${BASE_DIR}/fluent.yml" ] && [ -f "${BASE_DIR}/dashboards.yml" ] && \
 			${DOCKER_COMPOSE} -f "${BASE_DIR}/fluent.yml" -f "${BASE_DIR}/dashboards.yml" down
+		# The standalone router has no routes to meetings and chat; their volumes stay for a switch back
+		local OPTIONAL_SERVICE
+		for OPTIONAL_SERVICE in meet-recorder meet-tracks meet chat postgres; do
+			[ -f "${BASE_DIR}/${OPTIONAL_SERVICE}.yml" ] && ${DOCKER_COMPOSE} -f "${BASE_DIR}/${OPTIONAL_SERVICE}.yml" down
+		done
 	fi
 
 	# ASC.Monolith bound every event to asc_event_bus_default_queue; the microservices that read this queue handle only some of them and
@@ -1644,7 +1884,8 @@ install_standalone () {
 offline_check_docker_image() {
 	[ ! -f "$1" ] && { echo "Error: File '$1' does not exist."; exit 1; }
 	${DOCKER_COMPOSE} -f "$1" config | grep -oP 'image:\s*\K\S+' | while IFS= read -r IMAGE_TAG; do
-		docker images --format="{{.Repository}}:{{.Tag}}" "${IMAGE_TAG}"  | grep -q "${IMAGE_TAG%%:*}" || { echo "Error: The image '${IMAGE_TAG}' is not found in the local Docker registry."; kill -s TERM $PID; }
+		# inspect takes a name with a digest (name@sha256:...) as well
+		docker image inspect "${IMAGE_TAG}" >/dev/null 2>&1 || { echo "Error: The image '${IMAGE_TAG}' is not found in the local Docker registry."; kill -s TERM $PID; }
 	done
 }
 
@@ -1725,6 +1966,11 @@ check_docker_image () {
 			[ "$INSTALL_FLUENT_BIT" == "true" ]         && offline_check_docker_image ${BASE_DIR}/dashboards.yml
 			[ "$INSTALL_ELASTICSEARCH" == "true" ]      && offline_check_docker_image ${BASE_DIR}/opensearch.yml
 			[ "$INSTALL_DOCUMENT_SERVER" == "true" ]    && offline_check_docker_image ${BASE_DIR}/ds.yml
+			[ -z "$POSTGRES_HOST" ] && { [ "$INSTALL_MEET" == "true" ] || [ "$INSTALL_CHAT" == "true" ]; } && offline_check_docker_image "${BASE_DIR}/postgres.yml"
+			[ "$INSTALL_MEET" == "true" ]              && offline_check_docker_image ${BASE_DIR}/meet.yml
+			[ "$INSTALL_MEET" == "true" ] && [ "$MEET_RECORDING" == "true" ] && offline_check_docker_image "${BASE_DIR}/meet-recorder.yml"
+			[ "$INSTALL_MEET" == "true" ] && tracks_are_kept && offline_check_docker_image "${BASE_DIR}/meet-tracks.yml"
+			[ "$INSTALL_CHAT" == "true" ]              && offline_check_docker_image ${BASE_DIR}/chat.yml
 
 			if [ "$INSTALL_PRODUCT" == "true" ]; then
 				for SVC in "${SERVICES[@]}"; do offline_check_docker_image "${BASE_DIR}/${SVC}.yml"; done
@@ -1821,9 +2067,12 @@ start_installation () {
 		set_apps_params
 	fi
 	detect_existing_document_server || { echo "Cannot safely adopt the existing Document Server." >&2; exit 1; }
+	set_meet_chat_params
 
 	if [ "$UPDATE" != "true" ]; then
 		check_ports
+	else
+		check_meet_port
 	fi
 
 	domain_check
@@ -1869,11 +2118,16 @@ start_installation () {
 
 		install_document_server || START_FAILED="true"
 
+		prepare_meet_chat_routes || exit 1
+
 		install_product
 
 		if [ "$INSTALL_FLUENT_BIT" == "true" ]; then
 			setup_dashboards_index_pattern
 		fi
+
+		install_meet_chat || START_FAILED="true"
+		refresh_router_routes
 	fi
 
 	# Also clear this when a resumed installation is detected as an update.
