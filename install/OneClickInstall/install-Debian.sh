@@ -101,7 +101,7 @@ while [ "$1" != "" ]; do
         # An unknown parameter becomes an error in the next release
         -*=* ) echo "Warning: unknown parameter ${1%%=*} is ignored" >&2 ;;
         # Its value is skipped too, or a secret that starts with - would be printed as one more parameter. The name of the next parameter is not a value
-        -* ) echo "Warning: unknown parameter $1 is ignored" >&2; case $2 in [!-]* | *[!a-z_?-]* ) shift ;; esac ;;
+        -* ) echo "Warning: unknown parameter $1 is ignored" >&2; case $2 in '-?' ) ;; [!-]* | *[!a-z_-]* ) shift ;; esac ;;
     esac
     shift
 done
@@ -148,6 +148,7 @@ fi
 
 load_part common/lib.sh
 load_part common/deb.sh
+load_part common/rabbitmq.sh
 
 validate_choice --installationtype "${INSTALLATION_TYPE}" community developer enterprise
 validate_bool --update "${UPDATE}"
@@ -179,12 +180,7 @@ pause_apt_timers
 wait_for_dpkg_lock
 
 apt_get -y update --allow-releaseinfo-change
-# apt-get install also configures a package a failed installation left half-configured and stops on it again, so it runs only for missing tools
-MISSING_TOOLS=()
-for TOOL_PACKAGE in sudo dirmngr debian-archive-keyring; do
-    package_installed "${TOOL_PACKAGE}" || MISSING_TOOLS+=("${TOOL_PACKAGE}")
-done
-[ "${#MISSING_TOOLS[@]}" -eq 0 ] || apt_get install --no-upgrade -yq "${MISSING_TOOLS[@]}"
+install_missing_packages sudo dirmngr debian-archive-keyring
 
 # Add ONLYOFFICE repo.
 echo "deb [signed-by=/usr/share/keyrings/onlyoffice.gpg] https://download.onlyoffice.com/repo/debian squeeze main" | tee /etc/apt/sources.list.d/onlyoffice.list
@@ -195,16 +191,12 @@ export LANG="en_US.UTF-8" LANGUAGE="en_US:en" LC_ALL="en_US.UTF-8"
 load_part common/check-ports.sh
 load_part common/swap.sh
 load_part common/docs-db.sh
+load_part common/deb-repos.sh
 load_part common/preserve-docs.sh
+load_part common/mysql.sh
 
 prepare_docs_install
-if [ "${UPDATE}" != "true" ] || [ "${PRODUCT_INSTALLED}" = "false" ] || [ "${RESUME_DOCS_INSTALL}" = "true" ]; then
-    get_required_ports
-    prepare_docs_nginx
-    check_ports
-    # Product configuration may adjust the Docs binding after these checks.
-    DOCS_RECONFIGURED=true
-fi
+claim_required_ports
 
 load_part install-Debian/install-preq.sh
 load_part install-Debian/install-app.sh

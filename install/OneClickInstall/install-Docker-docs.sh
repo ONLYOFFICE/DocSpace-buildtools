@@ -138,7 +138,7 @@ plan_document_server_mounts () {
 	INSPECT=$(cat) || return 1
 	REAL_BASE=$(readlink -m -- "${BASE_DIR}") || return 1
 	# Docker may retain a symlink in Mounts.Source. Check its actual location
-	# before download_files removes old installer files.
+	# before replace_files removes old installer files.
 	while IFS= read -r -d '' SOURCE; do
 		REAL_SOURCE=$(readlink -m -- "${SOURCE}") || return 1
 		case "${REAL_BASE%/}/" in
@@ -287,7 +287,9 @@ detect_existing_document_server () {
 	DS_EXISTING_FRONTEND_ID=$(docker inspect --format '{{.Id}}' "${CONTAINER_NAME}" 2>/dev/null) || DS_EXISTING_FRONTEND_ID=""
 	DS_ADOPTION_ACTIVE=true
 	DS_PREVIOUS_EXIT_TRAP=$(trap -p EXIT)
-	trap 'DS_EXIT_STATUS=$?; rollback_document_server_migration; exit "${DS_EXIT_STATUS}"' EXIT
+	# An exit inside check_staged_files leaves its local BASE_DIR in effect
+	DS_BASE_DIR="${BASE_DIR}"
+	trap 'DS_EXIT_STATUS=$?; BASE_DIR="${DS_BASE_DIR}"; rollback_document_server_migration; exit "${DS_EXIT_STATUS}"' EXIT
 	# A stopped container with restart=always otherwise comes back after a
 	# Docker daemon restart and competes with Apps for the original ports.
 	docker update --restart=no "${DS_ORIGINAL_ID}" >/dev/null || return 1
@@ -796,6 +798,7 @@ finish_https_takeover () {
 }
 
 install_document_server () {
+	# A saved install-Docker.sh of 4.0 downloads this file too and does not save the two itself
 	reconfigure DOCUMENT_SERVER_JWT_HEADER "${DOCUMENT_SERVER_JWT_HEADER}"
 	reconfigure DOCUMENT_SERVER_JWT_SECRET "${DOCUMENT_SERVER_JWT_SECRET}"
 	enable_document_server_env_file "${BASE_DIR}/ds.yml"

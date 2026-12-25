@@ -10,6 +10,7 @@ SHARED_FILES=(
     ".shellcheckrc docs workspace apps"
     ".github/scripts/install-virtualbox.sh docs workspace apps"
     "common/deb.sh docs workspace apps"
+    "common/deb-repos.sh workspace apps"
     "common/docs-db.sh docs workspace apps"
     "common/lib.sh docs workspace apps"
     "common/logging.sh docs workspace apps"

@@ -77,6 +77,8 @@ PRODUCT_NAME="${PACKAGE_SYSNAME^^} Apps"
 BASE_DIR="/app/$PACKAGE_SYSNAME"
 # The root volume is read-only on macOS and Docker Desktop shares /Users by default
 [[ "$OSTYPE" == darwin* ]] && BASE_DIR="$HOME/$PACKAGE_SYSNAME"
+# Inside BASE_DIR, so that replace_files can rename the new .env over the installed one
+STAGING_DIR="${BASE_DIR}/.staging"
 STATUS=""
 DOCKER_TAG=""
 INSTALLATION_TYPE="enterprise"
@@ -1000,11 +1002,11 @@ set_installation_type_data () {
 	fi
 }
 
+# Puts the files of the chosen mode into STAGING_DIR; the installed ones stay until replace_files
 download_files () {
-	local DOCKER_TARBALL DOWNLOAD_URL STAGING_DIR ARCHIVE_FILE DOCS_FILE MAIN_COMPOSE_FILE
+	local DOCKER_TARBALL DOWNLOAD_URL ARCHIVE_FILE DOCS_FILE MAIN_COMPOSE_FILE
 	local TAR_ARGS=()
-	# The refresh below removes installer files. Never place retained Apps data
-	# in that cleanup area, including through a symlink.
+	# replace_files removes installer files: never place retained Apps data in that cleanup area, including through a symlink
 	if [ -d "${BASE_DIR}/.docs-restore" ] && [ -n "${VOLUMES_DIR}" ]; then
 		local REAL_BASE REAL_VOLUMES
 		REAL_BASE=$(readlink -m -- "${BASE_DIR}") || return 1
@@ -1023,7 +1025,7 @@ download_files () {
 
 	[ "${OFFLINE_INSTALLATION}" = "false" ] && echo -n "Downloading configuration files to ${BASE_DIR}..." || echo "Unzip ${DOCKER_TARBALL} to ${BASE_DIR}..."
 
-	STAGING_DIR="$(mktemp -d)" || return 1
+	rm -rf "${STAGING_DIR}" && mkdir -p "${STAGING_DIR}" && chmod 700 "${STAGING_DIR}" || return 1
 	ARCHIVE_FILE="${STAGING_DIR}/${DOCKER_TARBALL}"
 	trap 'rm -rf "${STAGING_DIR}"; trap - RETURN' RETURN
 
@@ -1046,7 +1048,7 @@ download_files () {
 		else
 			echo "Error: ${DOCKER_TARBALL} not found in the same directory as the script."
 			echo "You need to download the ${DOCKER_TARBALL} file from https://download.${PACKAGE_SYSNAME}.com/${PRODUCT}/${DOCKER_TARBALL}"
-			exit 1
+			return 1
 		fi
 	fi
 
@@ -1064,24 +1066,64 @@ download_files () {
 	esac
 	[ -f "${STAGING_DIR}/${MAIN_COMPOSE_FILE}" ] || { echo "FAIL"; echo "Error: ${DOCKER_TARBALL} does not contain ${MAIN_COMPOSE_FILE}" >&2; return 1; }
 
-	mkdir -p "${BASE_DIR}" "${STAGING_DIR}/config" || return 1
-	# Preserve only the adopted Docs settings; refresh all other config files.
-	rm -f -- "${STAGING_DIR}/config/ds.env" "${STAGING_DIR}/config/ds-mounts.json" || return 1
-	for DOCS_FILE in ds.env ds-mounts.json; do
-		if [ -f "${BASE_DIR}/config/${DOCS_FILE}" ]; then
-			cp -a -- "${BASE_DIR}/config/${DOCS_FILE}" "${STAGING_DIR}/config/" || return 1
-		fi
-	done
-	# Retain the staged settings for recovery if cleanup or copying fails.
-	trap 'echo "Error: configuration refresh failed; recovery files remain in ${STAGING_DIR}" >&2; trap - RETURN' RETURN
-	# Keep inherited certs and the original Docs return point across updates.
-	find "${BASE_DIR:?}" -mindepth 1 -maxdepth 1 -not -name "DocumentServer" -not -name "certs" -not -name ".docs-restore" -exec rm -rf {} + || return 1
-	cp -a "${STAGING_DIR}/." "${BASE_DIR}/" || return 1
-	trap 'rm -rf "${STAGING_DIR}"; trap - RETURN' RETURN
-	rm -f "${BASE_DIR:?}/${DOCKER_TARBALL}"
-	chmod 600 "${BASE_DIR}/.env"
+	# replace_files turns a symlinked config into a directory, so the settings of the adopted Docs come along
+	if [ -L "${BASE_DIR}/config" ]; then
+		mkdir -p "${STAGING_DIR}/config" || return 1
+		for DOCS_FILE in ds.env ds-mounts.json; do
+			[ ! -f "${BASE_DIR}/config/${DOCS_FILE}" ] || cp -a "${BASE_DIR}/config/${DOCS_FILE}" "${STAGING_DIR}/config/" || return 1
+		done
+	fi
+
+	rm -f "${ARCHIVE_FILE}"
+	chmod 600 "${STAGING_DIR}/.env" || return 1
+	trap - RETURN
 
 	echo "OK"
+}
+
+# Runs before anything installed is changed: the helpers use the staged files through the local BASE_DIR, but COMPOSE_FILES still name the installed ones
+check_staged_files () {
+	local BASE_DIR="${STAGING_DIR}"
+
+	check_docker_image
+
+	services_check_connection
+
+	save_common_params
+
+	save_meet_chat_params
+}
+
+# Shared by all deployment modes; a repeated run after an interrupted one reads them from .env, as the containers may be gone by then
+save_common_params () {
+	reconfigure ENV_EXTENSION "${ENV_EXTENSION}"
+	reconfigure APP_CORE_BASE_DOMAIN "${APP_CORE_BASE_DOMAIN}"
+	reconfigure APP_CORE_MACHINEKEY "${APP_CORE_MACHINEKEY}"
+	reconfigure IDENTITY_ENCRYPTION_SECRET "${IDENTITY_ENCRYPTION_SECRET}"
+	reconfigure EXTERNAL_PORT "${EXTERNAL_PORT}"
+	reconfigure EXTERNAL_PORT_HTTPS "${EXTERNAL_PORT_HTTPS}"
+	reconfigure DATABASE_MIGRATION "${DATABASE_MIGRATION}"
+	reconfigure MYSQL_DATABASE "${MYSQL_DATABASE}"
+	reconfigure MYSQL_USER "${MYSQL_USER}"
+	reconfigure MYSQL_PASSWORD "${MYSQL_PASSWORD}"
+	reconfigure MYSQL_ROOT_PASSWORD "${MYSQL_ROOT_PASSWORD}"
+	reconfigure DOCUMENT_SERVER_JWT_HEADER "${DOCUMENT_SERVER_JWT_HEADER}"
+	reconfigure DOCUMENT_SERVER_JWT_SECRET "${DOCUMENT_SERVER_JWT_SECRET}"
+	reconfigure DASHBOARDS_USERNAME "${DASHBOARDS_USERNAME}"
+	reconfigure DASHBOARDS_PASSWORD "${DASHBOARDS_PASSWORD}"
+}
+
+replace_files () {
+	# .env goes first and by a rename: an interruption never leaves the installation without its passwords
+	# Inherited certs, the original Docs return point and the settings of the adopted Docs never leave their place
+	mv -f "${STAGING_DIR}/.env" "${BASE_DIR}/.env" \
+		&& { [ ! -L "${BASE_DIR}/config" ] || { rm -f "${BASE_DIR}/config" && cp -a "${STAGING_DIR}/config" "${BASE_DIR}/"; }; } \
+		&& find "${BASE_DIR:?}" -mindepth 1 -maxdepth 1 -not -name "DocumentServer" -not -name "certs" -not -name ".docs-restore" -not -name ".env" -not -name "config" -not -name "${STAGING_DIR##*/}" -exec rm -rf {} + \
+		&& mkdir -p "${BASE_DIR}/config" \
+		&& find "${BASE_DIR:?}/config" -mindepth 1 -maxdepth 1 -not -name "ds.env" -not -name "ds-mounts.json" -exec rm -rf {} + \
+		&& cp -a "${STAGING_DIR}/." "${BASE_DIR}/" \
+		|| { echo "Error: failed to replace the files in ${BASE_DIR}; the settings are kept, fix the cause and run the installer again" >&2; return 1; }
+	rm -rf "${STAGING_DIR}"
 }
 
 # An existing Let's Encrypt renewal job keeps the Certbot image it was written with until apps-ssl-setup runs again, so an update points it at the pinned one
@@ -1110,11 +1152,11 @@ reconfigure () {
 		[[ "${VARIABLE_VALUE}" != *$'\n'* && "${VARIABLE_VALUE}" != *$'\r'* ]] || { echo "Invalid multiline value for ${VARIABLE_NAME}" >&2; exit 1; }
 		[ -f "${ENV_FILE}" ] || { echo "Missing ${ENV_FILE}" >&2; exit 1; }
 
-		ENV_TMP="$(mktemp "${BASE_DIR}/.env.XXXXXX")"
 		# The value reaches awk through the environment: it stays off the command line and its backslashes are kept as they are
-		ENV_VALUE="${VARIABLE_VALUE}" awk -v key="${VARIABLE_NAME}" \
+		ENV_TMP="$(mktemp "${BASE_DIR}/.env.XXXXXX")" && ENV_VALUE="${VARIABLE_VALUE}" awk -v key="${VARIABLE_NAME}" \
 			'BEGIN { value=ENVIRON["ENV_VALUE"] } { eq=index($0,"="); name=substr($0,1,eq-1); indent=name; sub(/[^ \t].*$/,"",indent); gsub(/^[ \t]+|[ \t]+$/,"",name); if (!updated && eq && name == key) { print indent key "=" value; updated=1; next } print } END { if (!updated) print key "=" value }' \
-			"${ENV_FILE}" > "${ENV_TMP}" && mv -f "${ENV_TMP}" "${ENV_FILE}"
+			"${ENV_FILE}" > "${ENV_TMP}" && mv -f "${ENV_TMP}" "${ENV_FILE}" \
+			|| { rm -f "${ENV_TMP}"; echo "Error: failed to write ${VARIABLE_NAME} to ${ENV_FILE}" >&2; exit 1; }
 	fi
 }
 
@@ -1227,12 +1269,6 @@ setup_custom_config () {
 }
 
 install_mysql_server () {
-	reconfigure DATABASE_MIGRATION "${DATABASE_MIGRATION}"
-	reconfigure MYSQL_DATABASE "${MYSQL_DATABASE}"
-	reconfigure MYSQL_USER "${MYSQL_USER}"
-	reconfigure MYSQL_PASSWORD "${MYSQL_PASSWORD}"
-	reconfigure MYSQL_ROOT_PASSWORD "${MYSQL_ROOT_PASSWORD}"
-
 	if [[ -z ${MYSQL_HOST} ]] && [ "$INSTALL_MYSQL_SERVER" == "true" ]; then
 		if [ -n "${VOLUMES_DIR}" ]; then
 			mkdir -p "${VOLUMES_DIR}/mysql_data"
@@ -1405,7 +1441,7 @@ set_meet_chat_params () {
 	fi
 }
 
-# Writes the kept settings to the refreshed .env in every mode, also when this run does not touch meetings and chat
+# Writes the kept settings to the staged .env in every mode, also when this run does not touch meetings and chat
 save_meet_chat_params () {
 	local NAME PORT_SUFFIX=""
 	# Empty until meetings or chat are installed for the first time
@@ -1506,7 +1542,7 @@ install_meet_chat () {
 	echo "Turn on the plugins \"Meet\" and \"Chat\" in the portal: Developer Tools > Plugin SDK."
 }
 
-# download_files makes config/ anew, and a router this run did not recreate (the same version) still has the deleted
+# replace_files makes config/ anew, and a router this run did not recreate (the same version) still has the deleted
 # folder of the routes mounted: a reload would drop /meet/ and /chat/, only a restart mounts the new folder.
 refresh_router_routes () {
 	local ROUTER="${PACKAGE_SYSNAME}-router" ROUTES_DIR="${BASE_DIR}/config/nginx/services" MOUNTED WANTED
@@ -1611,13 +1647,7 @@ install_product () {
 			fi
 		fi
 
-		reconfigure ENV_EXTENSION "${ENV_EXTENSION}"
-		reconfigure APP_CORE_MACHINEKEY "${APP_CORE_MACHINEKEY}"
-		reconfigure IDENTITY_ENCRYPTION_SECRET "${IDENTITY_ENCRYPTION_SECRET}"
-		reconfigure APP_CORE_BASE_DOMAIN "${APP_CORE_BASE_DOMAIN}"
 		reconfigure APP_URL_PORTAL "${APP_URL_PORTAL:-"http://${PACKAGE_SYSNAME}-router:8092"}"
-		reconfigure EXTERNAL_PORT "${EXTERNAL_PORT}"
-		reconfigure EXTERNAL_PORT_HTTPS "${EXTERNAL_PORT_HTTPS}"
 
 		if [[ -z ${MYSQL_HOST} ]] && [ "$INSTALL_MYSQL_SERVER" == "true" ] && [[ -n $(docker ps -q --filter "name=${PACKAGE_SYSNAME}-mysql-server") ]]; then
 			wait_mysql_healthy
@@ -1682,7 +1712,7 @@ backup_before_update () {
 	MYSQL_CONTAINER=$(get_env_parameter "MYSQL_CONTAINER_NAME" | sed "s/\${CONTAINER_PREFIX}/${PACKAGE_SYSNAME}-/g")
 	MYSQL_CONTAINER="${MYSQL_CONTAINER:-${PACKAGE_SYSNAME}-mysql-server}"
 
-	# The refresh in download_files removes the old .env and compose files, so keep a private copy outside of the installer directory
+	# The refresh in replace_files removes the old .env and compose files, so keep a private copy outside of the installer directory
 	echo -n "Saving the current configuration to ${BACKUP_DIR}..."
 	if ( umask 077; mkdir -p "${BACKUP_DIR}" \
 		&& find "${BASE_DIR}" -maxdepth 1 -type f -exec cp -p {} "${BACKUP_DIR}/" \; \
@@ -1804,23 +1834,9 @@ install_standalone () {
 			fi
 		fi
 
-		reconfigure ENV_EXTENSION "${ENV_EXTENSION}"
 		reconfigure GIT_BRANCH "${GIT_BRANCH}"
-		reconfigure APP_CORE_BASE_DOMAIN "${APP_CORE_BASE_DOMAIN}"
-		# Must stay shared across deployment modes.
-		reconfigure APP_CORE_MACHINEKEY "${APP_CORE_MACHINEKEY}"
-		reconfigure IDENTITY_ENCRYPTION_SECRET "${IDENTITY_ENCRYPTION_SECRET}"
 		# A bundled or attached Docs calls back through the internal router; an external one needs a reachable URL.
 		[[ -n ${DOCUMENT_SERVER_HOST} && "${DOCUMENT_SERVER_ATTACHED}" != "true" ]] && reconfigure APP_URL_PORTAL "${APP_URL_PORTAL}"
-		reconfigure EXTERNAL_PORT "${EXTERNAL_PORT}"
-		reconfigure EXTERNAL_PORT_HTTPS "${EXTERNAL_PORT_HTTPS}"
-		reconfigure DATABASE_MIGRATION "${DATABASE_MIGRATION}"
-		reconfigure MYSQL_DATABASE "${MYSQL_DATABASE}"
-		reconfigure MYSQL_USER "${MYSQL_USER}"
-		reconfigure MYSQL_PASSWORD "${MYSQL_PASSWORD}"
-		reconfigure MYSQL_ROOT_PASSWORD "${MYSQL_ROOT_PASSWORD}"
-		reconfigure DOCUMENT_SERVER_JWT_HEADER "${DOCUMENT_SERVER_JWT_HEADER}"
-		reconfigure DOCUMENT_SERVER_JWT_SECRET "${DOCUMENT_SERVER_JWT_SECRET}"
 
 		enable_document_server_env_file "${BASE_DIR}/docker-compose.yml"
 
@@ -2072,17 +2088,16 @@ start_installation () {
 
 	backup_before_update
 
+	download_files || exit 1
+
+	check_staged_files
+
 	if [ -n "${CURRENT_DEPLOYMENT_MODE}" ] && [ "${CURRENT_DEPLOYMENT_MODE}" != "${DEPLOYMENT_MODE}" ]; then
 		teardown_previous_deployment_mode
 	fi
 
-	download_files || exit 1
-	save_meet_chat_params
+	replace_files || exit 1
 	[ "${UPDATE}" != "true" ] || pin_certbot_in_renewal_job
-
-	check_docker_image
-
-	services_check_connection
 
 	setup_custom_config
 
