@@ -121,7 +121,7 @@ install_json() {
 		# Pinned to a commit and verified, so a change of the upstream branch can never reach a root-run script
 		local JSON_JS_URL="https://raw.githubusercontent.com/trentm/json/a8baa02b5d6fc5f0c16521372ee89674a4706d82/lib/json.js"
 		local JSON_JS_SHA256="811b93d71309041da77761ffdbb7a20d4a56e6a842823d0727262252f14461fb"
-		if curl -fsSL "${JSON_JS_URL}" -o /usr/bin/json && [ -s /usr/bin/json ] && echo "${JSON_JS_SHA256}  /usr/bin/json" | sha256sum -c - >/dev/null 2>&1; then
+		if curl -fsSL --retry 3 "${JSON_JS_URL}" -o /usr/bin/json && [ -s /usr/bin/json ] && echo "${JSON_JS_SHA256}  /usr/bin/json" | sha256sum -c - >/dev/null 2>&1; then
 			chmod 755 /usr/bin/json
 			command -v json >/dev/null 2>&1 && echo "OK" || { echo "ERROR: install failed"; return 1; }
 		else
@@ -160,6 +160,11 @@ env_configuration() {
 
 restart_services() {
 	chown -R ${PACKAGE_SYSNAME}:${PACKAGE_SYSNAME} $PRODUCT_DIR $LOG_DIR
+	# The postgres user runs the programs of Chat and Meet, so no other service may replace them or a directory above them, also before they are installed
+	chown root:root "$PRODUCT_DIR" "$PRODUCT_DIR/services"
+	for SERVICE_DIR in "$PRODUCT_DIR"/services/{Chat,Meet}; do
+		[ ! -d "$SERVICE_DIR" ] || chown -R root:root "$SERVICE_DIR"
+	done
 	# The services read their configuration but do not write it: root keeps it, so a compromised service cannot change what the root-run scripts read later
 	chown -R root:${PACKAGE_SYSNAME} $APP_DIR
 	# Only the root-run scripts use the secrets in .private, so the service group gets no access to it
@@ -454,7 +459,7 @@ setup_openresty(){
 		if command -v getenforce >/dev/null 2>&1; then
 			case "$(getenforce)" in
 				enforcing|permissive)
-					PORTS=(5000 5001 5003 5004 5005 5006 5007 5009 5010 5011 5012 5013 5014 5015 5027 5032 5033 5034 5075 5099 5100 5124 5157 5158 8080 9090 9834 9837)
+					PORTS=(5000 5001 5003 5004 5005 5006 5007 5009 5010 5011 5012 5013 5014 5015 5027 5032 5033 5034 5075 5099 5100 5124 5157 5158 5182 8080 9090 9834 9837)
 					setsebool -P httpd_can_network_connect on
 					EXISTING_PORTS="$(semanage port -l | awk '$1=="http_port_t" && $2=="tcp"{for(i=3;i<=NF;i++)print $i}' | tr ',' '\n' | tr -d ' ')"
 					for PORT in "${PORTS[@]}"; do
@@ -824,6 +829,151 @@ setup_rabbitmq() {
 	echo "OK"
 }
 
+# From the root directory: the postgres user cannot enter the current one when it is a home directory
+run_as_postgres() {
+	(cd / && runuser -u postgres -- "$@")
+}
+
+# The comment of our databases starts with it, the deployment id follows
+DATABASE_MARK="${PACKAGE_SYSNAME^^} Apps deployment "
+
+# The optional services keep their data on the local PostgreSQL server
+setup_postgresql() {
+	local SETUP_OUTPUT DEADLINE=$((SECONDS + 60))
+	if [ "$DIST" = "RedHat" ] && [ ! -s /var/lib/pgsql/data/PG_VERSION ]; then
+		SETUP_OUTPUT=$(postgresql-setup --initdb 2>&1) || { echo "ERROR: PostgreSQL is not set up: ${SETUP_OUTPUT}"; return 1; }
+	fi
+	systemctl enable --now postgresql >/dev/null 2>&1
+	until run_as_postgres psql -qtAc "SELECT 1" >/dev/null 2>&1; do
+		[ "$SECONDS" -lt "$DEADLINE" ] || { echo "ERROR: PostgreSQL is not responding"; return 1; }
+		sleep 1
+	done
+	POSTGRES_PORT=$(run_as_postgres psql -tAc "SHOW port")
+}
+
+# Whether PostgreSQL lets the login <database>_app in with its password
+can_sign_in() {
+	PGPASSWORD="$2" psql -h 127.0.0.1 -p "$POSTGRES_PORT" -U "$1_app" -d "$1" -c '' >/dev/null 2>&1
+}
+
+# Creates the database and has the service's own program create the logins <database>_app and <database>_admin and update the schema
+prepare_database() {
+	local DATABASE=$1 PROGRAM=$2 APP_PASSWORD=$3 COMMENT MIGRATE_OUTPUT HBA_FILE DEADLINE
+	COMMENT=$(run_as_postgres psql -tAc "SELECT 'comment: ' || coalesce(shobj_description(oid, 'pg_database'), '') FROM pg_database WHERE datname = '${DATABASE}'")
+	if [ -z "$COMMENT" ]; then
+		run_as_postgres createdb -T template0 -E UTF8 --locale=C.UTF-8 "$DATABASE" "${DATABASE_MARK}$(deployment_id)" || return 1
+	elif [[ "$COMMENT" != "comment: ${DATABASE_MARK}"* ]]; then
+		echo "ERROR: the PostgreSQL database ${DATABASE} belongs to another program"; return 1
+	fi
+	# The program signs in over the local socket as the postgres user, so no superuser password exists
+	MIGRATE_OUTPUT=$(run_as_postgres "$PROGRAM" migrate 2>&1) || { echo "ERROR: the database ${DATABASE} was not updated: ${MIGRATE_OUTPUT}"; return 1; }
+
+	# The default access rules of RHEL refuse password logins, so such a database gets a rule of its own
+	! can_sign_in "$DATABASE" "$APP_PASSWORD" || return 0
+	HBA_FILE=$(run_as_postgres psql -tAc "SHOW hba_file")
+	# The first matching rule wins, so this one goes on top; md5 accepts passwords stored in either format
+	sed -i "1i host ${DATABASE} ${DATABASE}_app,${DATABASE}_admin 127.0.0.1/32 md5" "$HBA_FILE"
+	run_as_postgres psql -qtAc "SELECT pg_reload_conf()" >/dev/null
+	DEADLINE=$((SECONDS + 15))
+	until can_sign_in "$DATABASE" "$APP_PASSWORD"; do
+		[ "$SECONDS" -lt "$DEADLINE" ] || { echo "ERROR: ${DATABASE}_app cannot sign in to PostgreSQL"; return 1; }
+		sleep 1
+	done
+}
+
+# Writes the settings that come with the package, then those given as NAME=value; the lines an administrator added stay
+service_settings() {
+	local SETTINGS_FILE=$1 PACKAGED_FILE=$2 SETTING
+	shift 2
+	[ -f "$SETTINGS_FILE" ] || install -m 640 /dev/null "$SETTINGS_FILE"
+	while IFS= read -r SETTING; do
+		env_configuration "$SETTINGS_FILE" "${SETTING%%=*}" "${SETTING#*=}"
+	done < <(cat "$PACKAGED_FILE"; printf '%s\n' "$@")
+}
+
+# Ties the portals to their data in the optional services, so it never changes
+deployment_id() {
+	local ID_FILE="${APP_DIR}/.private/deployment-id"
+	# The databases stay when Apps is removed, so a new installation takes their id
+	[ -s "$ID_FILE" ] || {
+		run_as_postgres psql -tAc "SELECT substring(shobj_description(oid, 'pg_database') from '^${DATABASE_MARK}(.+)\$') FROM pg_database WHERE datname IN ('chat', 'gate')"
+		cat /proc/sys/kernel/random/uuid
+	} | grep -m1 . > "$ID_FILE"
+	cat "$ID_FILE"
+}
+
+# The team chat, an optional package
+setup_chat() {
+	echo -n "Configuring chat... "
+	local CHAT_DIR="${PRODUCT_DIR}/services/Chat" CHAT_DATA_DIR="/var/www/${PACKAGE_SYSNAME}/Data/Chat" APP_PASSWORD ADMIN_PASSWORD
+	APP_PASSWORD=$(generate_key "chat-app-password" 24)
+	ADMIN_PASSWORD=$(generate_key "chat-admin-password" 24)
+
+	setup_postgresql || return 1
+	CHAT_MIGRATE_DATABASE_URL="postgresql:///chat?host=/var/run/postgresql&port=${POSTGRES_PORT}&user=postgres" CHAT_APP_DATABASE_PASSWORD="$APP_PASSWORD" CHAT_ADMIN_DATABASE_PASSWORD="$ADMIN_PASSWORD" \
+		prepare_database chat "${CHAT_DIR}/bin/$(uname -m)/${PACKAGE_SYSNAME}-chat-server" "$APP_PASSWORD" || return 1
+
+	mkdir -p "$CHAT_DATA_DIR" && chown -R ${PACKAGE_SYSNAME}:${PACKAGE_SYSNAME} "$CHAT_DATA_DIR"
+	service_settings "${APP_DIR}/chat.env" "${CHAT_DIR}/chat.env" \
+		"CHAT_DATABASE_URL=postgresql://chat_app:${APP_PASSWORD}@127.0.0.1:${POSTGRES_PORT}/chat" \
+		"CHAT_ADMIN_DATABASE_URL=postgresql://chat_admin:${ADMIN_PASSWORD}@127.0.0.1:${POSTGRES_PORT}/chat" \
+		"CHAT_ADMIN_TOKEN=$(generate_key "chat-admin-token" 40)" \
+		"CHAT_DOCSPACE_API_BASE_URL=http://127.0.0.1:8092" \
+		"CHAT_DOCSPACE_DEPLOYMENT_ID=$(deployment_id)"
+	echo "OK"
+}
+
+# The meetings, an optional package
+setup_meet() {
+	echo -n "Configuring meetings... "
+	local MEET_DIR="${PRODUCT_DIR}/services/Meet" MEET_CONF_DIR="${APP_DIR}/meet" MEET_DATA_DIR="/var/www/${PACKAGE_SYSNAME}/Data/Meet"
+	local APP_PASSWORD ADMIN_PASSWORD KEY_NAME PORTAL_URL MEDIA_PORT CHAT_URL="" CHAT_TOKEN_FILE=""
+	APP_PASSWORD=$(generate_key "meet-app-password" 24)
+	ADMIN_PASSWORD=$(generate_key "meet-admin-password" 24)
+
+	setup_postgresql || return 1
+	MEET_GATE_MIGRATE_DATABASE_URL="postgresql:///gate?host=/var/run/postgresql&port=${POSTGRES_PORT}&user=postgres" MEET_GATE_APP_PASSWORD="$APP_PASSWORD" MEET_GATE_ADMIN_PASSWORD="$ADMIN_PASSWORD" \
+		prepare_database gate "${MEET_DIR}/bin/$(uname -m)/meet-gate" "$APP_PASSWORD" || return 1
+
+	mkdir -p "$MEET_CONF_DIR" "$MEET_DATA_DIR/certs" && chown -R ${PACKAGE_SYSNAME}:${PACKAGE_SYSNAME} "$MEET_DATA_DIR"
+	# The keys the gate signs its tokens with, and the secret of the names of the rooms' meetings
+	for KEY_NAME in login system; do
+		[ -s "${MEET_CONF_DIR}/${KEY_NAME}.key" ] || openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "${MEET_CONF_DIR}/${KEY_NAME}.key" 2>/dev/null || return 1
+		openssl pkey -in "${MEET_CONF_DIR}/${KEY_NAME}.key" -pubout -out "${MEET_CONF_DIR}/${KEY_NAME}.pub" || return 1
+	done
+	[ -s "${MEET_CONF_DIR}/room-names.key" ] || openssl rand -hex 32 > "${MEET_CONF_DIR}/room-names.key"
+
+	# The invitations to a room's meeting go through the chat's bot, when there is a chat
+	if [ -d "${PRODUCT_DIR}/services/Chat/bin" ]; then
+		CHAT_URL="http://127.0.0.1:5181"
+		CHAT_TOKEN_FILE="${MEET_CONF_DIR}/chat-admin.token"
+		generate_key "chat-admin-token" 40 > "$CHAT_TOKEN_FILE"
+	fi
+	PORTAL_URL=$(json -f "${USER_CONF}" files.docservice.url.portal 2>/dev/null)
+	[[ "$PORTAL_URL" =~ ^https:// ]] || PORTAL_URL="https://${APP_HOST}"
+	MEDIA_PORT=$(sed -n 's/^JVB_PORT=//p' "${APP_DIR}/meet.env" 2>/dev/null)
+	MEDIA_PORT=${MEDIA_PORT:-10000}
+	service_settings "${APP_DIR}/meet.env" "${MEET_DIR}/meet.env" \
+		"MEET_GATE_DATABASE_URL=postgresql://gate_app:${APP_PASSWORD}@127.0.0.1:${POSTGRES_PORT}/gate" \
+		"MEET_GATE_ADMIN_DATABASE_URL=postgresql://gate_admin:${ADMIN_PASSWORD}@127.0.0.1:${POSTGRES_PORT}/gate" \
+		"MEET_GATE_DOCSPACE_API_BASE_URL=http://127.0.0.1:8092" \
+		"MEET_GATE_DOCSPACE_DEPLOYMENT_ID=$(deployment_id)" \
+		"MEET_GATE_MEETING_URL=${PORTAL_URL%/}" \
+		"MEET_GATE_CHAT_ADMIN_URL=${CHAT_URL}" \
+		"MEET_GATE_CHAT_ADMIN_TOKEN_FILE=${CHAT_TOKEN_FILE}" \
+		"MEET_GATE_CHAT_BOT_ID=${CHAT_URL:+5f1e7d2a-6c3b-4e8a-9d0f-1b2c3d4e5f60}" \
+		"MEET_GATE_CHAT_BOT_USERNAME=${CHAT_URL:+meetings}" \
+		"MEET_GATE_CHAT_BOT_NAME=${CHAT_URL:+Meetings}" \
+		"JVB_PORT=${MEDIA_PORT}" \
+		"JVB_AUTH_PASSWORD=$(generate_key "meet-bridge-password" 24)" \
+		"JICOFO_AUTH_PASSWORD=$(generate_key "meet-focus-password" 24)"
+	if [ "$(systemctl is-active firewalld.service 2>/dev/null)" = "active" ] && ! firewall-cmd --permanent --zone=public --query-port="${MEDIA_PORT}/udp" >/dev/null 2>&1; then
+		firewall-cmd --permanent --zone=public --add-port="${MEDIA_PORT}/udp" >/dev/null && firewall-cmd --reload >/dev/null
+	fi
+	echo "OK"
+	echo "Note: the meetings need the portal on HTTPS and UDP port ${MEDIA_PORT} open to the browsers."
+}
+
 generate_key() {
 	local FILE_NAME=$1
 	local KEY_LENGTH=${2:-12}
@@ -971,7 +1121,8 @@ check_connection_external_services() {
 stop_services() {
 	echo -n "Stopping services... "
 	systemctl daemon-reload
-	systemctl stop "${SERVICES_LIST[@]}" 2>&1 || true
+	# The optional services are not in the list yet; patterns match only the installed ones
+	systemctl stop "${SERVICES_LIST[@]}" "${PRODUCT}-chat*.service" "${PRODUCT}-meet-*.service" 2>&1 || true
 	[ "${PRESERVE_DOCS}" = true ] || systemctl stop 'ds-*.service' 2>&1 || true
 	echo "OK"
 }
@@ -1059,6 +1210,22 @@ fi
 
 if $PACKAGE_MANAGER opensearch-dashboards >/dev/null 2>&1; then
 	setup_dashboards
+fi
+
+# An optional service is found by its files: when all packages are installed at once, its own may not be registered yet
+if [ -d "${PRODUCT_DIR}/services/Chat/bin" ]; then
+	if setup_chat; then
+		SERVICES_LIST+=("${PRODUCT}-chat")
+	else
+		echo "WARNING: the chat is not configured, ${PACKAGE_SYSNAME^^} Apps continues without it." >&2
+	fi
+fi
+if [ -d "${PRODUCT_DIR}/services/Meet/bin" ]; then
+	if setup_meet; then
+		SERVICES_LIST+=("${PRODUCT}-meet-"{gate,signal,focus,bridge})
+	else
+		echo "WARNING: the meetings are not configured, ${PACKAGE_SYSNAME^^} Apps continues without them." >&2
+	fi
 fi
 
 if $PACKAGE_MANAGER fluent-bit >/dev/null 2>&1; then

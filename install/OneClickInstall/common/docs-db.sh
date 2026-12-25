@@ -54,9 +54,20 @@ get_saved_config_value() {
     done
 }
 
+# Print the JWT settings for a new Docs package: the given value, else the one of the Docs installed before, so integrations keep working after a reinstallation or a change of the edition: docs_jwt_secret [secret], docs_jwt_header [header]
+docs_jwt_secret() {
+    local SECRET="${1:-$(get_saved_config_value services.CoAuthoring.secret.inbox.string)}"
+    printf '%s\n' "${SECRET:-$(random_string 32)}"
+}
+
+docs_jwt_header() {
+    local HEADER="${1:-$(get_saved_config_value services.CoAuthoring.token.inbox.header)}"
+    printf '%s\n' "${HEADER:-AuthorizationJwt}"
+}
+
 # A host is local when it is empty, a Unix socket path, or resolves to a loopback or local address
 docs_host_is_local() {
-    # documentserver-configure.sh also takes a host with its port
+    # documentserver-configure also takes a host with its port
     local ADDRESSES DB_HOST="${1%:5432}"
     case "${DB_HOST:-localhost}" in
         /*|localhost|localhost.*|127.*|::1|0.0.0.0|"$(hostname)"|"$(hostname -f 2>/dev/null)") return 0 ;;

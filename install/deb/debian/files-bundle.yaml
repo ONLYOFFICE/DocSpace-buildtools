@@ -120,6 +120,18 @@ files:
     content: |
       debian/build/publish/services/ASC.AI.Chat var/www/{{package_sysname}}/{{product}}/services
 
+  - name: "{{package_name}}-chat.install"
+    content: |
+      debian/build/publish/services/Chat var/www/{{package_sysname}}/{{product}}/services
+      debian/build/publish/routes/chat/* etc/openresty/includes/services
+
+  - name: "{{package_name}}-meet.install"
+    content: |
+      debian/build/publish/services/Meet var/www/{{package_sysname}}/{{product}}/services
+      debian/build/publish/routes/meet/* etc/openresty/includes/services
+      debian/build/publish/routes/meet-server/* etc/openresty/includes/meet
+      debian/build/publish/routes/onlyoffice-meet.conf etc/openresty/conf.d
+
   - name: "{{package_name}}-ssoauth.install"
     content: |
       debian/build/publish/services/ASC.SsoAuth var/www/{{package_sysname}}/{{product}}/services

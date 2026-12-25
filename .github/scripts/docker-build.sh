@@ -63,6 +63,10 @@ bake() {
   [ "${REBUILD:-false}" != true ] || REBUILD_ARGS=(--set "*.args.SECURITY_UPGRADE=true" --pull --no-cache)
 
   cd "${ROOT}/install/docker"
+  # The standalone image takes the meetings and the chat from the same images as the other deployments (build.hcl reads
+  # them; an older commit without them in .env builds with the defaults of its Dockerfile)
+  local NAME
+  for NAME in MEET_IMAGE_NAME CHAT_IMAGE_NAME; do export "${NAME}=$(sed -n "s/^ *${NAME}=//p" .env)"; done
   # Layers go out as zstd, base image layers included (force-compression): about 80 MiB less than gzip for the standalone image.
   # BuildKit maps level 19 to its best zstd mode; pulling needs Docker 23+ / containerd 1.5+, install-Docker.sh asks for 24
   docker buildx bake -f build/build.hcl "$@" \

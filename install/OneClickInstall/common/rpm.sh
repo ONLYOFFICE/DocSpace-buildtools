@@ -39,7 +39,7 @@
 
 # A dependency can upgrade openssl-libs past the version the installed OpenSSH was built for; sshd then drops every new connection
 openssh_openssl_mismatch() {
-    rpm -q openssh >/dev/null 2>&1 && { /usr/sbin/sshd -t 2>&1; ssh -V 2>&1; } | grep -q "OpenSSL version mismatch"
+    package_installed openssh && { /usr/sbin/sshd -t 2>&1; ssh -V 2>&1; } | grep -q "OpenSSL version mismatch"
 }
 
 # Upgrades OpenSSH to match; a failure only warns, since the installation itself has succeeded
@@ -55,7 +55,7 @@ repair_openssh_after_openssl_upgrade() {
 # A newer RabbitMQ refuses to boot on data whose required feature flags are off (nodes upgraded from older releases keep new flags off), so a broker about to be upgraded turns them all on first
 enable_rabbitmq_feature_flags() {
     local UPDATE_CODE=0
-    rpm -q rabbitmq-server >/dev/null 2>&1 || return 0
+    package_installed rabbitmq-server || return 0
     ${package_manager} -q check-update rabbitmq-server >/dev/null 2>&1 || UPDATE_CODE=$?
     [ "${UPDATE_CODE}" -ne 0 ] || return 0
     # Exit code 100 means an update is pending; any other one is a failed check, and the install that follows may still upgrade the broker
@@ -92,7 +92,7 @@ add_rabbitmq_repo() {
     rm -f /etc/yum.repos.d/rabbitmq_rabbitmq-server.repo /etc/yum.repos.d/rabbitmq_erlang.repo
     # packagecloud's script imported these two unknown keys into the rpm database from 2026-12-18 on, where they would vouch for packages of any repository
     for KEY_PACKAGE in gpg-pubkey-d12966c7 gpg-pubkey-12c9394a; do
-        ! rpm -q "${KEY_PACKAGE}" >/dev/null 2>&1 || rpm -e --allmatches "${KEY_PACKAGE}" || { echo "Error: the unknown key ${KEY_PACKAGE} could not be removed from the rpm database" >&2; return 1; }
+        ! package_installed "${KEY_PACKAGE}" || rpm -e --allmatches "${KEY_PACKAGE}" || { echo "Error: the unknown key ${KEY_PACKAGE} could not be removed from the rpm database" >&2; return 1; }
     done
     if [ "${REPO_VERSION}" = "7" ]; then
         # The mirrors have no el/7 build, so EL7 keeps packagecloud, whose packages carry the RabbitMQ release key
@@ -105,6 +105,27 @@ add_rabbitmq_repo() {
         # The mirrors also hold RabbitMQ 4, which needs Erlang 27 or later: RabbitMQ stays on 3.x, and its Erlang major in add_erlang_repo moves with it
         add_rabbitmq_mirror_repo rabbitmq-server "rabbitmq/el/${REPO_VERSION}/noarch" "rabbitmq-server-3.*" \
             "cloudsmith.rabbitmq-server.9F4587F226208342.key" "C072C9604725BAA218E1F2479F4587F226208342"
+    fi
+}
+
+# Offers to replace a RabbitMQ that did not come from the repository of add_rabbitmq_repo; a refusal keeps it without the new repositories
+replace_old_rabbitmq() {
+    local SOURCE_REPO
+    package_installed rabbitmq-server || return 0
+    # The list shows the source repository of an installed package on yum and dnf; the ui_from_repo tag of repoquery does so only on yum
+    SOURCE_REPO=$(${package_manager} -q list installed rabbitmq-server | awk '$1 ~ /^rabbitmq-server\./ {sub(/^@/, "", $NF); print $NF; exit}')
+    [ "${SOURCE_REPO}" != "rabbitmq_rabbitmq-server" ] || return 0
+    echo "You have an old version of RabbitMQ installed. The update will cause the RabbitMQ database to be deleted."
+    echo "If you use the database only in the ONLYOFFICE configuration, then the update will be safe for you."
+    echo "Select 'Y' to install the new version of RabbitMQ (recommended). Select 'N' to keep the current version of RabbitMQ."
+    if ask_yes_no "Install a new version of RabbitMQ"; then
+        # Stop the broker before wiping its data: a running node writes to mnesia on shutdown, and the node is named after the host, not localhost
+        systemctl stop rabbitmq-server || true
+        ${package_manager} -y remove rabbitmq-server 'erlang*'
+        rm -rf /var/lib/rabbitmq/mnesia
+        rm -f /etc/yum.repos.d/rabbitmq-server.repo
+    else
+        rm -f /etc/yum.repos.d/rabbitmq_*
     fi
 }
 
@@ -194,10 +215,28 @@ EOF
     ${package_manager} -q makecache -y --disablerepo='*' --enablerepo="rabbitmq_${REPO_NAME}"
 }
 
-# Makes PostgreSQL store and ask for SCRAM passwords on localhost; a running server applies the new rules only after a reload
+# Installs PostgreSQL of the distribution, moves the data of an older major release to it and turns on SCRAM passwords
+install_postgresql() {
+    local UPDATE_CODE=0
+    ${package_manager} check-update postgresql || UPDATE_CODE=$?
+    ${package_manager} -y install postgresql postgresql-server
+    # Exit code 100 means that an update was pending
+    if [ "${UPDATE_CODE}" -eq 100 ]; then
+        ${package_manager} -y install postgresql-upgrade
+        postgresql-setup --upgrade || true
+    fi
+    postgresql-setup --initdb || true
+    configure_postgres_auth
+}
+
+# Makes PostgreSQL store and ask for SCRAM passwords on localhost, which a running server does only after reload_postgresql
 configure_postgres_auth() {
     sed -E -i "s/(host\s+(all|replication)\s+all\s+(127\.0\.0\.1\/32|\:\:1\/128)\s+)(ident|trust|md5)/\1scram-sha-256/" /var/lib/pgsql/data/pg_hba.conf
     sed -i "s/^#\?password_encryption = .*/password_encryption = 'scram-sha-256'/" /var/lib/pgsql/data/postgresql.conf
+}
+
+reload_postgresql() {
+    systemctl reload postgresql || warn "could not reload PostgreSQL, see: systemctl status postgresql; journalctl -u postgresql"
 }
 
 # The rules of configure_postgres_auth refuse a role created earlier with an md5 hash, so the Docs password is set again and stored as SCRAM
@@ -230,4 +269,18 @@ repair_docs_db_login() {
     # The session asks for SCRAM itself, as password_encryption in postgresql.conf also waits for a reload; a failure must not stop the update half-way, the check below reports it
     printf "SET password_encryption = 'scram-sha-256';\nALTER USER %s WITH PASSWORD '%s';\n" "${DB_USER}" "${DB_PASS//"'"/"''"}" | run_postgres_sql -p "${DB_PORT}" || true
     docs_db_login_works "${DB_NAME}" "${DB_USER}" "${DB_PASS}" -p "${DB_PORT}" || warn "Docs still cannot log in to PostgreSQL as ${DB_USER}, check /var/lib/pgsql/data/pg_hba.conf"
+}
+
+# Configures an installed Docs package with its command, whose old name is documentserver-configure.sh; the paid editions also get the database of setup_docs_db, RabbitMQ and Redis: configure_docs <package>
+configure_docs() {
+    if [ "$1" = "${package_sysname}-documentserver" ]; then
+        documentserver-configure
+        return
+    fi
+    # The passwords go through the environment, which keeps them off the command line
+    DB_PWD="${DS_DB_PWD}" AMQP_SERVER_PWD="${DS_RABBITMQ_PWD:-guest}" documentserver-configure \
+        --databasehost "${DS_DB_HOST:-localhost}" --databasename "${DS_DB_NAME}" --databaseuser "${DS_DB_USER}" \
+        --amqphost "${DS_RABBITMQ_HOST:-localhost}" --amqpuser "${DS_RABBITMQ_USER:-guest}" --redishost "${DS_REDIS_HOST:-localhost}"
+    # A package that ignored DB_PWD would leave Docs without its database, so that is reported instead of passing silently
+    [ "$(get_saved_config_value services.CoAuthoring.sql.dbPass)" = "${DS_DB_PWD}" ] || die "documentserver-configure did not store the database password in local.json"
 }
