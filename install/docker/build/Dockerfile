@@ -21,8 +21,8 @@ ARG MCP_IMAGE="onlyoffice/docspace-mcp:3.4.1@sha256:406aa4388d8bafa20a2b21888c4d
 # ffmpeg helper image built from Dockerfile.ffvideo, pinned by digest; rebuild it and update both together
 ARG FFVIDEO_IMAGE="onlyoffice/ffvideo:7.1@sha256:ad4b8dfa2f601763bf004dc0ddee8a5f786b2d3169a21a0f5d6b0a2322a6db72"
 # Meetings and the team chat of the standalone image, the same tags as MEET_IMAGE_NAME and CHAT_IMAGE_NAME in ../.env: main-build.yml passes those here (build.hcl), a build by hand and the workflow of master take these
-ARG MEET_IMAGE="onlyoffice/4testing-meet:376b9629bf"
-ARG CHAT_IMAGE="onlyoffice/4testing-chat:81558bb093"
+ARG MEET_IMAGE="onlyoffice/4testing-meet:6031086e1a"
+ARG CHAT_IMAGE="onlyoffice/4testing-chat:90f4fe5e25"
 
 # Retries a download command with growing pauses: Ubuntu mirror syncs and Maven Central 429 answers pass within minutes
 FROM scratch AS retry-helper
