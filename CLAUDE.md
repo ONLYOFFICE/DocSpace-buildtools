@@ -120,10 +120,10 @@ install/
                               rabbitmq.sh (loopback only) and preserve-docs.sh are only here. The DEB and RPM entry scripts load a part inside
                               the function load_part, so a variable for other parts must not use declare, which keeps it there
   common/                   — Shared packaging: build-services.py/sh, build-linux-package.sh, changelog.sh,
-                              packages-build.sh, plugins-build.sh, offline-self-extracting.sh, systemd/,
-                              product-configuration, product-ssl-setup (installed as apps-configuration / apps-ssl-setup),
-                              meet-chat/ (addresses and paths of the meetings and the chat for the standalone image; settings.sh adds the
-                              settings they share with the containers)
+                              packages-build.sh, plugins-build.sh, offline-self-extracting.sh, systemd/, meet-chat-{sources,build}.sh (the meet/chat
+                              packages), product-configuration, product-ssl-setup (installed as apps-configuration / apps-ssl-setup),
+                              meet-chat/ (addresses and paths of the meetings and the chat for the packages and the standalone image; settings.sh
+                              adds the settings they share with the containers)
   win/                      — Windows installer, installation in win/README.md: build/ (PowerShell:
                               build.ps1 runs the stages and holds the small ones, download.ps1, package.ps1, versions.ps1 the component versions;
                               lib/ helpers incl. configure-files.ps1 and build-openresty.ps1, which builds OpenResty from source
