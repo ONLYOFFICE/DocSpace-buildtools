@@ -6,9 +6,13 @@
 
 services:
   onlyoffice-meet-recorder:
-    image: "${REGISTRY}${MEET_RECORDER_IMAGE_NAME}"
+    # without ${REGISTRY}: the image is not on Docker Hub, its name has a registry of its own
+    image: "${MEET_RECORDER_IMAGE_NAME}"
     container_name: ${MEET_RECORDER_CONTAINER_NAME}
     restart: always
+    labels:
+      # another sum makes the container anew: Compose does not see that a mounted file has changed
+      meet.config-sum: "${MEET_CONFIG_SUM:-}"
     # its browser needs 2 GB of shared memory, the recorder does not start with less
     shm_size: 2gb
     environment:
@@ -27,8 +31,8 @@ services:
       # each participant's own sound (meet-tracks.yml) is put into the recording
       MEET_TRANSCRIPTS: ${MEET_TRANSCRIPTS:+${MEET_TRANSCRIBER_TOKEN:+true}}
     volumes:
-      - meet_recordings:/recordings
-      - meet_tracks:/tracks
+      - ${VOLUMES_DIR:+${VOLUMES_DIR}/}meet_recordings:/recordings
+      - ${VOLUMES_DIR:+${VOLUMES_DIR}/}meet_tracks:/tracks
       - ./config/meet/recorder-finalize.sh:/finalize.sh:ro
       - ./config/meet/recorder-tracks.py:/recorder-tracks.py:ro
 

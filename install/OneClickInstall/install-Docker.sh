@@ -1455,6 +1455,7 @@ save_meet_chat_params () {
 	for NAME in "${MEET_CHAT_PARAMS[@]}"; do
 		reconfigure "${NAME}" "${!NAME}"
 	done
+	reconfigure MEET_CONFIG_SUM "$(cat "${BASE_DIR}"/config/meet/*.* | cksum | tr -d '[:space:]')"
 	# reconfigure leaves the default of .env (true) where there is no value
 	[ -n "${MEET_TRANSCRIPTS}" ] || sed -i "s~^\(\s*MEET_TRANSCRIPTS=\).*~\1~" "${BASE_DIR}/.env"
 }
@@ -1883,7 +1884,8 @@ install_standalone () {
 offline_check_docker_image() {
 	[ ! -f "$1" ] && { echo "Error: File '$1' does not exist."; exit 1; }
 	${DOCKER_COMPOSE} -f "$1" config | grep -oP 'image:\s*\K\S+' | while IFS= read -r IMAGE_TAG; do
-		docker images --format="{{.Repository}}:{{.Tag}}" "${IMAGE_TAG}"  | grep -q "${IMAGE_TAG%%:*}" || { echo "Error: The image '${IMAGE_TAG}' is not found in the local Docker registry."; kill -s TERM $PID; }
+		# inspect takes a name with a digest (name@sha256:...) as well
+		docker image inspect "${IMAGE_TAG}" >/dev/null 2>&1 || { echo "Error: The image '${IMAGE_TAG}' is not found in the local Docker registry."; kill -s TERM $PID; }
 	done
 }
 

@@ -8,6 +8,8 @@ services:
     image: "${REGISTRY}${MEET_TRACKS_IMAGE_NAME}"
     container_name: ${MEET_TRACKS_CONTAINER_NAME}
     restart: always
+    labels:
+      meet.config-sum: "${MEET_CONFIG_SUM:-}" # as in meet-recorder.yml
     environment:
       TZ: UTC
       JMR_DIRECTORY: /tracks
@@ -19,7 +21,7 @@ services:
     expose:
       - "8989"
     volumes:
-      - meet_tracks:/tracks
+      - ${VOLUMES_DIR:+${VOLUMES_DIR}/}meet_tracks:/tracks
       - ./config/meet/tracks-done.sh:/tracks-done.sh:ro
     networks:
       default:

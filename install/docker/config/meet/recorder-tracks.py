@@ -139,7 +139,8 @@ def add(video, parts, people, began):
 
 
 def tidy(meeting, parts, ended):
-    """Deletes the sound this recording took and the meeting's list, and what no recording took in a day."""
+    """Deletes the sound that is in this recording now (`parts`) and the meeting's list, and what no recording took in a
+    day."""
     for part in parts:
         # one that went on after this recording is the next one's too, which deletes it
         if 0 < mtime(part / "done") <= ended + LEAVES:
@@ -156,7 +157,7 @@ def tidy(meeting, parts, ended):
 
 
 def main(directory):
-    meeting, parts, ended = None, [], 0
+    meeting, taken, ended = None, [], 0
     try:
         meeting, people = meeting_of(directory)
         videos = sorted(directory.glob("*.mp4"))
@@ -170,9 +171,12 @@ def main(directory):
                 break
             time.sleep(1)
         # a file still being written, for the next recording, has this one's sound by now
-        print(f"{directory.name}: {add(videos[0], parts, people, began) if parts else 0} tracks of participants")
+        count = add(videos[0], parts, people, began) if parts else 0
+        print(f"{directory.name}: {count} tracks of participants")
+        # sound that did not get into the recording is nowhere else: it stays for a day (KEEP)
+        taken = parts if count else []
     finally:
-        tidy(meeting, parts, ended)
+        tidy(meeting, taken, ended)
 
 
 if __name__ == "__main__":

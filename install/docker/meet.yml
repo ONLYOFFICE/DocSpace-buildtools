@@ -34,16 +34,19 @@ services:
         chmod 644 /keys/meet/*.pub
         [ ! -f /keys/shared/chat-admin.token ] || chmod 600 /keys/shared/chat-admin.token
         if [ -n "$$TRANSCRIBER_TOKEN" ]; then printf '%s' "$$TRANSCRIBER_TOKEN" > /keys/shared/transcriber.token; chown 1000:1000 /keys/shared/transcriber.token; chmod 600 /keys/shared/transcriber.token; else rm -f /keys/shared/transcriber.token; fi
-        # the recorder writes there and the gate deletes what it saved, both as 1000
-        chown 1000:1000 /recordings /transcripts /tracks
+        # the recorder writes there and the gate deletes what it saved, both as 1000, and so does the meeting server;
+        # Docker creates the directories of VOLUMES_DIR for root
+        chown 1000:1000 /recordings /transcripts /tracks /config /models
     environment:
       CHAT_ADMIN_TOKEN: ${MEET_GATE_CHAT_ADMIN_URL:+${CHAT_ADMIN_TOKEN}}
       TRANSCRIBER_TOKEN: ${MEET_TRANSCRIPTS:+${MEET_TRANSCRIBER_TOKEN}}
     volumes:
-      - meet_keys:/keys
-      - meet_recordings:/recordings
-      - meet_transcripts:/transcripts
-      - meet_tracks:/tracks
+      - ${VOLUMES_DIR:+${VOLUMES_DIR}/}meet_keys:/keys
+      - ${VOLUMES_DIR:+${VOLUMES_DIR}/}meet_recordings:/recordings
+      - ${VOLUMES_DIR:+${VOLUMES_DIR}/}meet_transcripts:/transcripts
+      - ${VOLUMES_DIR:+${VOLUMES_DIR}/}meet_tracks:/tracks
+      - ${VOLUMES_DIR:+${VOLUMES_DIR}/}meet_config:/config
+      - ${VOLUMES_DIR:+${VOLUMES_DIR}/}meet_models:/models
 
   # Creates the gate's roles and applies pending schema changes, then exits: the gate itself never gets the password of POSTGRES_USER
   onlyoffice-meet-migrate:
@@ -115,9 +118,9 @@ services:
       - "8100"
       - "8101"
     volumes:
-      - meet_keys:/keys:ro
-      - meet_recordings:/recordings
-      - meet_transcripts:/transcripts
+      - ${VOLUMES_DIR:+${VOLUMES_DIR}/}meet_keys:/keys:ro
+      - ${VOLUMES_DIR:+${VOLUMES_DIR}/}meet_recordings:/recordings
+      - ${VOLUMES_DIR:+${VOLUMES_DIR}/}meet_transcripts:/transcripts
     networks:
       default:
         aliases:
@@ -129,6 +132,8 @@ services:
     image: "${REGISTRY}${MEET_IMAGE_NAME}"
     container_name: ${MEET_CONTAINER_NAME}
     restart: always
+    labels:
+      meet.config-sum: "${MEET_CONFIG_SUM:-}" # as in meet-recorder.yml
     # its web server resolves the gate's address at its start: a gate made anew (the chat is added) restarts it
     depends_on:
       onlyoffice-meet-gate:
@@ -189,8 +194,8 @@ services:
       - "8000"
       - "5280"
     volumes:
-      - meet_config:/config
-      - meet_models:/models
+      - ${VOLUMES_DIR:+${VOLUMES_DIR}/}meet_config:/config
+      - ${VOLUMES_DIR:+${VOLUMES_DIR}/}meet_models:/models
       - ./config/meet/custom-config.js:/config/custom-config.js:ro
       - ./config/meet/custom-interface_config.js:/config/custom-interface_config.js:ro
       - ./config/meet/custom-meet.conf:/config/nginx/custom-meet.conf:ro
