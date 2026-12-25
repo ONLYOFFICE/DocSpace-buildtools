@@ -1,4 +1,7 @@
 %changelog
+* Fri Nov 27 2026 %{packager} - 4.0.2
+  - Upstream has been updated to version 4.0.2.
+
 * Tue Nov 03 2026 %{packager} - 4.0.1
   - Updated Node.js to v24.22.1 due to vulnerabilities
     (CVE-2026-105481, CVE-2026-105482, CVE-2026-105483,

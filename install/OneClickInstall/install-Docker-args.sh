@@ -67,7 +67,7 @@ while [ "$1" != "" ]; do
         -meetp   | --meetport            ) [ -n "$2" ] && MEET_PORT=$2                                                            && shift ;;
         -meetip  | --meetpublicip        ) [ -n "$2" ] && MEET_PUBLIC_IP=$2                                                       && shift ;;
         -meetrec | --meetrecording       ) [ -n "$2" ] && MEET_RECORDING=$2                                                       && shift ;;
-        -meettr  | --meettranscripts     ) [ -n "$2" ] && MEET_TRANSCRIPTS=${2/remote/true} && MEET_TRANSCRIBER_REMOTE=$([ "$2" = remote ] && echo true || echo false) && shift ;;
+        -meettr  | --meettranscripts     ) [ -n "$2" ] && MEET_TRANSCRIPTS=$2                                                     && shift ;;
         -imysql  | --installmysql        ) [ -n "$2" ] && INSTALL_MYSQL_SERVER=$2                                                 && shift ;;
         -irbt    | --installrabbitmq     ) [ -n "$2" ] && INSTALL_RABBITMQ=$2 && INSTALL_RABBITMQ_SET="true"                      && shift ;;
         -irds    | --installredis        ) [ -n "$2" ] && INSTALL_REDIS=$2 && INSTALL_REDIS_SET="true"                           && shift ;;
@@ -284,6 +284,7 @@ validate_bool --offline "$OFFLINE_INSTALLATION"
 validate_bool --makeswap "$MAKESWAP"
 validate_bool --localscripts "$LOCAL_SCRIPTS"
 validate_bool --databasemigration "$DATABASE_MIGRATION"
+validate_bool --meetrecording "$MEET_RECORDING"
 
 validate_bool_or_pull --installdocspace "$INSTALL_PRODUCT"
 validate_bool_or_pull --installdocs "$INSTALL_DOCUMENT_SERVER"
@@ -292,6 +293,15 @@ validate_bool_or_pull --installrabbitmq "$INSTALL_RABBITMQ"
 validate_bool_or_pull --installredis "$INSTALL_REDIS"
 validate_bool_or_pull --installelastic "$INSTALL_ELASTICSEARCH"
 validate_bool_or_pull --installfluentbit "$INSTALL_FLUENT_BIT"
+validate_bool_or_pull --installmeet "$INSTALL_MEET"
+validate_bool_or_pull --installchat "$INSTALL_CHAT"
+
+case "$MEET_TRANSCRIPTS" in
+    "" ) ;;
+    true | false ) MEET_TRANSCRIBER_REMOTE="false" ;;
+    remote ) MEET_TRANSCRIPTS="true" MEET_TRANSCRIBER_REMOTE="true" ;;
+    * ) echo "Error: Invalid --meettranscripts '${MEET_TRANSCRIPTS}'. Valid values: true, remote, false." >&2; exit 1 ;;
+esac
 
 if [[ "$OSTYPE" == darwin* ]]; then
     { [ -z "${CERTIFICATE_PATH}${CERTIFICATE_KEY_PATH}${LETS_ENCRYPT_DOMAIN}${LETS_ENCRYPT_MAIL}" ] || [ -z "${DEPLOYMENT_MODE}" ] || [ "${DEPLOYMENT_MODE}" = "standalone" ]; } || { echo "Error: HTTPS options (--certfile, --certkeyfile, --letsencryptdomain, --letsencryptmail) are supported on macOS only in the standalone deployment mode." >&2; exit 1; }
