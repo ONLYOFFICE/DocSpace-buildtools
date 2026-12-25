@@ -94,7 +94,7 @@ make_swap_on_low_memory() {
     local MEMORY_REQUIREMENTS=16000 #RAM ~16Gb
     local TOTAL_MEMORY
 
-    TOTAL_MEMORY=$(free --mega | awk '/^Mem:/ { print $2 }')
+    TOTAL_MEMORY=$(LC_ALL=C free --mega | awk '/^Mem:/ { print $2 }')
 
     if [ "${TOTAL_MEMORY}" -lt "${MEMORY_REQUIREMENTS}" ]; then
         make_swap "$1"

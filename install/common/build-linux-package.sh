@@ -10,9 +10,11 @@ set -xeo pipefail
 # DOTNET_VERSION/OPENSEARCH_VERSION/OPENRESTY_MIN_VERSION can be overridden via env; otherwise the defaults below apply.
 # Set SKIP_DEB_BUILDDEPS_CHECK=true where nodejs/dotnet aren't installed as
 # system packages (e.g. nvm-based agents), so dpkg-checkbuilddeps doesn't false-positive.
+# Rust with the x86_64 and aarch64 targets and cargo-zigbuild are needed for meetings and chat, see meet-chat-build.sh.
 # Must be run with the working directory at the repository root.
 
 PACKAGE_TYPE=${1:?Usage: $0 deb|rpm}
+command -v cargo-zigbuild >/dev/null || { echo "Install Rust and cargo-zigbuild first, the packages of meetings and chat need them: see build_packages.yml" >&2; exit 1; }
 RUN_NUMBER="${GITHUB_RUN_NUMBER:-${BUILD_NUMBER:?GITHUB_RUN_NUMBER or BUILD_NUMBER must be set}}"
 : "${BRANCH_BUILDTOOLS:?BRANCH_BUILDTOOLS must be set}"
 : "${BRANCH_CLIENT:?BRANCH_CLIENT must be set}"
@@ -40,7 +42,14 @@ esac
 
 [[ "${BRANCH_SERVER}" != "master" ]] && { PLUGINS_BRANCH="develop"; MCP_BRANCH="develop"; } || { PLUGINS_BRANCH="master"; MCP_BRANCH="main"; }
 download() { wget -q -O "${SOURCE_DIR}/$3.tar.gz" "https://codeload.github.com/${PACKAGE_SYSNAME}/$1/tar.gz/$2" && echo -e "\e[32m[OK] $3\e[0m" || { echo -e "\e[31m[FAILED] $3\e[0m"; return 1; }; }
+
+# CI has cloned them already, while it had the token; the next build takes new ones, also after a failed build
+MEET_CHAT_SOURCES="$(dirname "$(pwd -P)")/meet-chat-sources"
+trap 'rm -rf "$MEET_CHAT_SOURCES"' EXIT
+[ -d "$MEET_CHAT_SOURCES" ] || bash install/common/meet-chat-sources.sh "$BRANCH_SERVER"
+
 PIDS=()
+for SERVICE in meet chat; do tar -czf "${SOURCE_DIR}/${SERVICE}.tar.gz" --exclude=.git -C "$MEET_CHAT_SOURCES" "onlyoffice-${SERVICE}" & PIDS+=($!); done
 download  "$SOURCE_REPO-buildtools"    "$BRANCH_BUILDTOOLS"        buildtools & PIDS+=($!)
 download  "$SOURCE_REPO-client"        "$BRANCH_CLIENT"            client & PIDS+=($!)
 download  "$SOURCE_REPO-server"        "$BRANCH_SERVER"            server & PIDS+=($!)

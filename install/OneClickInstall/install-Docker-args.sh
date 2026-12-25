@@ -44,7 +44,7 @@ OFFLINE_IMAGE_LOAD="false"
 INSTALLATION_TYPE="enterprise"
 
 require_value() {
-    [ -n "${2-}" ] || { echo "Error: Missing value for ${1}" >&2; exit 1; }
+    [ -n "${2-}" ] || { echo "Error: Missing value for ${1%%=*}" >&2; exit 1; }
 }
 
 while [ "$1" != "" ]; do
@@ -62,6 +62,12 @@ while [ "$1" != "" ]; do
         -p       | --password            ) [ -n "$2" ] && PASSWORD=$2                                                             && shift ;;
         -ia      | --installapps         | -ids | --installdocspace ) [ -n "$2" ] && INSTALL_PRODUCT=$2                           && shift ;;
         -idocs   | --installdocs         ) [ -n "$2" ] && INSTALL_DOCUMENT_SERVER=$2                                              && shift ;;
+        -imeet   | --installmeet         ) [ -n "$2" ] && INSTALL_MEET=$2                                                         && shift ;;
+        -ichat   | --installchat         ) [ -n "$2" ] && INSTALL_CHAT=$2                                                         && shift ;;
+        -meetp   | --meetport            ) [ -n "$2" ] && MEET_PORT=$2                                                            && shift ;;
+        -meetip  | --meetpublicip        ) [ -n "$2" ] && MEET_PUBLIC_IP=$2                                                       && shift ;;
+        -meetrec | --meetrecording       ) [ -n "$2" ] && MEET_RECORDING=$2                                                       && shift ;;
+        -meettr  | --meettranscripts     ) [ -n "$2" ] && MEET_TRANSCRIPTS=${2/remote/true} && MEET_TRANSCRIBER_REMOTE=$([ "$2" = remote ] && echo true || echo false) && shift ;;
         -imysql  | --installmysql        ) [ -n "$2" ] && INSTALL_MYSQL_SERVER=$2                                                 && shift ;;
         -irbt    | --installrabbitmq     ) [ -n "$2" ] && INSTALL_RABBITMQ=$2 && INSTALL_RABBITMQ_SET="true"                      && shift ;;
         -irds    | --installredis        ) [ -n "$2" ] && INSTALL_REDIS=$2 && INSTALL_REDIS_SET="true"                           && shift ;;
@@ -132,7 +138,7 @@ while [ "$1" != "" ]; do
             echo "INSTALL / UPGRADE MODE:"
             help_opt "--installationtype"    "<edition>"      "Edition to install: community, developer, enterprise (default: enterprise)"
             help_opt "--update"              "<true|false>"   "true to upgrade existing components"
-            help_opt "--backup"              "<true|false>"   "true to also dump the bundled MySQL database before an update (the configuration is always saved)"
+            help_opt "--backup"              "<true|false>"   "true to also dump the bundled MySQL and Postgres databases before an update (the configuration is always saved)"
             help_opt "--uninstall"           "<true|false>"   "true to remove existing ${PRODUCT_NAME} (containers, volumes, configs)"
             help_opt "--noninteractive"      "<true|false>"   "true to auto-confirm prompts (default: false)"
 
@@ -166,6 +172,15 @@ while [ "$1" != "" ]; do
             help_opt "--docsurl"             "<URL>"          "URL for Document Server (e.g., http://docs.example.com:8083)"
             help_opt "--jwtheader"           "<header_name>"  "HTTP header for JWT tokens (e.g., AuthorizationJwt)"
             help_opt "--jwtsecret"           "<secret>"       "JWT secret key (default: random key)"
+
+            echo
+            echo "MEETINGS AND CHAT (the portal needs HTTPS for meetings):"
+            help_opt "--installmeet"         "<true|false>"   "Install/update the portals' meetings under /meet/ (default: true in standalone, false in the other modes; an update keeps the choice)"
+            help_opt "--meetport"            "<port>"         "UDP port of the meetings' media, open in the firewall (default: 10000)"
+            help_opt "--meetpublicip"        "<ip[,ip]>"      "Public address(es) of the meetings' media behind NAT (default: found through STUN)"
+            help_opt "--meetrecording"       "<true|false>"   "Record meetings on the server into their rooms; one at a time, about 2 CPUs and 2-4 GB (default: false, an update keeps it)"
+            help_opt "--meettranscripts"     "<true|remote|false>" "Turn videos into text with own models: here (up to 2 CPUs and 4 GB) or on other machines (default: true, an update keeps it)"
+            help_opt "--installchat"         "<true|false>"   "Install/update the portals' team chat under /chat/ (default: true in standalone, false in the other modes; an update keeps the choice)"
 
             echo
             echo "DEPENDENCY SERVICES:"
@@ -227,7 +242,7 @@ while [ "$1" != "" ]; do
             echo "  --installdocspace, --docspaceversion, --docspacehost"
             exit 0
         ;;
-        * ) echo "Unknown parameter $1" 1>&2; exit 1 ;;
+        * ) echo "Unknown parameter ${1%%=*}" 1>&2; exit 1 ;;
     esac
     shift
 done

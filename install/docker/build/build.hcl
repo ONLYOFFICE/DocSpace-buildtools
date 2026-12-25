@@ -3,6 +3,9 @@ variable "REGISTRY" { default = "" }
 variable "REPO" {}
 variable "DOCKER_IMAGE_PREFIX" {}
 variable "DOCKER_TAG" {}
+# From ../.env; without them the standalone image takes the defaults of the Dockerfile
+variable "MEET_IMAGE_NAME" { default = "" }
+variable "CHAT_IMAGE_NAME" { default = "" }
 
 target "onlyoffice-backup-worker" {
   context    = "build"
@@ -221,6 +224,8 @@ target "onlyoffice-standalone" {
   tags       = ["${REPO}/${DOCKER_IMAGE_PREFIX}:${DOCKER_TAG}"]
   args = {
     DEPLOY_ARGS = "deploy:preview"
+    MEET_IMAGE  = notequal(MEET_IMAGE_NAME, "") ? MEET_IMAGE_NAME : null
+    CHAT_IMAGE  = notequal(CHAT_IMAGE_NAME, "") ? CHAT_IMAGE_NAME : null
   }
 }
 

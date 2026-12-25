@@ -11,13 +11,13 @@
 %defattr(-, %{package_sysname}, %{package_sysname}, -)
 %{buildpath}/services/ASC.ApiSystem/
 %attr(644, root, root) /usr/lib/systemd/system/%{product}-api-system.service
-%dir %{buildpath}/services/
+%dir %attr(755, root, root) %{buildpath}/services/
 
 %files backup
 %defattr(-, %{package_sysname}, %{package_sysname}, -)
 %{buildpath}/services/ASC.Data.Backup/
 %attr(644, root, root) /usr/lib/systemd/system/%{product}-backup.service
-%dir %{buildpath}/services/
+%dir %attr(755, root, root) %{buildpath}/services/
 
 %files common
 %defattr(-, %{package_sysname}, %{package_sysname}, -)
@@ -43,7 +43,7 @@
 %defattr(-, %{package_sysname}, %{package_sysname}, -)
 %{buildpath}/services/ASC.Notify/
 %attr(644, root, root) /usr/lib/systemd/system/%{product}-notify.service
-%dir %{buildpath}/services/
+%dir %attr(755, root, root) %{buildpath}/services/
 
 %files files
 %defattr(-, %{package_sysname}, %{package_sysname}, -)
@@ -54,8 +54,9 @@
 
 %files proxy
 %defattr(-, %{package_sysname}, %{package_sysname}, -)
-%config %attr(644, root, root) %{_sysconfdir}/openresty/includes/*
+%config %attr(644, root, root) %{_sysconfdir}/openresty/includes/*.*
 %config %attr(644, root, root) %{_sysconfdir}/openresty/conf.d/*
+%exclude %{_sysconfdir}/openresty/conf.d/onlyoffice-meet.conf
 %config %attr(644, root, root) %{_sysconfdir}/openresty/html/*
 %attr(744, root, root) %{_bindir}/%{product}-ssl-setup
 %config %attr(640, root, %{package_sysname}) %{_sysconfdir}/%{package_sysname}/%{product}/openresty/nginx.conf.template
@@ -69,7 +70,7 @@
 %defattr(-, %{package_sysname}, %{package_sysname}, -)
 %{buildpath}/services/ASC.Studio.Notify/
 %attr(644, root, root) /usr/lib/systemd/system/%{product}-studio-notify.service
-%dir %{buildpath}/services/
+%dir %attr(755, root, root) %{buildpath}/services/
 
 %files people-server
 %defattr(-, %{package_sysname}, %{package_sysname}, -)
@@ -78,11 +79,30 @@
 %dir %{buildpath}/products/
 %dir %{buildpath}/products/ASC.People/
 
+%files chat
+%defattr(-, %{package_sysname}, %{package_sysname}, -)
+%attr(-, root, root) %{buildpath}/services/Chat/
+%dir %attr(755, root, root) %{_sysconfdir}/openresty/includes/services/
+%config %attr(644, root, root) %{_sysconfdir}/openresty/includes/services/*-chat.*
+%attr(644, root, root) /usr/lib/systemd/system/%{product}-chat.service
+%dir %attr(755, root, root) %{buildpath}/services/
+
+%files meet
+%defattr(-, %{package_sysname}, %{package_sysname}, -)
+%attr(-, root, root) %{buildpath}/services/Meet/
+%dir %attr(755, root, root) %{_sysconfdir}/openresty/includes/services/
+%config %attr(644, root, root) %{_sysconfdir}/openresty/includes/services/*-meet.*
+%config %attr(644, root, root) %{_sysconfdir}/openresty/conf.d/onlyoffice-meet.conf
+%dir %attr(755, root, root) %{_sysconfdir}/openresty/includes/meet/
+%config %attr(644, root, root) %{_sysconfdir}/openresty/includes/meet/*
+%attr(644, root, root) /usr/lib/systemd/system/%{product}-meet-*.service
+%dir %attr(755, root, root) %{buildpath}/services/
+
 %files ai-chat
 %defattr(-, %{package_sysname}, %{package_sysname}, -)
 %{buildpath}/services/ASC.AI.Chat/
 %attr(644, root, root) /usr/lib/systemd/system/%{product}-ai-chat.service
-%dir %{buildpath}/services/
+%dir %attr(755, root, root) %{buildpath}/services/
 
 %files studio
 %defattr(-, %{package_sysname}, %{package_sysname}, -)
@@ -94,31 +114,31 @@
 %defattr(-, %{package_sysname}, %{package_sysname}, -)
 %{buildpath}/services/ASC.SsoAuth/
 %attr(644, root, root) /usr/lib/systemd/system/%{product}-ssoauth.service
-%dir %{buildpath}/services/
+%dir %attr(755, root, root) %{buildpath}/services/
 
 %files identity-api
 %defattr(-, %{package_sysname}, %{package_sysname}, -)
 %{buildpath}/services/ASC.Identity.Registration
 %attr(644, root, root) /usr/lib/systemd/system/%{product}-identity-api.service
-%dir %{buildpath}/services/
+%dir %attr(755, root, root) %{buildpath}/services/
 
 %files identity-authorization
 %defattr(-, %{package_sysname}, %{package_sysname}, -)
 %{buildpath}/services/ASC.Identity.Authorization
 %attr(644, root, root) /usr/lib/systemd/system/%{product}-identity-authorization.service
-%dir %{buildpath}/services/
+%dir %attr(755, root, root) %{buildpath}/services/
 
 %files clear-events
 %defattr(-, %{package_sysname}, %{package_sysname}, -)
 %{buildpath}/services/ASC.ClearEvents/
 %attr(644, root, root) /usr/lib/systemd/system/%{product}-clear-events.service
-%dir %{buildpath}/services/
+%dir %attr(755, root, root) %{buildpath}/services/
 
 %files backup-worker
 %defattr(-, %{package_sysname}, %{package_sysname}, -)
 %{buildpath}/services/ASC.Data.Backup.Worker/
 %attr(644, root, root) /usr/lib/systemd/system/%{product}-backup-worker.service
-%dir %{buildpath}/services/
+%dir %attr(755, root, root) %{buildpath}/services/
 
 %files doceditor
 %defattr(-, %{package_sysname}, %{package_sysname}, -)
@@ -131,7 +151,7 @@
 %defattr(-, %{package_sysname}, %{package_sysname}, -)
 %{buildpath}/services/ASC.Migration.Runner/
 %attr(644, root, root) /usr/lib/systemd/system/%{product}-migration-runner.service
-%dir %{buildpath}/services/
+%dir %attr(755, root, root) %{buildpath}/services/
 
 %files login
 %defattr(-, %{package_sysname}, %{package_sysname}, -)
@@ -144,7 +164,7 @@
 %defattr(-, %{package_sysname}, %{package_sysname}, -)
 %{buildpath}/services/ASC.Web.HealthChecks.UI
 %attr(644, root, root) /usr/lib/systemd/system/%{product}-healthchecks.service
-%dir %{buildpath}/services/
+%dir %attr(755, root, root) %{buildpath}/services/
 
 %files plugins
 %defattr(-, %{package_sysname}, %{package_sysname}, -)
@@ -170,7 +190,7 @@
 %defattr(-, %{package_sysname}, %{package_sysname}, -)
 %{buildpath}/services/ASC.TelegramService/
 %attr(644, root, root) /usr/lib/systemd/system/%{product}-telegram.service
-%dir %{buildpath}/services/
+%dir %attr(755, root, root) %{buildpath}/services/
 
 %files ai
 %defattr(-, %{package_sysname}, %{package_sysname}, -)

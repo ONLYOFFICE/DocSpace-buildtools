@@ -35,7 +35,7 @@
  # SPDX-License-Identifier: AGPL-3.0-only
  #
 
-# Sourced by install-Docker.sh. Uses installer configuration and shared helpers.
+# Sourced by install-Docker.sh, also by a saved one of 4.0, which has no is_macos and nothing of common/: only an adoption may call them.
 # Contains Docs adoption, mount preservation, rollback and HTTPS handoff.
 
 # Docs saves its open documents on a stop, which takes longer than Docker's default 10 s (as stop_grace_period in ds.yml).
@@ -220,6 +220,10 @@ compose_with_document_server_mounts () {
 	if [ "${HAS_DOCS}" = true ] && [ -f "${BASE_DIR}/config/ds-mounts.json" ]; then
 		ARGS+=(-f "${BASE_DIR}/config/ds-mounts.json")
 	fi
+	# The uninstall of a saved 4.0 installer checks nothing before this and ignores a failed return
+	if [ "$1" = down ] && [ -d "${BASE_DIR}/.docs-restore" ]; then
+		check_installer_keeps_return_point || exit 1
+	fi
 	${DOCKER_COMPOSE} "${ARGS[@]}" "$@"
 	RESULT=$?
 	# Record only a new Compose Docs container, so rollback cannot remove the source.
@@ -256,37 +260,29 @@ rollback_document_server_migration () {
 	DS_ADOPTION_ACTIVE=false
 }
 
-detect_existing_document_server () {
-	if [ -d "${BASE_DIR}/.docs-restore" ]; then
-		load_document_server_restore || return 1
-	fi
-	[ "${UPDATE}" = "true" ] && return 0
-	[ "${INSTALL_DOCUMENT_SERVER}" = "true" ] || return 0
+# Prints the name and the image of the first Docs container started with docker run; those of Compose are not adopted.
+find_document_server_container () {
+	local CONTAINER IMAGE
+	# The status prefix is optional, so release images are adopted under any --status.
+	while read -r CONTAINER IMAGE; do
+		[ -z "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "${CONTAINER}" 2>/dev/null)" ] || continue
+		echo "${CONTAINER} ${IMAGE}"
+		return 0
+	done < <(docker ps -a --format '{{.Names}} {{.Image}}' 2>/dev/null | awk -v pkg="${PACKAGE_SYSNAME}" -v status="${STATUS}" 'BEGIN {prefix = (status == "") ? "" : "(" status ")?"} $2 ~ ("(^|/)"pkg"/"prefix"documentserver(-de|-ee)?(:|$)") {print}')
+}
 
-	local CONTAINER FOUND_IMAGE CANDIDATE
-	if [ -d "${BASE_DIR}/.docs-restore" ]; then
-		CONTAINER="${DS_ORIGINAL_ID}"
-		FOUND_IMAGE=$(jq -r '.[0].Config.Image' <<<"${DS_CONTAINER_INSPECT}")
-	else
-		# The status prefix is optional, so release images are adopted under any --status.
-		while read -r CANDIDATE FOUND_IMAGE; do
-			# Adopt only raw docker-run Docs containers.
-			[ -n "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "${CANDIDATE}" 2>/dev/null)" ] && continue
-			CONTAINER="${CANDIDATE}"
-			break
-		done < <(docker ps -a --format '{{.Names}} {{.Image}}' 2>/dev/null | awk -v pkg="${PACKAGE_SYSNAME}" -v status="${STATUS}" 'BEGIN {prefix = (status == "") ? "" : "(" status ")?"} $2 ~ ("(^|/)"pkg"/"prefix"documentserver(-de|-ee)?(:|$)") {print}')
-	fi
-	[ -z "${CONTAINER}" ] && return 0
+# A saved install-Docker.sh of 4.0 has no load_part, and it would delete the return point with the old configuration.
+check_installer_keeps_return_point () {
+	declare -F load_part >/dev/null || { echo "Error: a new version of the installer was released, download it again and start it" >&2; return 1; }
+}
 
-	# Inspect before stopping or recreating anything; mount options must survive too.
-	if [ ! -d "${BASE_DIR}/.docs-restore" ]; then
-		DS_CONTAINER_INSPECT=$(docker inspect --type container "${CONTAINER}") || return 1
-	fi
+# Plans the mounts, saves the return point and restores the original Docs on every exit until the adoption is finished.
+begin_document_server_adoption () {
+	check_installer_keeps_return_point || return 1
 	DS_MOUNT_PLAN=$(plan_document_server_mounts <<<"${DS_CONTAINER_INSPECT}") || return 1
 	[ -f "${BASE_DIR}/.docs-restore/container.json" ] || save_document_server_restore || return 1
 	DS_EXISTING_FRONTEND_ID=$(docker inspect --format '{{.Id}}' "${CONTAINER_NAME}" 2>/dev/null) || DS_EXISTING_FRONTEND_ID=""
 	DS_ADOPTION_ACTIVE=true
-	DS_PREVIOUS_EXIT_TRAP=$(trap -p EXIT)
 	# An exit inside check_staged_files leaves its local BASE_DIR in effect
 	DS_BASE_DIR="${BASE_DIR}"
 	trap 'DS_EXIT_STATUS=$?; BASE_DIR="${DS_BASE_DIR}"; rollback_document_server_migration; exit "${DS_EXIT_STATUS}"' EXIT
@@ -295,88 +291,104 @@ detect_existing_document_server () {
 	docker update --restart=no "${DS_ORIGINAL_ID}" >/dev/null || return 1
 	jq -r '.[] | "Docs mount: " + .source + " -> " + .target + " (" +
 		(if .managed then "copy to " + .managed else "keep original mount" end) + ")"' <<<"${DS_MOUNT_PLAN}"
+}
 
-	echo "Found an existing Document Server container (${CONTAINER}); attaching it instead of deploying a new one."
-
-	# Keep the detected edition/tag when adopting.
-	DOCUMENT_SERVER_IMAGE_NAME="${FOUND_IMAGE}"
-	if [[ "${FOUND_IMAGE}" == *:* ]] && [[ "${FOUND_IMAGE##*:}" != */* ]]; then
+# Keeps the edition and the version of the adopted Docs: set_adopted_document_server_image <image>
+set_adopted_document_server_image () {
+	DOCUMENT_SERVER_IMAGE_NAME="$1"
+	if [[ "$1" == *:* ]] && [[ "${1##*:}" != */* ]]; then
 		# Avoid treating registry:port as an image tag.
-		DOCUMENT_SERVER_IMAGE_NAME="${FOUND_IMAGE%:*}"
-		DOCUMENT_SERVER_VERSION="${FOUND_IMAGE##*:}"
+		DOCUMENT_SERVER_IMAGE_NAME="${1%:*}"
+		DOCUMENT_SERVER_VERSION="${1##*:}"
 	fi
-	if [ -f "${BASE_DIR}/.docs-restore/storage.json" ]; then
-		[ -s "${BASE_DIR}/.env" ] && [ -f "${BASE_DIR}/config/ds.env" ] &&
-			[ -s "${BASE_DIR}/config/ds-mounts.json" ] || {
-			echo "Saved Apps configuration is missing; restore it before reusing the Apps data." >&2
-			return 1
-		}
-		# Apps may have updated Docs or its JWT since the initial adoption.
-		DOCUMENT_SERVER_IMAGE_NAME=$(get_env_parameter DOCUMENT_SERVER_IMAGE_NAME)
-		DOCUMENT_SERVER_IMAGE_NAME="${DOCUMENT_SERVER_IMAGE_NAME%:*}"
-		DOCUMENT_SERVER_VERSION=$(get_env_parameter DOCUMENT_SERVER_VERSION)
-		DOCUMENT_SERVER_JWT_SECRET="${DOCUMENT_SERVER_JWT_SECRET:-$(get_env_parameter DOCUMENT_SERVER_JWT_SECRET)}"
-		DOCUMENT_SERVER_JWT_HEADER="${DOCUMENT_SERVER_JWT_HEADER:-$(get_env_parameter DOCUMENT_SERVER_JWT_HEADER)}"
-	fi
+	[ -f "${BASE_DIR}/.docs-restore/storage.json" ] || return 0
+	[ -s "${BASE_DIR}/.env" ] && [ -f "${BASE_DIR}/config/ds.env" ] &&
+		[ -s "${BASE_DIR}/config/ds-mounts.json" ] || {
+		echo "Saved Apps configuration is missing; restore it before reusing the Apps data." >&2
+		return 1
+	}
+	# Apps may have updated Docs or its JWT since the initial adoption.
+	DOCUMENT_SERVER_IMAGE_NAME=$(get_env_parameter DOCUMENT_SERVER_IMAGE_NAME)
+	DOCUMENT_SERVER_IMAGE_NAME="${DOCUMENT_SERVER_IMAGE_NAME%:*}"
+	DOCUMENT_SERVER_VERSION=$(get_env_parameter DOCUMENT_SERVER_VERSION)
+	DOCUMENT_SERVER_JWT_SECRET="${DOCUMENT_SERVER_JWT_SECRET:-$(get_env_parameter DOCUMENT_SERVER_JWT_SECRET)}"
+	DOCUMENT_SERVER_JWT_HEADER="${DOCUMENT_SERVER_JWT_HEADER:-$(get_env_parameter DOCUMENT_SERVER_JWT_HEADER)}"
+}
 
-	# Inherit HTTPS before moving Docs behind ds.yml's port 80.
+# Takes the domain and the certificate of the adopted Docs over before it moves behind port 80 of ds.yml: inherit_document_server_https <container>
+inherit_document_server_https () {
+	local CONTAINER="$1" NGINX_CONFIG CERTIFICATE KEY DOMAIN RENEWAL_MAIL
 	DS_HTTPS_INHERITED="false"
-	local DS_SSL_CERT DS_SSL_KEY DS_SSL_DOMAIN DS_CONF_CONTENT
-	if [ "${INSTALL_PRODUCT}" == "true" ] && [ -z "${CERTIFICATE_PATH}" ] && [ -z "${LETS_ENCRYPT_DOMAIN}" ]; then
-		DS_CONF_CONTENT="$(docker exec "${CONTAINER}" sh -c '[ -f /etc/onlyoffice/documentserver/nginx/ds.conf ] && [ ! -L /etc/onlyoffice/documentserver/nginx/ds.conf ] && cat /etc/onlyoffice/documentserver/nginx/ds.conf' 2>/dev/null)"
-	fi
-	if [ -n "${DS_CONF_CONTENT}" ]; then
-		DS_SSL_CERT="$(grep -oP '^\s*ssl_certificate\s+\K[^;]+' <<< "$DS_CONF_CONTENT" | head -1)"
-		DS_SSL_KEY="$(grep -oP '^\s*ssl_certificate_key\s+\K[^;]+' <<< "$DS_CONF_CONTENT" | head -1)"
-		DS_SSL_DOMAIN="$(grep -oP '^\s*server_name\s+\K\S+' <<< "$DS_CONF_CONTENT" | grep -vE '^(_|localhost);?$' | head -1 | sed 's/^\*\.//')"
-		DS_SSL_DOMAIN="${DS_SSL_DOMAIN%;}"
-		# Static cert configs may need SAN/CN fallback.
-		[ -z "${DS_SSL_DOMAIN}" ] && [ -n "${DS_SSL_CERT}" ] && \
-			DS_SSL_DOMAIN="$(docker exec "${CONTAINER}" openssl x509 -noout -ext subjectAltName -subject -in "${DS_SSL_CERT}" 2>/dev/null | grep -oP 'DNS:\K[^, ]+|CN\s*=\s*\K[^,/]+' | head -1 | sed 's/^\*\.//')"
+	[ "${INSTALL_PRODUCT}" = "true" ] && [ -z "${CERTIFICATE_PATH}" ] && [ -z "${LETS_ENCRYPT_DOMAIN}" ] || return 0
+	NGINX_CONFIG="$(docker exec "${CONTAINER}" sh -c '[ -f /etc/onlyoffice/documentserver/nginx/ds.conf ] && [ ! -L /etc/onlyoffice/documentserver/nginx/ds.conf ] && cat /etc/onlyoffice/documentserver/nginx/ds.conf' 2>/dev/null)"
+	[ -n "${NGINX_CONFIG}" ] || return 0
 
-		if [ -n "${DS_SSL_CERT}" ] && [ -n "${DS_SSL_KEY}" ] && [ -n "${DS_SSL_DOMAIN}" ]; then
-			# LE certs would be lost on recreate; request a new managed cert instead.
-			local DS_LETS_ENCRYPT_MAIL=""
-			if [[ "${DS_SSL_CERT}" == /etc/letsencrypt/live/*/fullchain.pem ]]; then
-				DS_LETS_ENCRYPT_MAIL="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "${CONTAINER}" 2>/dev/null | sed -n 's/^LETS_ENCRYPT_MAIL=//p' | head -1)"
-			fi
-			if [ -n "${DS_LETS_ENCRYPT_MAIL}" ]; then
-				echo "${CONTAINER} is serving HTTPS for ${DS_SSL_DOMAIN} via Let's Encrypt; ${PRODUCT_NAME} will request and manage its own certificate for the same domain."
-				LETS_ENCRYPT_DOMAIN="${LETS_ENCRYPT_DOMAIN:-${DS_SSL_DOMAIN}}"
-				LETS_ENCRYPT_MAIL="${LETS_ENCRYPT_MAIL:-${DS_LETS_ENCRYPT_MAIL}}"
-				APP_DOMAIN_PORTAL="${APP_DOMAIN_PORTAL:-${DS_SSL_DOMAIN}}"
-				DS_HTTPS_INHERITED="true"
-			else
-				mkdir -p "${BASE_DIR}/certs"
-				# Copy the resolved Let's Encrypt certificate, not the symlink.
-				if docker cp -L "${CONTAINER}:${DS_SSL_CERT}" "${BASE_DIR}/certs/ds-inherited.crt" >/dev/null 2>&1 \
-					&& docker cp -L "${CONTAINER}:${DS_SSL_KEY}" "${BASE_DIR}/certs/ds-inherited.key" >/dev/null 2>&1; then
-					echo "${CONTAINER} is serving HTTPS for ${DS_SSL_DOMAIN}; ${PRODUCT_NAME} will take over as the HTTPS front end with the same certificate."
-					CERTIFICATE_PATH="${BASE_DIR}/certs/ds-inherited.crt"
-					CERTIFICATE_KEY_PATH="${BASE_DIR}/certs/ds-inherited.key"
-					APP_DOMAIN_PORTAL="${APP_DOMAIN_PORTAL:-${DS_SSL_DOMAIN}}"
-					DS_HTTPS_INHERITED="true"
-				else
-					echo "Warning: ${CONTAINER} looks HTTPS-configured but its certificate could not be extracted; installing ${PRODUCT_NAME} on http://${EXTERNAL_PORT}." >&2
-				fi
-			fi
+	CERTIFICATE="$(grep -oP '^\s*ssl_certificate\s+\K[^;]+' <<< "${NGINX_CONFIG}" | head -1)"
+	KEY="$(grep -oP '^\s*ssl_certificate_key\s+\K[^;]+' <<< "${NGINX_CONFIG}" | head -1)"
+	[ -n "${CERTIFICATE}" ] && [ -n "${KEY}" ] || return 0
+	DOMAIN="$(grep -oP '^\s*server_name\s+\K\S+' <<< "${NGINX_CONFIG}" | grep -vE '^(_|localhost);?$' | head -1 | sed 's/^\*\.//')"
+	DOMAIN="${DOMAIN%;}"
+	# Static cert configs may need SAN/CN fallback.
+	DOMAIN="${DOMAIN:-$(docker exec "${CONTAINER}" openssl x509 -noout -ext subjectAltName -subject -in "${CERTIFICATE}" 2>/dev/null | grep -oP 'DNS:\K[^, ]+|CN\s*=\s*\K[^,/]+' | head -1 | sed 's/^\*\.//')}"
+	[ -n "${DOMAIN}" ] || return 0
+
+	# LE certs would be lost on recreate; request a new managed cert instead.
+	if [[ "${CERTIFICATE}" == /etc/letsencrypt/live/*/fullchain.pem ]]; then
+		RENEWAL_MAIL="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "${CONTAINER}" 2>/dev/null | sed -n 's/^LETS_ENCRYPT_MAIL=//p' | head -1)"
+	fi
+	if [ -n "${RENEWAL_MAIL}" ]; then
+		echo "${CONTAINER} is serving HTTPS for ${DOMAIN} via Let's Encrypt; ${PRODUCT_NAME} will request and manage its own certificate for the same domain."
+		LETS_ENCRYPT_DOMAIN="${DOMAIN}"
+		LETS_ENCRYPT_MAIL="${LETS_ENCRYPT_MAIL:-${RENEWAL_MAIL}}"
+	else
+		mkdir -p "${BASE_DIR}/certs"
+		# Copy the resolved Let's Encrypt certificate, not the symlink.
+		if ! docker cp -L "${CONTAINER}:${CERTIFICATE}" "${BASE_DIR}/certs/ds-inherited.crt" >/dev/null 2>&1 ||
+			! docker cp -L "${CONTAINER}:${KEY}" "${BASE_DIR}/certs/ds-inherited.key" >/dev/null 2>&1; then
+			echo "Warning: ${CONTAINER} looks HTTPS-configured but its certificate could not be extracted; installing ${PRODUCT_NAME} on http://${EXTERNAL_PORT}." >&2
+			return 0
 		fi
+		echo "${CONTAINER} is serving HTTPS for ${DOMAIN}; ${PRODUCT_NAME} will take over as the HTTPS front end with the same certificate."
+		CERTIFICATE_PATH="${BASE_DIR}/certs/ds-inherited.crt"
+		CERTIFICATE_KEY_PATH="${BASE_DIR}/certs/ds-inherited.key"
+	fi
+	APP_DOMAIN_PORTAL="${APP_DOMAIN_PORTAL:-${DOMAIN}}"
+	DS_HTTPS_INHERITED="true"
+}
+
+# Stops the adopted Docs when it publishes a port that Apps needs: release_document_server_ports <container>
+release_document_server_ports () {
+	local CONTAINER="$1"
+	[ "${INSTALL_PRODUCT}" = "true" ] || return 0
+	docker port "${CONTAINER}" 2>/dev/null | grep -qE ":($(apps_ports | paste -sd '|' -))$" || return 0
+	echo "Stopping ${CONTAINER} to release its published ports; keeping it for rollback."
+	docker stop -t "$(document_server_stop_timeout)" "${DS_ORIGINAL_ID}" >/dev/null
+}
+
+detect_existing_document_server () {
+	local CONTAINER FOUND_IMAGE
+	if [ -d "${BASE_DIR}/.docs-restore" ]; then
+		check_installer_keeps_return_point || return 1
+		load_document_server_restore || return 1
+	fi
+	[ "${UPDATE}" = "true" ] && return 0
+	[ "${INSTALL_DOCUMENT_SERVER}" = "true" ] || return 0
+
+	if [ -d "${BASE_DIR}/.docs-restore" ]; then
+		CONTAINER="${DS_ORIGINAL_ID}"
+		FOUND_IMAGE=$(jq -r '.[0].Config.Image' <<<"${DS_CONTAINER_INSPECT}")
+	else
+		read -r CONTAINER FOUND_IMAGE < <(find_document_server_container)
+		[ -n "${CONTAINER}" ] || return 0
+		# Inspect before stopping or recreating anything; mount options must survive too.
+		DS_CONTAINER_INSPECT=$(docker inspect --type container "${CONTAINER}") || return 1
 	fi
 
-	# Only published-port conflicts require recreation here.
-	local PORT_CONFLICT="false" PUBLISHED_PORTS
-	if [ "${INSTALL_PRODUCT}" == "true" ]; then
-		PUBLISHED_PORTS="$(docker port "${CONTAINER}" 2>/dev/null)"
-		grep -qE ":${EXTERNAL_PORT}$" <<<"${PUBLISHED_PORTS}" && PORT_CONFLICT="true"
-		if [[ -n "$CERTIFICATE_PATH" ]] || [[ -n "$LETS_ENCRYPT_DOMAIN" ]] || [ "${DEPLOYMENT_MODE}" = standalone ]; then
-			grep -qE ":${EXTERNAL_PORT_HTTPS}$" <<<"${PUBLISHED_PORTS}" && PORT_CONFLICT="true"
-		fi
-	fi
-
-	if [ "${PORT_CONFLICT}" = "true" ]; then
-		echo "Stopping ${CONTAINER} to release its published ports; keeping it for rollback."
-		docker stop -t "$(document_server_stop_timeout)" "${DS_ORIGINAL_ID}" >/dev/null || return 1
-	fi
+	begin_document_server_adoption || return 1
+	echo "Found an existing Document Server container (${CONTAINER}); attaching it instead of deploying a new one."
+	set_adopted_document_server_image "${FOUND_IMAGE}" || return 1
+	inherit_document_server_https "${CONTAINER}"
+	release_document_server_ports "${CONTAINER}" || return 1
 
 	DOCUMENT_SERVER_HOST="${DS_ORIGINAL_NAME}"
 	DOCUMENT_SERVER_PORT="80"
@@ -585,138 +597,171 @@ write_document_server_mounts () {
 	mv -f "${MOUNTS_TMP}" "${BASE_DIR}/config/ds-mounts.json"
 }
 
-# Move adopted Docs data into the volumes declared by ds.yml.
-migrate_document_server_data () {
-	local DS_COMPOSE_FILE="${BASE_DIR}/ds.yml"
-	local STORAGE="${BASE_DIR}/.docs-restore/storage.json"
-	[ "${DEPLOYMENT_MODE}" = standalone ] && DS_COMPOSE_FILE="${BASE_DIR}/docker-compose.yml"
-	if [ ! -f "${STORAGE}" ]; then
-		write_document_server_mounts || return 1
-
-		# Keep only env values changed from image defaults.
-		local IMAGE_REF DEFAULT_KEY DEFAULT_VAL
-		local -A IMAGE_DEFAULT_ENV=()
-		IMAGE_REF=$(jq -r '.[0].Image' <<<"${DS_CONTAINER_INSPECT}")
-		while IFS='=' read -r DEFAULT_KEY DEFAULT_VAL; do
-			[ -n "${DEFAULT_KEY}" ] && IMAGE_DEFAULT_ENV["${DEFAULT_KEY}"]="${DEFAULT_VAL}"
-		done < <(docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "${IMAGE_REF}" 2>/dev/null)
-
-		local ENV_LINE ENV_KEY ENV_VAL
-		mkdir -p "${BASE_DIR}/config" || return 1
-		(umask 077; : > "${BASE_DIR}/config/ds.env") || return 1
-		while IFS= read -r ENV_LINE; do
-			ENV_KEY="${ENV_LINE%%=*}"
-			ENV_VAL="${ENV_LINE#*=}"
-			[ -z "${ENV_KEY}" ] && continue
-			case "${ENV_KEY}" in
-				JWT_ENABLED|JWT_SECRET|JWT_HEADER|JWT_IN_BODY|AMQP_URI|REDIS_SERVER_HOST|REDIS_SERVER_PORT|REDIS_SERVER_USER|REDIS_SERVER_PASS|REDIS_SERVER_DB|PATH|HOME|HOSTNAME) continue ;;
-				# LE state would be lost; the new front end owns renewal.
-				LETS_ENCRYPT_DOMAIN|LETS_ENCRYPT_MAIL) continue ;;
-			esac
-			[ "${IMAGE_DEFAULT_ENV[${ENV_KEY}]-__unset__}" = "${ENV_VAL}" ] && continue
-			printf '%s\n' "${ENV_LINE}" >> "${BASE_DIR}/config/ds.env" || return 1
-		done < <(jq -r '.[0].Config.Env[]' <<<"${DS_CONTAINER_INSPECT}")
-		chmod 600 "${BASE_DIR}/config/ds.env" || return 1
+# Prints the compose file that declares Docs in the chosen deployment mode.
+document_server_compose_file () {
+	if [ "${DEPLOYMENT_MODE}" = standalone ]; then
+		echo "${BASE_DIR}/docker-compose.yml"
+	else
+		echo "${BASE_DIR}/ds.yml"
 	fi
-	enable_document_server_env_file "${DS_COMPOSE_FILE}" || return 1
+}
+
+# Saves to config/ds.env the environment of the adopted Docs that differs from the defaults of its image.
+write_document_server_env () {
+	local ENV_FILE="${BASE_DIR}/config/ds.env" IMAGE_REF ENV_LINE ENV_KEY ENV_VAL
+	local -A IMAGE_DEFAULT_ENV=()
+	IMAGE_REF=$(jq -r '.[0].Image' <<<"${DS_CONTAINER_INSPECT}")
+	while IFS='=' read -r ENV_KEY ENV_VAL; do
+		[ -n "${ENV_KEY}" ] && IMAGE_DEFAULT_ENV["${ENV_KEY}"]="${ENV_VAL}"
+	done < <(docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "${IMAGE_REF}" 2>/dev/null)
+
+	mkdir -p "${BASE_DIR}/config" || return 1
+	(umask 077; : > "${ENV_FILE}") || return 1
+	while IFS= read -r ENV_LINE; do
+		ENV_KEY="${ENV_LINE%%=*}"
+		ENV_VAL="${ENV_LINE#*=}"
+		[ -z "${ENV_KEY}" ] && continue
+		case "${ENV_KEY}" in
+			JWT_ENABLED|JWT_SECRET|JWT_HEADER|JWT_IN_BODY|AMQP_URI|REDIS_SERVER_HOST|REDIS_SERVER_PORT|REDIS_SERVER_USER|REDIS_SERVER_PASS|REDIS_SERVER_DB|PATH|HOME|HOSTNAME) continue ;;
+			# LE state would be lost; the new front end owns renewal.
+			LETS_ENCRYPT_DOMAIN|LETS_ENCRYPT_MAIL) continue ;;
+		esac
+		[ "${IMAGE_DEFAULT_ENV[${ENV_KEY}]-__unset__}" = "${ENV_VAL}" ] && continue
+		printf '%s\n' "${ENV_LINE}" >> "${ENV_FILE}" || return 1
+	done < <(jq -r '.[0].Config.Env[]' <<<"${DS_CONTAINER_INSPECT}")
+	chmod 600 "${ENV_FILE}"
+}
+
+# Sets DS_NEW_CONTAINER_NAME and COMPOSE_PROJECT_NAME from the compose file and accepts a container with that name only from an interrupted run: resolve_new_document_server <compose file> <storage file>
+resolve_new_document_server () {
 	local CONFIG EXISTING_ID
-	CONFIG=$(compose_with_document_server_mounts -f "${DS_COMPOSE_FILE}" config --format json) || return 1
+	CONFIG=$(compose_with_document_server_mounts -f "$1" config --format json) || return 1
 	DS_NEW_CONTAINER_NAME=$(jq -er '.services["onlyoffice-document-server"].container_name' <<<"${CONFIG}") || return 1
 	COMPOSE_PROJECT_NAME=$(jq -er '.name' <<<"${CONFIG}") || return 1
 	EXISTING_ID=$(docker inspect --format '{{.Id}}' "${DS_NEW_CONTAINER_NAME}" 2>/dev/null) || EXISTING_ID=""
-	if [ -n "${EXISTING_ID}" ] && [ "${EXISTING_ID}" != "${DS_ORIGINAL_ID}" ]; then
-		# Recover a run interrupted after creating the replacement but before Apps.
-		[ -f "${STORAGE}" ] && docker inspect "${EXISTING_ID}" | jq -e --arg project "${COMPOSE_PROJECT_NAME}" \
-			'.[0].Config.Labels | .["com.docker.compose.project"] == $project and
-			.["com.docker.compose.service"] == "onlyoffice-document-server"' >/dev/null || {
-			echo "Target Docs container ${DS_NEW_CONTAINER_NAME} already exists; aborting adoption." >&2
-			return 1
-		}
-		DS_NEW_CONTAINER_ID="${EXISTING_ID}"
-	fi
-	if [ -f "${STORAGE}" ]; then
-		jq -e --arg project "${COMPOSE_PROJECT_NAME}" --arg directory "${VOLUMES_DIR}" \
-			'.project == $project and .volumes_dir == $directory' "${STORAGE}" >/dev/null || {
-			echo "Saved Apps data belongs to a different Compose project or volumes directory." >&2
-			return 1
-		}
-		local SAVED_PATH
-		while IFS= read -r SAVED_PATH; do
-			case "${SAVED_PATH}" in
-				volume:*) docker volume inspect "${SAVED_PATH#volume:}" >/dev/null 2>&1 ;;
-				*) [ -d "${SAVED_PATH}" ] ;;
-			esac || { echo "Saved Apps data is missing: ${SAVED_PATH}" >&2; return 1; }
-		done < <(jq -r '.paths[]' "${STORAGE}")
-		echo "Reusing saved Apps data; the original Docs data will not be copied again."
-		docker stop -t "$(document_server_stop_timeout)" "${DS_ORIGINAL_ID}" >/dev/null || return 1
-	else
-		# Driver-backed volumes may unmount when Docs stops. Do not mistake their
-		# empty host mountpoint for the data to copy. Additional mounts can reuse
-		# those volumes directly, but managed data needs an explicit migration.
-		local VOLUME_INFO VOLUME_NAME
-		while IFS= read -r VOLUME_NAME; do
-			VOLUME_INFO=$(docker volume inspect "${VOLUME_NAME}") || return 1
-			jq -e '.[0] | .Driver == "local" and ((.Options // {}) | length == 0)' <<<"${VOLUME_INFO}" >/dev/null || {
-				echo "Managed Docs volume ${VOLUME_NAME} uses driver options; migrate its data explicitly before adoption." >&2
-				return 1
-			}
-		done < <(jq -r '.[] | select(.managed != null and .type == "volume") | .source' <<<"${DS_MOUNT_PLAN}")
-		docker stop -t "$(document_server_stop_timeout)" "${DS_ORIGINAL_ID}" >/dev/null || return 1
+	[ -n "${EXISTING_ID}" ] && [ "${EXISTING_ID}" != "${DS_ORIGINAL_ID}" ] || return 0
+	# Recover a run interrupted after creating the replacement but before Apps.
+	[ -f "$2" ] && docker inspect "${EXISTING_ID}" | jq -e --arg project "${COMPOSE_PROJECT_NAME}" \
+		'.[0].Config.Labels | .["com.docker.compose.project"] == $project and
+		.["com.docker.compose.service"] == "onlyoffice-document-server"' >/dev/null || {
+		echo "Target Docs container ${DS_NEW_CONTAINER_NAME} already exists; aborting adoption." >&2
+		return 1
+	}
+	DS_NEW_CONTAINER_ID="${EXISTING_ID}"
+}
 
-		local MOUNT TYPE SRC SUBPATH NAME DEST_SUBDIR SOURCE_PATH TARGET_PATH STORAGE_TMP
-		local COPIED_PATHS=()
-		while IFS= read -r MOUNT; do
-			TYPE=$(jq -r '.type' <<<"${MOUNT}")
-			SRC=$(jq -r '.source' <<<"${MOUNT}")
-			SUBPATH=$(jq -r '.subpath // empty' <<<"${MOUNT}")
-			NAME=$(jq -r '.managed' <<<"${MOUNT}")
-			DEST_SUBDIR=$(jq -r '.subdir' <<<"${MOUNT}")
-			# The Docker Desktop VM hides volume mountpoints from the host, so a helper container copies the data
-			if is_macos; then
-				TARGET_PATH=$(resolve_ds_volume_path "${NAME}") || return 1
-				[ "${SRC}" != "${TARGET_PATH#volume:}" ] || {
-					echo "Docs and Apps must use separate data directories: ${SRC}" >&2
-					return 1
-				}
-				docker run --rm --user 0 --entrypoint sh -v "${SRC}:/from:ro" -v "${TARGET_PATH#volume:}:/to" "$(get_helper_image)" -c \
-					'[ -d "/from/$1" ] || exit 2; mkdir -p "/to/$2" && cp -a "/from/$1/." "/to/$2/"' sh "${SUBPATH}" "${DEST_SUBDIR}" || {
-					echo "Failed to copy Docs data from ${SRC}; keeping the original container." >&2
-					return 1
-				}
-				COPIED_PATHS+=("${TARGET_PATH}")
-				continue
-			fi
-			if [ "${TYPE}" = volume ]; then
-				SOURCE_PATH=$(docker volume inspect --format '{{.Mountpoint}}' "${SRC}") || return 1
-				[ -z "${SUBPATH}" ] || SOURCE_PATH+="/${SUBPATH}"
-			else
-				SOURCE_PATH="${SRC}"
-			fi
-			[ -d "${SOURCE_PATH}" ] || { echo "Docs data directory is inaccessible: ${SOURCE_PATH}" >&2; return 1; }
-			TARGET_PATH=$(resolve_ds_volume_path "${NAME}") || return 1
-			if [ -n "${DEST_SUBDIR}" ]; then
-				TARGET_PATH+="/${DEST_SUBDIR}"
-				mkdir -p -- "${TARGET_PATH}" || return 1
-			fi
-			[ ! "${SOURCE_PATH}" -ef "${TARGET_PATH}" ] || {
-				echo "Docs and Apps must use separate data directories: ${SOURCE_PATH}" >&2
-				return 1
-			}
-			SOURCE_PATH=$(readlink -f "${SOURCE_PATH}") || return 1
-			TARGET_PATH=$(readlink -f "${TARGET_PATH}") || return 1
-			case "${TARGET_PATH}/" in "${SOURCE_PATH}/"*) echo "Docs migration target is inside its source: ${TARGET_PATH}" >&2; return 1 ;; esac
-			case "${SOURCE_PATH}/" in "${TARGET_PATH}/"*) echo "Docs migration source is inside its target: ${SOURCE_PATH}" >&2; return 1 ;; esac
-			cp -a -- "${SOURCE_PATH}/." "${TARGET_PATH}/" || {
-				echo "Failed to copy Docs data from ${SOURCE_PATH}; keeping the original container." >&2
-				return 1
-			}
-			COPIED_PATHS+=("${TARGET_PATH}")
-		done < <(jq -c '[.[] | select(.managed != null)] | sort_by(.target | length)[]' <<<"${DS_MOUNT_PLAN}")
-		STORAGE_TMP=$(mktemp "${BASE_DIR}/.docs-restore/.storage.XXXXXX") || return 1
-		jq -n --arg project "${COMPOSE_PROJECT_NAME}" --arg directory "${VOLUMES_DIR}" --args \
-			'{project: $project, volumes_dir: $directory, paths: $ARGS.positional}' "${COPIED_PATHS[@]}" > "${STORAGE_TMP}" &&
-			mv -f "${STORAGE_TMP}" "${STORAGE}" || return 1
+# Fails unless the data copied by an earlier adoption belongs to this installation and is still there: check_saved_document_server_data <storage file>
+check_saved_document_server_data () {
+	local SAVED_PATH
+	jq -e --arg project "${COMPOSE_PROJECT_NAME}" --arg directory "${VOLUMES_DIR}" \
+		'.project == $project and .volumes_dir == $directory' "$1" >/dev/null || {
+		echo "Saved Apps data belongs to a different Compose project or volumes directory." >&2
+		return 1
+	}
+	while IFS= read -r SAVED_PATH; do
+		case "${SAVED_PATH}" in
+			volume:*) docker volume inspect "${SAVED_PATH#volume:}" >/dev/null 2>&1 ;;
+			*) [ -d "${SAVED_PATH}" ] ;;
+		esac || { echo "Saved Apps data is missing: ${SAVED_PATH}" >&2; return 1; }
+	done < <(jq -r '.paths[]' "$1")
+}
+
+# Driver-backed volumes may unmount when Docs stops. Do not mistake their
+# empty host mountpoint for the data to copy. Additional mounts can reuse
+# those volumes directly, but managed data needs an explicit migration.
+check_managed_document_server_volumes () {
+	local VOLUME_NAME VOLUME_INFO
+	while IFS= read -r VOLUME_NAME; do
+		VOLUME_INFO=$(docker volume inspect "${VOLUME_NAME}") || return 1
+		jq -e '.[0] | .Driver == "local" and ((.Options // {}) | length == 0)' <<<"${VOLUME_INFO}" >/dev/null || {
+			echo "Managed Docs volume ${VOLUME_NAME} uses driver options; migrate its data explicitly before adoption." >&2
+			return 1
+		}
+	done < <(jq -r '.[] | select(.managed != null and .type == "volume") | .source' <<<"${DS_MOUNT_PLAN}")
+}
+
+# The Docker Desktop VM hides volume mountpoints from the host, so on macOS a helper container copies the data: copy_document_server_mount_from_container <source> <subpath of the source> <target> <subdirectory of the target>
+copy_document_server_mount_from_container () {
+	[ "$1" != "${3#volume:}" ] || {
+		echo "Docs and Apps must use separate data directories: $1" >&2
+		return 1
+	}
+	docker run --rm --user 0 --entrypoint sh -v "$1:/from:ro" -v "${3#volume:}:/to" "$(get_helper_image)" -c \
+		'[ -d "/from/$1" ] || exit 2; mkdir -p "/to/$2" && cp -a "/from/$1/." "/to/$2/"' sh "$2" "$4" >&2 || {
+		echo "Failed to copy Docs data from $1; keeping the original container." >&2
+		return 1
+	}
+}
+
+# Copies one managed mount of the plan and prints the path or the volume that holds the copy: copy_document_server_mount <mount, JSON>
+copy_document_server_mount () {
+	local SOURCE_PATH SUBPATH TARGET_PATH DEST_SUBDIR
+	SOURCE_PATH=$(jq -r '.source' <<<"$1")
+	SUBPATH=$(jq -r '.subpath // empty' <<<"$1")
+	DEST_SUBDIR=$(jq -r '.subdir' <<<"$1")
+	if is_macos; then
+		TARGET_PATH=$(resolve_ds_volume_path "$(jq -r '.managed' <<<"$1")") || return 1
+		copy_document_server_mount_from_container "${SOURCE_PATH}" "${SUBPATH}" "${TARGET_PATH}" "${DEST_SUBDIR}" || return 1
+		echo "${TARGET_PATH}"
+		return 0
 	fi
+
+	if [ "$(jq -r '.type' <<<"$1")" = volume ]; then
+		SOURCE_PATH="$(docker volume inspect --format '{{.Mountpoint}}' "${SOURCE_PATH}")${SUBPATH:+/${SUBPATH}}" || return 1
+	fi
+	[ -d "${SOURCE_PATH}" ] || { echo "Docs data directory is inaccessible: ${SOURCE_PATH}" >&2; return 1; }
+	TARGET_PATH=$(resolve_ds_volume_path "$(jq -r '.managed' <<<"$1")") || return 1
+	if [ -n "${DEST_SUBDIR}" ]; then
+		TARGET_PATH+="/${DEST_SUBDIR}"
+		mkdir -p -- "${TARGET_PATH}" || return 1
+	fi
+	[ ! "${SOURCE_PATH}" -ef "${TARGET_PATH}" ] || {
+		echo "Docs and Apps must use separate data directories: ${SOURCE_PATH}" >&2
+		return 1
+	}
+	SOURCE_PATH=$(readlink -f "${SOURCE_PATH}") || return 1
+	TARGET_PATH=$(readlink -f "${TARGET_PATH}") || return 1
+	case "${TARGET_PATH}/" in "${SOURCE_PATH}/"*) echo "Docs migration target is inside its source: ${TARGET_PATH}" >&2; return 1 ;; esac
+	case "${SOURCE_PATH}/" in "${TARGET_PATH}/"*) echo "Docs migration source is inside its target: ${SOURCE_PATH}" >&2; return 1 ;; esac
+	cp -a -- "${SOURCE_PATH}/." "${TARGET_PATH}/" || {
+		echo "Failed to copy Docs data from ${SOURCE_PATH}; keeping the original container." >&2
+		return 1
+	}
+	echo "${TARGET_PATH}"
+}
+
+# Copies the managed mounts of the stopped Docs and records the copies, so that a repeated run reuses them: copy_document_server_data <storage file>
+copy_document_server_data () {
+	local MOUNT COPIED_PATH STORAGE_TMP COPIED_PATHS=()
+	while IFS= read -r MOUNT; do
+		COPIED_PATH=$(copy_document_server_mount "${MOUNT}") || return 1
+		COPIED_PATHS+=("${COPIED_PATH}")
+	done < <(jq -c '[.[] | select(.managed != null)] | sort_by(.target | length)[]' <<<"${DS_MOUNT_PLAN}")
+	STORAGE_TMP=$(mktemp "${BASE_DIR}/.docs-restore/.storage.XXXXXX") || return 1
+	jq -n --arg project "${COMPOSE_PROJECT_NAME}" --arg directory "${VOLUMES_DIR}" --args \
+		'{project: $project, volumes_dir: $directory, paths: $ARGS.positional}' "${COPIED_PATHS[@]}" > "${STORAGE_TMP}" &&
+		mv -f "${STORAGE_TMP}" "$1"
+}
+
+# Move adopted Docs data into the volumes declared by ds.yml.
+migrate_document_server_data () {
+	local DS_COMPOSE_FILE STORAGE="${BASE_DIR}/.docs-restore/storage.json"
+	DS_COMPOSE_FILE=$(document_server_compose_file)
+	if [ ! -f "${STORAGE}" ]; then
+		write_document_server_mounts || return 1
+		write_document_server_env || return 1
+	fi
+	enable_document_server_env_file "${DS_COMPOSE_FILE}" || return 1
+	resolve_new_document_server "${DS_COMPOSE_FILE}" "${STORAGE}" || return 1
+
+	if [ -f "${STORAGE}" ]; then
+		check_saved_document_server_data "${STORAGE}" || return 1
+		echo "Reusing saved Apps data; the original Docs data will not be copied again."
+	else
+		check_managed_document_server_volumes || return 1
+	fi
+	docker stop -t "$(document_server_stop_timeout)" "${DS_ORIGINAL_ID}" >/dev/null || return 1
+	[ -f "${STORAGE}" ] || copy_document_server_data "${STORAGE}" || return 1
 
 	if [ "${DS_NEW_CONTAINER_NAME}" = "${DS_ORIGINAL_NAME}" ]; then
 		if [ "$(docker inspect --format '{{.Name}}' "${DS_ORIGINAL_ID}")" != "/${DS_ORIGINAL_NAME}-apps-migration-backup" ]; then
@@ -764,7 +809,6 @@ finish_document_server_migration () {
 	echo "Original Docs retained for restoration on uninstall: ${DS_ORIGINAL_ID}."
 	DS_ADOPTION_ACTIVE=false
 	trap - EXIT
-	[ -z "${DS_PREVIOUS_EXIT_TRAP}" ] || eval "${DS_PREVIOUS_EXIT_TRAP}"
 }
 
 # Remove inherited Docs HTTPS only after the new front end accepts it.
@@ -778,11 +822,9 @@ strip_inherited_https_from_document_server () {
 		rm -rf -- "${APP_DATA_PATH}/certs" || return 1
 	fi
 
-	local DS_COMPOSE_FILE="${BASE_DIR}/ds.yml"
-	[ "${DEPLOYMENT_MODE}" = "standalone" ] && DS_COMPOSE_FILE="${BASE_DIR}/docker-compose.yml"
 	[ -f "${BASE_DIR}/config/ds.env" ] && sed -i -E '/^(SSL_CERTIFICATE_PATH|SSL_KEY_PATH|SSL_DHPARAM_PATH|CA_CERTIFICATES_PATH|SSL_VERIFY_CLIENT)=/d' "${BASE_DIR}/config/ds.env"
 	# Recreate to apply the edited env_file; restart keeps the old SSL env.
-	compose_with_document_server_mounts -f "${DS_COMPOSE_FILE}" up -d --force-recreate onlyoffice-document-server || {
+	compose_with_document_server_mounts -f "$(document_server_compose_file)" up -d --force-recreate onlyoffice-document-server || {
 		echo "Warning: failed to recreate the Document Server after stripping its HTTPS config; the old SSL environment may still be active." >&2
 		return 1
 	}
