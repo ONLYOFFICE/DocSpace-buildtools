@@ -2,6 +2,7 @@
 set -euo pipefail
 
 source /usr/bin/entrypoint-functions.sh
+source /usr/bin/standalone-meet-chat.sh
 
 # Default values
 PATH_TO_CONF=${PATH_TO_CONF:-"/app/onlyoffice/config"}
@@ -661,6 +662,7 @@ main() {
     ensure_secret SPRING_APPLICATION_ENCRYPTION_SECRET 32
     update_configs
     run_migrations || { log "❌ Migration failed - exiting"; exit 1; }
+    setup_meet_chat
     # Replace Redis Lua with shared_dict version 
     replace_csp_lua
     setup_nginx_ssl

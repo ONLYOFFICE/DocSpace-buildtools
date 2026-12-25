@@ -38,230 +38,189 @@
 
 set -e
 
-# The entry scripts of earlier releases do not load the shared helpers
-declare -F die >/dev/null || { echo "Error: a new version of the installer was released, download it again and start it" >&2; exit 1; }
+# The entry scripts of earlier releases do not load all the shared helpers
+declare -F limit_rabbitmq_to_loopback >/dev/null || { echo "Error: a new version of the installer was released, download it again and start it" >&2; exit 1; }
 
-cat<<EOF
-
-#######################################
-#  INSTALL APP
-#######################################
-
-EOF
-
-for SVC in $package_services; do
-		systemctl start $SVC
-		[ "${PRESERVE_DOCS}" = true ] || systemctl enable $SVC
-done
-
-# Only the install-preq.sh run that changed those rules adds postgresql to package_services; a running server applies them after a reload
-case " ${package_services} " in *" postgresql "*) systemctl reload postgresql || warn "could not reload PostgreSQL, see: systemctl status postgresql; journalctl -u postgresql"; repair_docs_db_login ;; esac
-
-ds_pkg_name="${package_sysname}-documentserver"
-case "${INSTALLATION_TYPE}" in
-	"developer") ds_pkg_name+="-de" ;;
-	"enterprise") ds_pkg_name+="-ee" ;;
-esac
-
-DS_COMMON_NAME=${DS_COMMON_NAME:-ds}
-
-# True when a package other than Docs still records /etc/onlyoffice with an owner other than root:root; the packages are left in CONFIG_DIR_HOLDERS
-config_dir_held_by_older_package() {
-	local CONFIG_DIR="/etc/${package_sysname}" OWNERS OWNER
-	CONFIG_DIR_HOLDERS=""
-	OWNERS=$(rpm -qf --qf '%{NAME}\n' "${CONFIG_DIR}" 2>/dev/null) || return 1
-	for OWNER in ${OWNERS}; do
-		[[ "${OWNER}" == "${package_sysname}"-documentserver* ]] && continue
-		rpm -q --dump "${OWNER}" | awk -v dir="${CONFIG_DIR}" '$1 == dir && ($6 != "root" || $7 != "root") { found = 1 } END { exit !found }' \
-			&& CONFIG_DIR_HOLDERS+="${CONFIG_DIR_HOLDERS:+ }${OWNER}"
-	done
-	[ -n "${CONFIG_DIR_HOLDERS}" ]
-}
-
-DS_UPDATE_DEFERRED="false" DS_UPDATE_SKIPPED="false"
-if [ "$UPDATE" = "true" ] && [ "$DOCUMENT_SERVER_INSTALLED" = "true" ] && [ "${PRESERVE_DOCS}" = false ]; then
-	ds_pkg_installed_name=$(rpm -qa --qf '%{NAME}\n' | grep "${package_sysname}"-documentserver)
-	if [ -n "${ds_pkg_installed_name}" ] && [ "${ds_pkg_installed_name}" != "${ds_pkg_name}" ]; then
-		"${package_manager}" -y remove "${ds_pkg_installed_name}" --setopt=clean_requirements_on_remove=false
-		DOCUMENT_SERVER_INSTALLED="false" RECONFIGURE_PRODUCT="true"
-	elif [ "${PRODUCT_INSTALLED}" = "true" ] && config_dir_held_by_older_package; then
-		# Docs 10.0.3+ declares /etc/onlyoffice as root:root, which conflicts with the owner an older Apps or DocSpace package recorded, so Docs is updated after the Apps packages replace it
-		DS_UPDATE_DEFERRED="true" RECONFIGURE_PRODUCT="true"
-	else
-		${package_manager} -y update "${ds_pkg_installed_name}"
-	fi
-fi
-
-MYSQL_SERVER_HOST=${MYSQL_SERVER_HOST:-"localhost"}
-MYSQL_SERVER_DB_NAME=${MYSQL_SERVER_DB_NAME:-"${package_sysname}"}
-MYSQL_SERVER_USER=${MYSQL_SERVER_USER:-"root"}
-MYSQL_SERVER_PORT=${MYSQL_SERVER_PORT:-3306}
-# Root-only file with the root password this installer set; it outlives the package, so a reinstall can reconnect
+# The root password that this installer set, readable only by root; it outlives the packages, so a reinstallation can connect again
 MYSQL_ROOT_PASS_FILE="/etc/${package_sysname}/${product}/.private/mysql-root-password"
 
-# Probe MySQL over TCP, like the product does.
-MYSQL_PROBE_HOST=$([ "${MYSQL_SERVER_HOST}" = "localhost" ] && echo "127.0.0.1" || echo "${MYSQL_SERVER_HOST}")
-
-# Empty $1 means "try without a password".
-mysql_root_connects() {
-	local MYSQL_ARGS=(--connect-expired-password -h "${MYSQL_PROBE_HOST}" -P "${MYSQL_SERVER_PORT}" -u "${MYSQL_SERVER_USER}")
-	# The password reaches the client through the environment, so it never appears in a command line
-	if [ -n "$1" ]; then
-		MYSQL_PWD="$1" mysql "${MYSQL_ARGS[@]}" -e ";" >/dev/null 2>&1
-	else
-		mysql "${MYSQL_ARGS[@]}" -e ";" >/dev/null 2>&1
-	fi
+# Prints the packages other than Docs that still record /etc/onlyoffice with an owner other than root:root
+config_dir_holders() {
+    local CONFIG_DIR="/etc/${package_sysname}" OWNERS OWNER HOLDERS=""
+    OWNERS=$(rpm -qf --qf '%{NAME}\n' "${CONFIG_DIR}" 2>/dev/null) || return 0
+    for OWNER in ${OWNERS}; do
+        [[ "${OWNER}" != "${package_sysname}"-documentserver* ]] || continue
+        rpm -q --dump "${OWNER}" | awk -v dir="${CONFIG_DIR}" '$1 == dir && ($6 != "root" || $7 != "root") { found = 1 } END { exit !found }' \
+            && HOLDERS+="${HOLDERS:+ }${OWNER}"
+    done
+    echo "${HOLDERS}"
 }
 
-# A refused password still proves the server is up.
-mysql_responds() {
-	local PING_OUTPUT
-	PING_OUTPUT=$(mysqladmin -h "${MYSQL_PROBE_HOST}" -P "${MYSQL_SERVER_PORT}" -u "${MYSQL_SERVER_USER}" ping 2>&1) || true
-	[[ "${PING_OUTPUT}" == *"alive"* || "${PING_OUTPUT}" == *"Access denied"* ]]
+update_docs() {
+    if ! package_installed "${DOCS_PACKAGE}"; then
+        # install_docs installs the other edition
+        ${package_manager} -y remove "${DS_INSTALLED_PKG_NAME}" --setopt=clean_requirements_on_remove=false
+        DOCUMENT_SERVER_INSTALLED="false"
+        RECONFIGURE_PRODUCT="true"
+    elif [ "${PRODUCT_INSTALLED}" = "true" ] && [ -n "$(config_dir_holders)" ]; then
+        # Docs 10.0.3+ declares /etc/onlyoffice as root:root, which conflicts with the owner an older Apps or DocSpace package recorded, so Docs is updated after the Apps packages replace it
+        DOCS_UPDATE_DEFERRED="true"
+        RECONFIGURE_PRODUCT="true"
+    else
+        ${package_manager} -y update "${DOCS_PACKAGE}"
+    fi
 }
+
+# Prints the last temporary root password that MySQL wrote to its log
+logged_mysql_password() {
+    grep "temporary password" /var/log/mysqld.log 2>/dev/null | awk 'END {print $NF}'
+}
+
+# Replaces the temporary root password of a new MySQL, which stays readable in its log
+set_mysql_root_password() {
+    local TEMPORARY_PASSWORD
+    TEMPORARY_PASSWORD=$(logged_mysql_password)
+    until mysqladmin ping -u root --silent; do
+        sleep 1
+    done
+    # A temporary password allows nothing but its change, so a login that works is not one
+    ! MYSQL_PWD="${TEMPORARY_PASSWORD}" mysql -u "${MYSQL_SERVER_USER}" -e ";" >/dev/null 2>&1 || return 0
+
+    # The fixed prefix satisfies the default password policy; random_string has no ; and =, which break connection strings
+    MYSQL_ROOT_PASS=${MYSQL_ROOT_PASS:-"Aa1_$(random_string 20)"}
+    # The passwords go through the environment and stdin, so they never appear in a command line
+    MYSQL_PWD="${TEMPORARY_PASSWORD}" mysql --connect-expired-password -u "${MYSQL_SERVER_USER}" >/dev/null 2>&1 \
+        <<< "ALTER USER '${MYSQL_SERVER_USER}'@'localhost' IDENTIFIED WITH caching_sha2_password BY '${MYSQL_ROOT_PASS}'" \
+        || die "MySQL refused the new root password. Check ~/.my.cnf for an old password, and if you set MYSQL_ROOT_PASS, check it against the password policy of MySQL.
+Then set the root password by hand with the temporary one from /var/log/mysqld.log, pass it in MYSQL_ROOT_PASS and run the installer again."
+    install -d -m 700 -o root -g root "$(dirname "${MYSQL_ROOT_PASS_FILE}")"
+    ( umask 077; printf '%s\n' "${MYSQL_ROOT_PASS}" > "${MYSQL_ROOT_PASS_FILE}" )
+    echo "The MySQL root password is saved in ${MYSQL_ROOT_PASS_FILE}"
+}
+
+# Finds the root password of a MySQL that was installed before this run: the given one, the saved one, none, or the one that earlier installers made from the temporary password
+find_mysql_root_password() {
+    local SAVED_PASSWORD LOGGED_PASSWORD PASSWORD
+    SAVED_PASSWORD=$(head -n 1 "${MYSQL_ROOT_PASS_FILE}" 2>/dev/null) || true
+    LOGGED_PASSWORD=$(logged_mysql_password | sed 's/[;=]/%/g')
+    for PASSWORD in ${MYSQL_ROOT_PASS:+"${MYSQL_ROOT_PASS}"} ${SAVED_PASSWORD:+"${SAVED_PASSWORD}"} "" ${LOGGED_PASSWORD:+"${LOGGED_PASSWORD}"}; do
+        if mysql_login_works "${PASSWORD}"; then
+            MYSQL_ROOT_PASS="${PASSWORD}"
+            return 0
+        fi
+    done
+    die_mysql_login MYSQL_ROOT_PASS
+}
+
+# Disables the default sites of nginx, which take port 80 from OpenResty
+disable_nginx_default_server() {
+    if grep -qs "server {" /etc/nginx/nginx.conf; then
+        [ -f /etc/nginx/nginx.conf.bak ] || cp -f /etc/nginx/nginx.conf /etc/nginx/nginx.conf.bak
+        echo "Note: removed default server block from /etc/nginx/nginx.conf to avoid conflict with openresty (backup: /etc/nginx/nginx.conf.bak)."
+        remove_nginx_default_server
+    fi
+    if [ -e /etc/nginx/conf.d/default.conf ]; then
+        mv -f /etc/nginx/conf.d/default.conf /etc/nginx/conf.d/default.conf.disabled
+        echo "Note: nginx default site disabled to avoid conflict with openresty."
+    fi
+    systemctl reload-or-restart nginx
+}
+
+install_docs() {
+    DS_COMMON_NAME=${DS_COMMON_NAME:-ds}
+    DS_PORT=${DS_PORT:-8083}
+    JWT_SECRET=$(docs_jwt_secret "$JWT_SECRET")
+    JWT_HEADER=$(docs_jwt_header "$JWT_HEADER")
+    # The scripts of the package read these settings
+    export DS_PORT LISTEN_ADDRESS="127.0.0.1:${DS_PORT}" JWT_ENABLED="${JWT_ENABLED:-true}" JWT_SECRET JWT_HEADER
+
+    [ "$INSTALLATION_TYPE" = "community" ] || setup_docs_db "${DS_DB_HOST:-localhost}"
+    # RHEL 8 cannot always install the newest dependencies
+    ${package_manager} -y install "${DOCS_PACKAGE}" --nobest
+    disable_nginx_default_server
+    configure_docs "${DOCS_PACKAGE}"
+}
+
+install_package() {
+    local PACKAGE_VERSION="${PRODUCT_VERSION}"
+    # The fourth number of a version is the release of the package
+    [[ ! "${PACKAGE_VERSION}" =~ ^[0-9]+(\.[0-9]+){3}$ ]] || PACKAGE_VERSION="${PACKAGE_VERSION%.*}-${PACKAGE_VERSION##*.}"
+    ${package_manager} install -y "${PRODUCT_RPM_OPTIONS[@]}" "${package}${PACKAGE_VERSION:+-${PACKAGE_VERSION}}"
+}
+
+install_product() {
+    install_package
+    # The password goes through the environment, which keeps it off the command line
+    DB_PWD="${MYSQL_ROOT_PASS}" "${product}-configuration" -mysqlh "${MYSQL_SERVER_HOST}" -mysqlport "${MYSQL_SERVER_PORT}" -mysqld "${MYSQL_SERVER_DB_NAME}" -mysqlu "${MYSQL_SERVER_USER}"
+}
+
+update_product() {
+    local UPDATE_CODE=0
+    if ! package_installed "${package}"; then # (DS v4.0.0) take over an installation made before the rename to ONLYOFFICE Apps
+        install_package
+    else
+        ${package_manager} check-update "${package}" || UPDATE_CODE=$?
+        # Exit code 100 means that an update is pending
+        [ "${UPDATE_CODE}" -eq 100 ] || [ "${RECONFIGURE_PRODUCT}" = "true" ] || return 0
+        ${package_manager} update -y "${PRODUCT_RPM_OPTIONS[@]}" "${package}"
+    fi
+    # With a deferred Docs update the configuration runs once, after Docs, since the Docs package resets the owner of the shared Data directory
+    [ "${DOCS_UPDATE_DEFERRED}" = "true" ] || "${product}-configuration"
+}
+
+print_title "INSTALL APP"
+
+# The services of a preserved Docs keep their own boot settings
+if [ "${PRESERVE_DOCS}" = true ]; then
+    systemctl start rabbitmq-server "${REDIS_PACKAGE}" mysqld
+else
+    start_services rabbitmq-server "${REDIS_PACKAGE}" mysqld
+    if [ "$INSTALLATION_TYPE" != "community" ]; then
+        start_services postgresql
+        # install-preq.sh changed the login rules, a running server applies them after a reload
+        reload_postgresql
+        repair_docs_db_login
+    fi
+fi
+
+DOCS_PACKAGE=$(docs_package_name "$INSTALLATION_TYPE")
+DOCS_UPDATE_DEFERRED="false"
+if [ "$UPDATE" = "true" ] && [ "$DOCUMENT_SERVER_INSTALLED" = "true" ] && [ "${PRESERVE_DOCS}" = false ]; then
+    update_docs
+fi
 
 if [ "${MYSQL_FIRST_TIME_INSTALL}" = "true" ]; then
-	MYSQL_TEMPORARY_ROOT_PASS=""
-
-	if [ -f "/var/log/mysqld.log" ]; then
-		MYSQL_TEMPORARY_ROOT_PASS=$(cat /var/log/mysqld.log | grep "temporary password" | rev | cut -d " " -f 1 | rev | tail -1)
-	fi
-
-	while ! mysqladmin ping -u root --silent; do
-		sleep 1
-	done
-
-	if ! MYSQL_PWD="$MYSQL_TEMPORARY_ROOT_PASS" mysql "-u$MYSQL_SERVER_USER" -e ";" >/dev/null 2>&1; then
-		MYSQL=(mysql --connect-expired-password -u"$MYSQL_SERVER_USER" -D mysql)
-		if [ -n "$MYSQL_TEMPORARY_ROOT_PASS" ]; then
-			# The temporary password stays in /var/log/mysqld.log, so root gets a new random password instead of keeping it (the fixed prefix satisfies the default password policy, and avoids ; and = that break connection strings)
-			MYSQL_ROOT_PASS=${MYSQL_ROOT_PASS:-"Aa1_$(random_string 20)"}
-			# The client reads the password from the environment, so it never appears in a command line
-			export MYSQL_PWD="$MYSQL_TEMPORARY_ROOT_PASS"
-		fi
-
-		MYSQL_AUTHENTICATION_PLUGIN=$("${MYSQL[@]}" -e "SHOW VARIABLES LIKE 'default_authentication_plugin';" -s | awk '{print $2}')
-		MYSQL_AUTHENTICATION_PLUGIN=${MYSQL_AUTHENTICATION_PLUGIN:-caching_sha2_password}
-
-		# The statements go through stdin, so the new root password never appears in a command line
-		"${MYSQL[@]}" <<< "ALTER USER '${MYSQL_SERVER_USER}'@'localhost' IDENTIFIED WITH ${MYSQL_AUTHENTICATION_PLUGIN} BY '${MYSQL_ROOT_PASS}'" >/dev/null 2>&1 || \
-		"${MYSQL[@]}" <<< "UPDATE user SET plugin='${MYSQL_AUTHENTICATION_PLUGIN}', authentication_string=PASSWORD('${MYSQL_ROOT_PASS}') WHERE user='${MYSQL_SERVER_USER}' and host='localhost';"
-		unset MYSQL_PWD
-
-		systemctl restart mysqld
-
-		if [ -n "${MYSQL_ROOT_PASS}" ]; then
-			install -d -m 700 -o root -g root "$(dirname "${MYSQL_ROOT_PASS_FILE}")"
-			( umask 077; printf '%s\n' "${MYSQL_ROOT_PASS}" > "${MYSQL_ROOT_PASS_FILE}" )
-			echo "The MySQL root password is saved in ${MYSQL_ROOT_PASS_FILE}"
-		fi
-	fi
+    set_mysql_root_password
 elif [ "$PRODUCT_INSTALLED" = "false" ]; then
-	# MySQL predates this run, so its root password was not set here.
-	MYSQL_WAIT_DEADLINE=$((SECONDS + 60))
-	until mysql_responds; do
-		[ "${SECONDS}" -lt "${MYSQL_WAIT_DEADLINE}" ] || die "MySQL is already installed but does not answer on ${MYSQL_PROBE_HOST}:${MYSQL_SERVER_PORT}."
-		sleep 1
-	done
-
-	if [ -z "${MYSQL_ROOT_PASS}" ] || ! mysql_root_connects "${MYSQL_ROOT_PASS}"; then
-		# Earlier installers derived this from MySQL's temporary password.
-		MYSQL_RECOVERED_PASS=$(grep "temporary password" /var/log/mysqld.log 2>/dev/null | tail -1 | rev | cut -d " " -f 1 | rev | sed -e 's/;/%/g' -e 's/=/%/g')
-		MYSQL_SAVED_PASS=$(head -n 1 "${MYSQL_ROOT_PASS_FILE}" 2>/dev/null) || true
-
-		if [ -n "${MYSQL_SAVED_PASS}" ] && mysql_root_connects "${MYSQL_SAVED_PASS}"; then
-			MYSQL_ROOT_PASS="${MYSQL_SAVED_PASS}"
-		elif mysql_root_connects ""; then
-			MYSQL_ROOT_PASS=""
-		elif [ -n "${MYSQL_RECOVERED_PASS}" ] && mysql_root_connects "${MYSQL_RECOVERED_PASS}"; then
-			MYSQL_ROOT_PASS="${MYSQL_RECOVERED_PASS}"
-		else
-			die "cannot connect to MySQL at ${MYSQL_PROBE_HOST}:${MYSQL_SERVER_PORT} as '${MYSQL_SERVER_USER}'.
-Pass a working password in the MYSQL_ROOT_PASS environment variable, or remove MySQL together with /var/lib/mysql and run the installer again.
-Note: a '${MYSQL_SERVER_USER}' user authenticated by unix socket cannot be used, the product connects over TCP."
-		fi
-	fi
+    wait_for_mysql
+    find_mysql_root_password
 fi
 
-if [ "$DOCUMENT_SERVER_INSTALLED" = "false" ]; then
-    export DS_PORT=${DS_PORT:-8083}
-    export LISTEN_ADDRESS=127.0.0.1:${DS_PORT}
-    export JWT_ENABLED=${JWT_ENABLED:-true}
-    # Reinstalling or switching the edition keeps the JWT secret and header of the Docs installed before, so Apps keeps talking to it
-    export JWT_SECRET=${JWT_SECRET:-$(get_saved_config_value services.CoAuthoring.secret.inbox.string)}
-    export JWT_SECRET=${JWT_SECRET:-$(random_string 32)}
-    export JWT_HEADER=${JWT_HEADER:-$(get_saved_config_value services.CoAuthoring.token.inbox.header)}
-    export JWT_HEADER=${JWT_HEADER:-AuthorizationJwt}
-    [ -n "${WOPI_ENABLED}" ] && export WOPI_ENABLED
+[ "$DOCUMENT_SERVER_INSTALLED" != "false" ] || install_docs
+[ "$MAKESWAP" != "true" ] || make_swap "/${product}_swapfile"
 
-    [ "$INSTALLATION_TYPE" != "community" ] && setup_docs_db "${DS_DB_HOST:-localhost}"
-
-    ${package_manager} -y install ${ds_pkg_name} --nobest # --nobest for rhel 8 compatibility
-
-	# nginx enables a default server on port 80.
-	if [ -f /etc/nginx/nginx.conf ] && grep -q "server {" /etc/nginx/nginx.conf; then
-		# fix Bug 81918 - Remove the default server block without dropping conf.d includes.
-		[ -f /etc/nginx/nginx.conf.bak ] || cp -f /etc/nginx/nginx.conf /etc/nginx/nginx.conf.bak
-		echo "Note: removed default server block from /etc/nginx/nginx.conf to avoid conflict with openresty (backup: /etc/nginx/nginx.conf.bak)."
-		awk '/^[[:space:]]*server[[:space:]]*\{/&&!done{done=1;d=1;next}d{d+=gsub(/\{/,"{")-gsub(/\}/,"}");if(d<=0)d=0;next}1' \
-			/etc/nginx/nginx.conf > /etc/nginx/nginx.conf.tmp && mv -f /etc/nginx/nginx.conf.tmp /etc/nginx/nginx.conf
-	fi
-
-	if [ -e /etc/nginx/conf.d/default.conf ]; then
-		mv -f /etc/nginx/conf.d/default.conf /etc/nginx/conf.d/default.conf.disabled
-		echo "Note: nginx default site disabled to avoid conflict with openresty."
-	fi
-
-	systemctl is-active --quiet nginx && systemctl reload nginx || systemctl start nginx
-
-	ds_configure_args=()
-	if [ "$INSTALLATION_TYPE" != "community" ]; then
-		ds_configure_args=(
-			--redishost "${DS_REDIS_HOST:-localhost}"
-			--amqphost "${DS_RABBITMQ_HOST:-localhost}"
-			--amqpuser "${DS_RABBITMQ_USER:-guest}"
-			--databasehost "${DS_DB_HOST:-localhost}"
-			--databasename "$DS_DB_NAME"
-			--databaseuser "$DS_DB_USER"
-		)
-	fi
-	# documentserver-configure.sh takes the database and RabbitMQ passwords from DB_PWD and AMQP_SERVER_PWD when they are not given as arguments, which keeps them off the command line
-	DB_PWD="${DS_DB_PWD}" AMQP_SERVER_PWD="${DS_RABBITMQ_PWD:-guest}" documentserver-configure.sh "${ds_configure_args[@]}"
-fi
-
-if [ "$MAKESWAP" == "true" ]; then
-	make_swap "/${product}_swapfile"
-fi
-
-{ ${package_manager} check-update ${package}; PRODUCT_CHECK_UPDATE=$?; } || true
+# dnf5 of Fedora takes --allowerasing only after the name of the command
+PRODUCT_RPM_OPTIONS=("${DOCS_RPM_OPTIONS[@]}" --best)
+[ "${PRESERVE_DOCS}" = true ] || PRODUCT_RPM_OPTIONS+=(--allowerasing)
+[ "$DIST" != "centos" ] || PRODUCT_RPM_OPTIONS+=(--enablerepo=crb)
 if [ "$PRODUCT_INSTALLED" = "false" ]; then
-	[[ ${PRODUCT_VERSION} =~ ^[0-9]+(\.[0-9]+){3}$ ]] && PRODUCT_VERSION="${PRODUCT_VERSION%.*}-${PRODUCT_VERSION##*.}"
-	${package_manager} "${DOCS_RPM_OPTIONS[@]}" install -y "${package}${PRODUCT_VERSION:+-${PRODUCT_VERSION}}" --best "${APPS_ERASING_OPTIONS[@]}" $TESTING_REPO
-	DB_PWD="${MYSQL_ROOT_PASS}" "${product}"-configuration -mysqlh "${MYSQL_SERVER_HOST}" -mysqlport "${MYSQL_SERVER_PORT}" -mysqld "${MYSQL_SERVER_DB_NAME}" -mysqlu "${MYSQL_SERVER_USER}"
-elif ! rpm -q "${package}" >/dev/null 2>&1; then # (DS v4.0.0) take over an installation made before the rename to ONLYOFFICE Apps
-	[[ ${PRODUCT_VERSION} =~ ^[0-9]+(\.[0-9]+){3}$ ]] && PRODUCT_VERSION="${PRODUCT_VERSION%.*}-${PRODUCT_VERSION##*.}"
-	${package_manager} "${DOCS_RPM_OPTIONS[@]}" install -y "${package}${PRODUCT_VERSION:+-${PRODUCT_VERSION}}" --best "${APPS_ERASING_OPTIONS[@]}" $TESTING_REPO
-	# With a deferred Docs update the configuration runs once, after Docs, since the Docs package resets the owner of the shared Data directory
-	[ "${DS_UPDATE_DEFERRED}" = "true" ] || "${product}"-configuration
-elif [[ "${PRODUCT_CHECK_UPDATE}" -eq "${UPDATE_AVAILABLE_CODE}" || "${RECONFIGURE_PRODUCT}" = "true" ]]; then
-	${package_manager} "${DOCS_RPM_OPTIONS[@]}" -y update "${package}" --best "${APPS_ERASING_OPTIONS[@]}" $TESTING_REPO
-	[ "${DS_UPDATE_DEFERRED}" = "true" ] || "${product}"-configuration
+    install_product
+else
+    update_product
 fi
 
-if [ "${DS_UPDATE_DEFERRED}" = "true" ]; then
-	# The Apps step may not have replaced the package that holds the directory, so the update is skipped rather than failing halfway
-	if config_dir_held_by_older_package; then
-		DS_UPDATE_SKIPPED="true"
-	else
-		${package_manager} -y update "${ds_pkg_installed_name}"
-	fi
-	"${product}"-configuration
+CONFIG_DIR_HOLDERS=""
+if [ "${DOCS_UPDATE_DEFERRED}" = "true" ]; then
+    # The Apps step may not have replaced the package that holds the directory, so the update is skipped rather than failing halfway
+    CONFIG_DIR_HOLDERS=$(config_dir_holders)
+    [ -n "${CONFIG_DIR_HOLDERS}" ] || ${package_manager} -y update "${DOCS_PACKAGE}"
+    "${product}-configuration"
 fi
 
 repair_openssh_after_openssl_upgrade
 
 # An unapplied Docs update must not end as success
-[ "${DS_UPDATE_SKIPPED}" != "true" ] || die "${ds_pkg_installed_name} not updated: /etc/${package_sysname} is held by ${CONFIG_DIR_HOLDERS}; update it and run the installer again."
+[ -z "${CONFIG_DIR_HOLDERS}" ] || die "${DOCS_PACKAGE} not updated: /etc/${package_sysname} is held by ${CONFIG_DIR_HOLDERS}; update it and run the installer again."
 
 echo ""
 echo "$RES_INSTALL_SUCCESS"

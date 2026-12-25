@@ -20,6 +20,9 @@ ARG MAVEN_VERSION="3.9-eclipse-temurin-${JAVA_VERSION}"
 ARG MCP_IMAGE="onlyoffice/docspace-mcp:3.4.1@sha256:406aa4388d8bafa20a2b21888c4d6418bc0a73e4e95223a9986d7499a94088f1"
 # ffmpeg helper image built from Dockerfile.ffvideo, pinned by digest; rebuild it and update both together
 ARG FFVIDEO_IMAGE="onlyoffice/ffvideo:7.1@sha256:ad4b8dfa2f601763bf004dc0ddee8a5f786b2d3169a21a0f5d6b0a2322a6db72"
+# Meetings and the team chat of the standalone image, the same tags as MEET_IMAGE_NAME and CHAT_IMAGE_NAME in ../.env: main-build.yml passes those here (build.hcl), a build by hand and the workflow of master take these
+ARG MEET_IMAGE="onlyoffice/4testing-meet:6031086e1a"
+ARG CHAT_IMAGE="onlyoffice/4testing-chat:81558bb093"
 
 # Retries a download command with growing pauses: Ubuntu mirror syncs and Maven Central 429 answers pass within minutes
 FROM scratch AS retry-helper
@@ -844,14 +847,25 @@ RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retr
 
 FROM ${MCP_IMAGE} AS mcp
 
+FROM ${CHAT_IMAGE} AS chat
+
+FROM ${MEET_IMAGE} AS meet
+
+# The settings of the meetings and the chat with the addresses and paths of the standalone image
+FROM src AS meet-chat-settings
+ARG SRC_PATH
+COPY --from=meet /usr/share/jitsi-meet/config.js /defaults/interface_config.js /defaults/meet-portal-path.conf /meet/
+RUN bash ${SRC_PATH}/buildtools/install/docker/build/meet-chat-layout.sh ${SRC_PATH}/buildtools /meet ${SRC_PATH}/publish/services /out
+
 ## Image standalone ##
 FROM dotnetrun AS standalone
 USER root
 
 ARG DEBIAN_FRONTEND=noninteractive
 
+# One openresty worker is the proxy, the router and the site of the meetings: a participant of a meeting holds eight connections in it
 ENV DNS_NAMESERVER=127.0.0.11 \
-    COUNT_WORKER_CONNECTIONS=1024 \
+    COUNT_WORKER_CONNECTIONS=8192 \
     MAP_HASH_BUCKET_SIZE= ENV_EXTENSION=
 
 RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retry \
@@ -882,12 +896,16 @@ RUN --mount=type=bind,from=retry-helper,source=/retry,target=/usr/local/bin/retr
     chown root:root /var/log /run; \
     # onlyoffice-document-server shares app_data/log_data with this container (docker-compose.yml) and owns its own Data dir as "ds", gid 102 in its own image - confirmed live. It only chowns that directory's own inode (not recursively), never its mode, so membership here plus the entrypoint's one-time chmod g+w survives any number of its restarts, no ongoing fixup needed. Keep gid 102 in sync if onlyoffice/documentserver's own "ds" group ever changes.
     groupadd -g 102 dsdata && usermod -aG 102 onlyoffice; \
+    # The account of the meetings and the chat has the id of the one in the chat's own image, so the attached files stay readable after a switch of the deployment mode
+    groupadd -g 65532 nonroot && useradd -u 65532 -g nonroot -M -d /nonexistent -s /usr/sbin/nologin nonroot; \
+    install -d -o nonroot -g nonroot /keys /var/lib/onlyoffice-chat/files /var/lib/onlyoffice-meet/certs; \
     rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*.deb /tmp/*
 
 # Services config + entrypoint + supervisor config
 # The entrypoint and every script it runs stay root-owned: they run as root, so the onlyoffice account must not be able to change them
 COPY --from=src ${SRC_PATH}/buildtools/install/docker/build/entrypoints/docker-standalone-entrypoint.sh /docker-entrypoint.sh
 COPY --from=src ${SRC_PATH}/buildtools/install/docker/build/entrypoints/entrypoint-functions.sh /usr/bin/entrypoint-functions.sh
+COPY --from=src ${SRC_PATH}/buildtools/install/docker/build/entrypoints/standalone-meet-chat.sh ${SRC_PATH}/buildtools/install/docker/build/entrypoints/run-with-settings.sh ${SRC_PATH}/buildtools/install/docker/build/entrypoints/migrate-and-run.sh /usr/bin/
 # COPY --chown=onlyoffice:onlyoffice entrypoints/docker-standalone-entrypoint.sh /docker-entrypoint.sh
 COPY --from=src ${SRC_PATH}/buildtools/install/docker/build/supervisor/standalone.conf /etc/supervisor/conf.d/supervisord.conf
 # COPY --chown=onlyoffice:onlyoffice supervisor/standalone.conf /etc/supervisor/conf.d/supervisord.conf
@@ -924,12 +942,24 @@ COPY --from=build-dotnet-standalone ${SRC_PATH}/publish-${TARGETARCH}/services/A
 COPY --from=mcp --chown=onlyoffice:onlyoffice  /srv/onlyoffice-docspace-mcp/bin ${SRC_PATH}/publish/services/onlyoffice-apps-mcp/bin
 COPY --from=mcp --chown=onlyoffice:onlyoffice  /srv/onlyoffice-docspace-mcp/LICENSE ${SRC_PATH}/publish/services/onlyoffice-apps-mcp/LICENSE
 
+# Meetings and the team chat (root-owned: they only read their files); the entrypoint turns them on with MEET_ENABLED and CHAT_ENABLED
+COPY --from=chat /usr/local/bin/onlyoffice-chat-server ${SRC_PATH}/publish/services/Chat/bin/
+COPY --from=chat /usr/share/onlyoffice-chat/web ${SRC_PATH}/publish/services/Chat/web
+COPY --from=meet /usr/local/bin/meet-gate /usr/local/bin/meet-signal /usr/local/bin/meet-focus /usr/local/bin/meet-bridge ${SRC_PATH}/publish/services/Meet/bin/
+COPY --from=meet --exclude=**/*.map /usr/share/jitsi-meet ${SRC_PATH}/publish/services/Meet/web
+COPY --from=meet-chat-settings /out /
+
 RUN set -eux; \
+    # Built on another Debian: a program that needs a newer glibc than this image has must fail the build, not the portal
+    if ldd "${SRC_PATH}"/publish/services/Chat/bin/* "${SRC_PATH}"/publish/services/Meet/bin/* 2>&1 | grep "not found"; then exit 1; fi; \
     # The Monolith creates temp/ under its content root and the Node.js services write their logs to Logs/ (logPath ../../Logs/); the parents stay root-owned so onlyoffice cannot swap the directories root runs from or renders
     install -d -o onlyoffice -g onlyoffice "${SRC_PATH}/publish/services/backend/temp" "${SRC_PATH}/Logs"; \
     chown root:root /app /app/onlyoffice "${SRC_PATH}" "${SRC_PATH}/publish" "${SRC_PATH}/publish/services" "${SRC_PATH}/publish/services/backend" /app/onlyoffice/template /app/onlyoffice/template/nginx; \
     # The entrypoint edits the configuration as onlyoffice, and json -I and sed -i write a temporary file next to it
     chown onlyoffice:onlyoffice /app/onlyoffice/config; \
+    # They hold the secrets of the portal: the meetings and the chat run under another account
+    chgrp onlyoffice "${SRC_PATH}/publish/services/backend/appsettings.runner.json"; \
+    chmod o-rwx /app/onlyoffice/config "${SRC_PATH}/publish/services/backend/appsettings.runner.json"; \
     sed -i -e 's#$public_root#/var/www/public/#' -e "/map \$scheme \$document_server {/,/}/ s|default \"http://[^\"]*\";|default \$document_server_vs_path;|" /etc/nginx/conf.d/onlyoffice.conf; \
     # route every .NET backend upstream to the single monolith port
     sed -i -E "s#default \"(http://127.0.0.1):(5000|5003|5004|5007|5010|5012|5157|8080|9090)\";#default \"\1:5051\";#g" "/etc/nginx/conf.d/onlyoffice.conf" && \
@@ -939,7 +969,7 @@ RUN set -eux; \
     sed -i -e 's#ssl_certificate /usr/local/share/ca-certificates/tls.crt;#ssl_certificate ${SSL_CERTIFICATE};#' -e 's#ssl_certificate_key /etc/ssl/private/tls.key;#ssl_certificate_key ${SSL_CERTIFICATE_KEY};#' /app/onlyoffice/template/nginx/onlyoffice-proxy-ssl.conf && \
     { /usr/local/openresty/bin/openresty -V 2>&1 | grep -q http_v3_module || sed -i -e '/quic/d' -e "/alt-svc/d" /app/onlyoffice/template/nginx/onlyoffice-proxy-ssl.conf; } && \
     sed -i '/client_body_temp_path/ i \ \ \ \ $MAP_HASH_BUCKET_SIZE' /etc/nginx/nginx.conf.template && \
-    sed -i 's/\(worker_connections\).*;/\1 $COUNT_WORKER_CONNECTIONS;/' /etc/nginx/nginx.conf.template && \
+    sed -i -e '/^worker_processes/ a worker_rlimit_nofile 16384;' -e 's/\(worker_connections\).*;/\1 $COUNT_WORKER_CONNECTIONS;/' /etc/nginx/nginx.conf.template && \
     sed -i -e '/^user/s/^/#/' -e 's#/etc/nginx/mime.types#mime.types#' /etc/nginx/nginx.conf.template && \
     echo '{ "Redis": {} }' > /app/onlyoffice/config/redis.json && \
     echo '{ "RabbitMQ": {} }' > /app/onlyoffice/config/rabbitmq.json
@@ -948,7 +978,8 @@ RUN set -eux; \
 
 EXPOSE 80
 
+# Every program has to run, except the optional ones: the portal is healthy without the meetings and the chat
 HEALTHCHECK --interval=30s --timeout=10s --start-period=300s --retries=5 \
-    CMD supervisorctl status >/dev/null 2>&1 || exit 1; supervisorctl status | grep -qE 'FATAL|BACKOFF' && exit 1 || exit 0
+    CMD supervisorctl status 2>&1 | grep -vE '^(chat|meet-[a-z]+) ' | grep -qv ' RUNNING ' && exit 1 || exit 0
 
 ENTRYPOINT [ "/docker-entrypoint.sh" ]
