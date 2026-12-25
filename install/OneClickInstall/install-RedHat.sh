@@ -163,6 +163,7 @@ load_part common/docs-db.sh
 load_part common/rpm.sh
 load_part common/preserve-docs.sh
 load_part common/mysql.sh
+load_part common/ready.sh
 
 prepare_docs_install
 claim_required_ports

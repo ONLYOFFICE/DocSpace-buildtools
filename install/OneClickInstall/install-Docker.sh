@@ -208,13 +208,16 @@ pause_xtrace
 load_part install-Docker-args.sh "$@"
 resume_xtrace
 load_part common/swap.sh
+load_part common/ready.sh
 # Docs lifecycle: fresh installs, adoption of an existing container and later updates
 load_part install-Docker-docs.sh
 
+# Files has a container of its own only in microservices, the other modes run it in ASC.Monolith
 select_deployment_mode () {
   case "${DEPLOYMENT_MODE}" in
     standalone)
       CONTAINER_NAME="${PACKAGE_SYSNAME}-${PRODUCT}"
+      FILES_CONTAINER="${CONTAINER_NAME}" FILES_PORT=5051
       IMAGE_NAME="${PACKAGE_SYSNAME}/${STATUS}${PRODUCT}"
       SERVICES=("${PRODUCT}")
       COMPOSE_FILES=(-f "${BASE_DIR}/docker-compose.yml")
@@ -222,6 +225,7 @@ select_deployment_mode () {
       ;;
     stack)
       CONTAINER_NAME="${PACKAGE_SYSNAME}-dotnet-services"
+      FILES_CONTAINER="${CONTAINER_NAME}" FILES_PORT=5051
       IMAGE_NAME="${PACKAGE_SYSNAME}/${STATUS}${PRODUCT}-dotnet"
       SERVICES=("${PRODUCT}-stack" proxy)
       COMPOSE_FILES=()
@@ -232,6 +236,7 @@ select_deployment_mode () {
       ;;
     *)
       CONTAINER_NAME="${PACKAGE_SYSNAME}-api"
+      FILES_CONTAINER="${PACKAGE_SYSNAME}-files" FILES_PORT=5050
       IMAGE_NAME="${PACKAGE_SYSNAME}/${STATUS}${PRODUCT}-api"
       SERVICES=(migration-runner identity notify "${PRODUCT}" healthchecks proxy)
       COMPOSE_FILES=()
@@ -1950,6 +1955,8 @@ start_installation () {
 	if [ "${START_FAILED}" = "true" ]; then
 		die "some services of ${PRODUCT_NAME} failed to download or start, see the messages above"
 	fi
+
+	[ "${INSTALL_PRODUCT}" != "true" ] || wait_for_ready "${FILES_PORT}" docker exec "${FILES_CONTAINER}"
 
 	echo ""
 	echo "Thank you for installing ${PRODUCT_NAME}."
