@@ -692,6 +692,7 @@ set_apps_params() {
 	fi
 
 	PREVIOUS_ELK_VERSION=$(get_env_parameter "ELK_VERSION")
+	PREVIOUS_MCP_IMAGE=$(get_mcp_image_id)
 	ELK_SCHEME=${ELK_SCHEME:-$(get_env_parameter "ELK_SCHEME" "${CONTAINER_NAME}")}
 	# (DS v3.2.0) Legacy ELK_SHEME typo fallback.
 	ELK_SCHEME=${ELK_SCHEME:-$(get_env_parameter "ELK_SHEME" "${CONTAINER_NAME}")}
@@ -1432,6 +1433,20 @@ remove_per_service_event_bus_queues () {
 	delete_event_bus_queues "${QUEUES[@]}"
 }
 
+# The image ID of the MCP container, empty without a container
+get_mcp_image_id () {
+	docker inspect --type container --format '{{.Image}}' "${PACKAGE_SYSNAME}-mcp" 2>/dev/null
+}
+
+# The MCP image keeps the tag "latest", so the clean-up by the old Apps tag misses it: it goes by its ID once the container runs a newer one
+remove_previous_mcp_image () {
+	local CURRENT_MCP_IMAGE
+	CURRENT_MCP_IMAGE=$(get_mcp_image_id)
+	[ -n "${PREVIOUS_MCP_IMAGE}" ] && [ -n "${CURRENT_MCP_IMAGE}" ] && [ "${PREVIOUS_MCP_IMAGE}" != "${CURRENT_MCP_IMAGE}" ] || return 0
+	# Without -f Docker keeps an image that another container uses
+	docker rmi "${PREVIOUS_MCP_IMAGE}" >/dev/null 2>&1 || true
+}
+
 install_product () {
 	if [ "$INSTALL_PRODUCT" == "true" ]; then
 		if [ "${UPDATE}" = "true" ]; then
@@ -1490,6 +1505,7 @@ install_product () {
 
 			compose_with_document_server_mounts "${COMPOSE_FILES[@]}" up -d || START_FAILED="true"
 		fi
+		remove_previous_mcp_image
 
 		chown_app_volumes || exit 1
 
