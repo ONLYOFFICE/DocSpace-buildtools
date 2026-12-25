@@ -1471,6 +1471,10 @@ install_product () {
 
 		chown_app_volumes || exit 1
 
+		# The MCP image always has the tag "latest", and "up" does not download a tag that is already on the host
+		[ "${OFFLINE_INSTALLATION}" != "false" ] || compose_with_document_server_mounts "${COMPOSE_FILES[@]}" pull "${PACKAGE_SYSNAME}-mcp" || \
+			warn "could not download the current MCP image, an older one is used if this host has it."
+
 		if [ "${DEPLOYMENT_MODE}" = "stack" ]; then
 			${DOCKER_COMPOSE} -f "${BASE_DIR}/apps-stack.yml" up -d || START_FAILED="true"
 			${DOCKER_COMPOSE} -f "${BASE_DIR}/proxy.yml" up -d || START_FAILED="true"
