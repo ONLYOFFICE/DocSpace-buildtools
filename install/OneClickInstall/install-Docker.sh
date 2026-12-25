@@ -89,14 +89,6 @@ NETWORK_NAME=${PACKAGE_SYSNAME}
 SWAPFILE="/${PRODUCT}_swapfile"
 MAKESWAP="true"
 
-DISK_REQUIREMENTS=40960
-MEMORY_REQUIREMENTS=8000
-CORE_REQUIREMENTS=4
-
-DIST=""
-REV=""
-KERNEL=""
-
 INSTALL_REDIS="true"
 INSTALL_RABBITMQ="true"
 INSTALL_MYSQL_SERVER="true"
@@ -166,7 +158,6 @@ CONFIG_OVERRIDE=${CONFIG_OVERRIDE:-""}
 
 EXTERNAL_PORT="80"
 EXTERNAL_PORT_HTTPS="443"
-ARGS_SCRIPT="install-Docker-args.sh"
 DOWNLOAD_URL_PREFIX="https://download.${PACKAGE_SYSNAME}.com/${PRODUCT}"
 GIT_BRANCH=""
 LOCAL_SCRIPTS=""
@@ -190,48 +181,35 @@ if [[ -n "${GIT_BRANCH:-}" ]]; then
   DOWNLOAD_URL_PREFIX="https://raw.githubusercontent.com/${PACKAGE_SYSNAME^^}/${LEGACY_PRODUCT}-buildtools/${GIT_BRANCH}/install/OneClickInstall"
 fi
 
-if [[ "$LOCAL_SCRIPTS" = "true" ]] || [[ "$OFFLINE_INSTALLATION" = "true" ]]; then
-	source "$(dirname "${BASH_SOURCE[0]}")/${ARGS_SCRIPT}"
-else
-	ARGS_SCRIPT_TMP="$(mktemp)"
-	trap 'rm -f "${ARGS_SCRIPT_TMP:-}"' EXIT
-	curl -fsSL --retry 3 --retry-delay 2 "${DOWNLOAD_URL_PREFIX}/${ARGS_SCRIPT}" -o "${ARGS_SCRIPT_TMP}" || { echo "Failed to download ${ARGS_SCRIPT}" >&2; exit 1; }
-	bash -n "${ARGS_SCRIPT_TMP}" || { echo "Downloaded ${ARGS_SCRIPT} has invalid Bash syntax" >&2; exit 1; }
-	source "${ARGS_SCRIPT_TMP}"
-	rm -f "${ARGS_SCRIPT_TMP}"
-fi
-
-# Load the Docs lifecycle helpers for fresh installs, adoption and later updates.
-DOCS_SCRIPT="install-Docker-docs.sh"
-if [[ "$LOCAL_SCRIPTS" = "true" ]] || [[ "$OFFLINE_INSTALLATION" = "true" ]]; then
-	source "$(dirname "${BASH_SOURCE[0]}")/${DOCS_SCRIPT}" || exit 1
-else
-	DOCS_SCRIPT_TMP="$(mktemp)" || exit 1
-	if ! curl -fsSL --retry 3 --retry-delay 2 "${DOWNLOAD_URL_PREFIX}/${DOCS_SCRIPT}" -o "${DOCS_SCRIPT_TMP}"; then
-		rm -f "${DOCS_SCRIPT_TMP}"
-		echo "Failed to download ${DOCS_SCRIPT}" >&2
+# Loads a part from the folder of this script or from the download server: load_part <path> [argument]...
+load_part () {
+	local PART="$1"
+	shift
+	if [ "${LOCAL_SCRIPTS}" = "true" ] || [ "${OFFLINE_INSTALLATION}" = "true" ]; then
+		source "$(dirname "${BASH_SOURCE[0]}")/${PART}" "$@" || { echo "Error: failed to load ${PART}" >&2; exit 1; }
+		return
+	fi
+	PART_FILE=$(mktemp) || exit 1
+	if ! curl -fsSL --retry 3 --retry-delay 2 "${DOWNLOAD_URL_PREFIX}/${PART}" -o "${PART_FILE}" || [ ! -s "${PART_FILE}" ] || ! bash -n "${PART_FILE}"; then
+		echo "Error: failed to download ${DOWNLOAD_URL_PREFIX}/${PART}" >&2
 		exit 1
 	fi
-	if ! bash -n "${DOCS_SCRIPT_TMP}"; then
-		rm -f "${DOCS_SCRIPT_TMP}"
-		echo "Downloaded ${DOCS_SCRIPT} has invalid Bash syntax" >&2
-		exit 1
-	fi
-	source "${DOCS_SCRIPT_TMP}"
-	rm -f "${DOCS_SCRIPT_TMP}"
-fi
+	source "${PART_FILE}" "$@"
+	rm -f "${PART_FILE}"
+}
 
-# Load the swap helpers shared with the Debian and RedHat installers.
-SWAP_SCRIPT="common/swap.sh"
-if [[ "$LOCAL_SCRIPTS" = "true" ]] || [[ "$OFFLINE_INSTALLATION" = "true" ]]; then
-	source "$(dirname "${BASH_SOURCE[0]}")/${SWAP_SCRIPT}" || exit 1
-else
-	SWAP_SCRIPT_TMP="$(mktemp)" || exit 1
-	curl -fsSL --retry 3 --retry-delay 2 "${DOWNLOAD_URL_PREFIX}/${SWAP_SCRIPT}" -o "${SWAP_SCRIPT_TMP}" || { rm -f "${SWAP_SCRIPT_TMP}"; echo "Failed to download ${SWAP_SCRIPT}" >&2; exit 1; }
-	bash -n "${SWAP_SCRIPT_TMP}" || { rm -f "${SWAP_SCRIPT_TMP}"; echo "Downloaded ${SWAP_SCRIPT} has invalid Bash syntax" >&2; exit 1; }
-	source "${SWAP_SCRIPT_TMP}"
-	rm -f "${SWAP_SCRIPT_TMP}"
-fi
+# install-Docker-args.sh exits on --help and on a wrong parameter
+trap 'rm -f "${PART_FILE:-}"' EXIT
+
+load_part common/lib.sh
+load_part common/docker.sh
+# The call would print the secrets among the arguments in the xtrace output
+pause_xtrace
+load_part install-Docker-args.sh "$@"
+resume_xtrace
+load_part common/swap.sh
+# Docs lifecycle: fresh installs, adoption of an existing container and later updates
+load_part install-Docker-docs.sh
 
 select_deployment_mode () {
   case "${DEPLOYMENT_MODE}" in
@@ -391,175 +369,9 @@ uninstall() {
 		"$( [[ "${REMOVE_DATA_SERVICES,,}" =~ ^(y|yes)$ ]] && echo "and all dependencies" ) \e[32mcompleted.\e[0m"
 }
 
-is_macos () {
-	[[ "$OSTYPE" == darwin* ]]
-}
-
-root_checking () {
-	PID=$$
-	# Docker Desktop runs per user, root is refused by the macOS block at the top
-	is_macos && return 0
-	[[ $EUID -eq 0 ]] || { echo "To perform this action you must be logged in with root rights"; exit 1; }
-}
-
-is_command_exists () {
-    type "$1" &> /dev/null
-}
-
+# install-Docker-docs.sh calls it by this name, because it also works with a saved install-Docker.sh of 4.0
 get_random_str () {
-    local LENGTH=${1:-12}
-    local VALUE=""
-    # Filter finite chunks: cutting the endless stream with head makes tr fail with a broken pipe
-    while [ "${#VALUE}" -lt "$LENGTH" ]; do
-        VALUE+=$(head -c 1024 /dev/urandom | LC_ALL=C tr -dc 'A-Za-z0-9')
-    done
-    printf '%s' "${VALUE:0:LENGTH}"
-}
-
-get_os_info () {
-	OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
-
-    case "$OS" in
-        windowsnt|sunos|aix)
-            echo "Not supported OS"
-            exit 1
-            ;;
-        darwin)
-            if [[ "$(uname -m)" != "x86_64" && "$(uname -m)" != "arm64" ]]; then
-                echo "Currently only supports 64bit OS's"
-                exit 1
-            fi
-
-            KERNEL=$(uname -r)
-            DIST=$(sw_vers -productName)
-            REV=$(sw_vers -productVersion)
-            ;;
-    esac
-
-	if [ "$OS" == "linux" ]; then
-		KERNEL=$(uname -r)
-
-		if [ -f /etc/redhat-release ]; then
-            if grep -qsw release /etc/redhat-release; then
-                DIST=$(sed 's/ release.*//' /etc/redhat-release)
-                REV=$(grep -oP '(?<=release )\d+' /etc/redhat-release)
-            else
-                DIST=$(grep -sw 'ID' /etc/os-release | cut -d= -f2 | tr -d '"')
-                REV=$(grep -sw 'VERSION_ID' /etc/os-release | cut -d= -f2 | tr -d '"')
-            fi
-        elif [ -f /etc/SuSE-release ]; then
-            DIST='SuSe'
-            REV=$(grep '^VERSION_ID' /etc/os-release | cut -d= -f2 | tr -d '"')
-        elif [ -f /etc/debian_version ]; then
-            DIST='Debian'
-            REV=$(cat /etc/debian_version)
-            if [ -f /etc/lsb-release ]; then
-                DIST=$(grep '^DISTRIB_ID' /etc/lsb-release | cut -d= -f2 | tr -d '"')
-                REV=$(grep '^DISTRIB_RELEASE' /etc/lsb-release | cut -d= -f2 | tr -d '"')
-            elif command -v lsb_release > /dev/null 2>&1; then
-                DIST=$(lsb_release -si)
-                REV=$(lsb_release -sr)
-            fi
-        elif [ -f /etc/VERSION ]; then
-            DIST=$(grep -oP 'os_name="\K[^"]+' /etc/VERSION)
-            REV=$(grep -oP 'majorversion="\K[^"]+' /etc/VERSION)
-        elif [ -f /etc/os-release ]; then
-            DIST=$(grep -sw 'ID' /etc/os-release | cut -d= -f2 | tr -d '"')
-            REV=$(grep -sw 'VERSION_ID' /etc/os-release | cut -d= -f2 | tr -d '"')
-        fi
-
-        DIST=$(echo "$DIST" | xargs)
-        REV=$(echo "$REV" | xargs)
-    fi
-}
-
-check_os_info () {
-	if [[ -z ${KERNEL} || -z ${DIST} || -z ${REV} ]]; then
-		echo "$KERNEL, $DIST, $REV"
-		echo "Not supported OS"
-		exit 1
-	fi
-}
-
-check_kernel () {
-	MIN_NUM_ARR=(3 10 0)
-	CUR_NUM_ARR=()
-
-	CUR_STR_ARR=$(echo "$KERNEL" | grep -Po "[0-9]+\.[0-9]+\.[0-9]+" | tr "." " ")
-	for CUR_STR_ITEM in $CUR_STR_ARR; do
-		CUR_NUM_ARR+=("$CUR_STR_ITEM")
-	done
-
-	INDEX=0
-
-	while [[ $INDEX -lt 3 ]]; do
-		if [ ${CUR_NUM_ARR[INDEX]} -lt ${MIN_NUM_ARR[INDEX]} ]; then
-			echo "Not supported OS Kernel"
-			exit 1
-		elif [ ${CUR_NUM_ARR[INDEX]} -gt ${MIN_NUM_ARR[INDEX]} ]; then
-			INDEX=3
-		fi
-		(( INDEX++ ))
-	done
-}
-
-check_hardware () {
-	if is_macos; then
-		# Containers get only the CPU and memory of the Docker Desktop VM
-		AVAILABLE_DISK_SPACE=$(df -Pm "$HOME" | awk 'NR == 2 { print $4 }')
-		TOTAL_MEMORY=$(( $(docker info --format '{{.MemTotal}}') / 1000000 ))
-		CPU_CORES_NUMBER=$(docker info --format '{{.NCPU}}')
-	else
-		AVAILABLE_DISK_SPACE=$(df -Pm / | awk 'NR == 2 { print $4 }')
-		TOTAL_MEMORY=$(free --mega | awk '/^Mem:/ { print $2 }')
-		CPU_CORES_NUMBER=$(nproc --all)
-	fi
-
-	local requirements_not_met=""
-
-	if (( AVAILABLE_DISK_SPACE < DISK_REQUIREMENTS )); then
-		requirements_not_met="${requirements_not_met}\n  - at least ${DISK_REQUIREMENTS} MB of free disk space (available: ${AVAILABLE_DISK_SPACE} MB)"
-	fi
-
-	if (( TOTAL_MEMORY < MEMORY_REQUIREMENTS )); then
-		requirements_not_met="${requirements_not_met}\n  - at least ${MEMORY_REQUIREMENTS} MB of RAM (available: ${TOTAL_MEMORY} MB)"
-	fi
-
-	if (( CPU_CORES_NUMBER < CORE_REQUIREMENTS )); then
-		requirements_not_met="${requirements_not_met}\n  - a CPU with at least ${CORE_REQUIREMENTS} cores (available: ${CPU_CORES_NUMBER})"
-	fi
-
-	if [ -n "${requirements_not_met}" ]; then
-		printf "Minimal requirements are not met, your system needs:%b\n\n" "${requirements_not_met}"
-		# Disk space is the host disk, only CPU and memory are limited by Docker Desktop
-		is_macos && [[ "${requirements_not_met}" == *"of RAM"* || "${requirements_not_met}" == *"CPU"* ]] && echo -e "CPU and memory limits can be raised in Docker Desktop: Settings > Resources\n"
-
-		# Without a terminal or in non-interactive mode there is nobody to ask
-		if [ "${NON_INTERACTIVE:-false}" = "true" ] || [ ! -t 0 ]; then
-			echo "To skip this check, use the --skiphardwarecheck true parameter"
-			exit 1
-		fi
-
-		read -r -p "Continue installation anyway? (y/N): " CONTINUE_CHOICE
-		[[ "${CONTINUE_CHOICE,,}" =~ ^(y|yes)$ ]] || exit 1
-	fi
-}
-
-install_package () {
-	if ! is_command_exists $1; then
-		local COMMAND_NAME=$1
-		local PACKAGE_NAME=${2:-"$COMMAND_NAME"}
-		local PACKAGE_NAME_APT=${PACKAGE_NAME%%|*}
-		local PACKAGE_NAME_YUM=${PACKAGE_NAME##*|}
-
-		if is_command_exists apt-get; then
-			apt-get -y -q install ${PACKAGE_NAME_APT:-$PACKAGE_NAME}
-		elif is_command_exists yum; then
-			yum -y install ${PACKAGE_NAME_YUM:-$PACKAGE_NAME}
-		fi
-
-		is_command_exists $COMMAND_NAME || { echo "Command $COMMAND_NAME not found"; exit 1; }
-	fi
+	random_string "$1"
 }
 
 install_docker_compose () {
@@ -578,108 +390,66 @@ install_docker_compose () {
 	DOCKER_COMPOSE="docker-compose"
 }
 
+check_port_number () {
+	[[ "$2" =~ ^[0-9]+$ ]] && (( 10#$2 >= 1 && 10#$2 <= 65535 )) || die "Invalid $1 $2"
+}
+
+# Prints the host ports that Apps publishes, as they were given
+apps_ports () {
+	echo "${EXTERNAL_PORT}"
+	# Standalone always publishes HTTPS
+	if [ -n "${CERTIFICATE_PATH}" ] || [ -n "${LETS_ENCRYPT_DOMAIN}" ] || [ "${DEPLOYMENT_MODE}" = "standalone" ]; then
+		echo "${EXTERNAL_PORT_HTTPS}"
+	fi
+}
+
 check_ports () {
-	RESERVED_PORTS=()
-	ARRAY_PORTS=()
-	USED_PORTS=""
-	EXTERNAL_PORT_NUM=""
-	EXTERNAL_PORT_HTTPS_NUM=""
+	local PORT PORTS=()
+	check_port_number "external port" "${EXTERNAL_PORT}"
+	check_port_number "external HTTPS port" "${EXTERNAL_PORT_HTTPS}"
+	[ "${INSTALL_PRODUCT}" = "true" ] || return 0
 
-	if [[ "${EXTERNAL_PORT}" =~ ^[0-9]+$ ]] && (( 10#$EXTERNAL_PORT >= 1 && 10#$EXTERNAL_PORT <= 65535 )); then
-		EXTERNAL_PORT_NUM=$((10#$EXTERNAL_PORT))
-		for RESERVED_PORT in "${RESERVED_PORTS[@]}"
-		do
-			if [ "$RESERVED_PORT" -eq "$EXTERNAL_PORT_NUM" ] ; then
-				echo "External port $EXTERNAL_PORT is reserved. Select another port"
-				exit 1
-			fi
-		done
-	else
-		echo "Invalid external port $EXTERNAL_PORT"
-		exit 1
-	fi
-
-	if [[ "${EXTERNAL_PORT_HTTPS}" =~ ^[0-9]+$ ]] && (( 10#$EXTERNAL_PORT_HTTPS >= 1 && 10#$EXTERNAL_PORT_HTTPS <= 65535 )); then
-		EXTERNAL_PORT_HTTPS_NUM=$((10#$EXTERNAL_PORT_HTTPS))
-		for RESERVED_PORT in "${RESERVED_PORTS[@]}"
-		do
-			if [ "$RESERVED_PORT" -eq "$EXTERNAL_PORT_HTTPS_NUM" ] ; then
-				echo "External HTTPS port $EXTERNAL_PORT_HTTPS is reserved. Select another port"
-				exit 1
-			fi
-		done
-	else
-		echo "Invalid external HTTPS port $EXTERNAL_PORT_HTTPS"
-		exit 1
-	fi
-
-	if [ "$INSTALL_PRODUCT" == "true" ]; then
-		ARRAY_PORTS+=("$EXTERNAL_PORT_NUM")
-		# Standalone always publishes HTTPS.
-		if [[ -n "$CERTIFICATE_PATH" ]] || [[ -n "$LETS_ENCRYPT_DOMAIN" ]] || [ "${DEPLOYMENT_MODE}" = "standalone" ]; then
-			ARRAY_PORTS+=("$EXTERNAL_PORT_HTTPS_NUM")
-		fi
-	fi
-
-	for PORT in "${ARRAY_PORTS[@]}"
-	do
-		if is_macos; then
-			# BSD netstat prints listening addresses as *.80 or 127.0.0.1.80
-			CHECK_RESULT=$(netstat -an | awk '$1 ~ /^tcp/ && $6 == "LISTEN" {print $4}' | { grep "\.$PORT$" || true; })
-		else
-			REGEXP=":$PORT$"
-			CHECK_RESULT=$(netstat -lnt | awk '{print $4}' | { grep $REGEXP || true; })
-		fi
-
-		if [[ $CHECK_RESULT != "" ]]; then
-			if [[ $USED_PORTS != "" ]]; then
-				USED_PORTS="$USED_PORTS, $PORT"
-			else
-				USED_PORTS="$PORT"
-			fi
-		fi
-	done
-
-	if [[ $USED_PORTS != "" ]]; then
-		echo "The following TCP Ports must be available: $USED_PORTS"
-		exit 1
-	fi
-
-	check_meet_port
+	for PORT in $(apps_ports); do PORTS+=("$((10#${PORT}))"); done
+	check_free_ports "${PORTS[@]}"
 }
 
 # The meetings' media port, a UDP one: checked unless a running container of ours has it, also on a portal's update
 check_meet_port () {
-	if [ "${INSTALL_MEET}" = "true" ] && \
-		! { docker port "${PACKAGE_SYSNAME}-meet"; docker port "${PACKAGE_SYSNAME}-${PRODUCT}"; } 2>/dev/null | grep -q "/udp -> .*:${MEET_PORT:-10000}$"; then
-		if is_macos; then
-			CHECK_RESULT=$(netstat -an | awk '$1 ~ /^udp/ {print $4}' | { grep "\.${MEET_PORT:-10000}$" || true; })
-		else
-			CHECK_RESULT=$(netstat -lnu | awk '{print $4}' | { grep ":${MEET_PORT:-10000}$" || true; })
-		fi
-		if [[ $CHECK_RESULT != "" ]]; then
-			# The default gives way and stays undecided; chosen or installed meetings stop the run before it changes anything
-			if [ "${MEET_ENABLED}" != "true" ]; then
-				echo "Note: UDP port ${MEET_PORT:-10000} is in use, so the meetings stay off; turn them on with --installmeet true --meetport <port>."
-				INSTALL_MEET="false"
-				return 0
-			fi
-			echo "The following UDP Port must be available for the meetings: ${MEET_PORT:-10000}. Free it or choose another one with --meetport <port>."
-			# In the other modes "false" leaves a container of the meetings, and the next run would turn them on again
-			{ [ "${DEPLOYMENT_MODE}" != "standalone" ] && [ -n "$(docker ps -aq -f "name=^${PACKAGE_SYSNAME}-meet$" 2>/dev/null)" ]; } || \
-				echo "To go on without the meetings, run with --installmeet false."
-			exit 1
-		fi
+	local LISTENERS HINT="" PORT="${MEET_PORT:-10000}"
+	# Also with the meetings off: Compose takes the port anyway. Leading zeros would hide a busy port
+	check_port_number "meetings port" "${PORT}"
+	PORT=$((10#${PORT}))
+	[ -z "${MEET_PORT}" ] || MEET_PORT="${PORT}"
+	[ "${INSTALL_MEET}" = "true" ] || return 0
+	if { docker port "${PACKAGE_SYSNAME}-meet"; docker port "${PACKAGE_SYSNAME}-${PRODUCT}"; } 2>/dev/null | grep -q "/udp -> .*:${PORT}$"; then
+		return 0
 	fi
+	if is_macos; then
+		LISTENERS=$(netstat -an | awk '$1 ~ /^udp/ {print $4}')
+	else
+		is_command_exists netstat || install_command ss iproute2 iproute
+		# Both print the local address in the fourth field
+		LISTENERS=$(if is_command_exists ss; then ss -lnu; else netstat -lnu; fi | awk '{print $4}')
+	fi
+	grep -q "[.:]${PORT}$" <<< "${LISTENERS}" || return 0
+
+	# The default gives way and stays undecided; chosen or installed meetings stop the run before it changes anything
+	if [ "${MEET_ENABLED}" != "true" ]; then
+		echo "Note: UDP port ${PORT} is in use, so the meetings stay off; turn them on with --installmeet true --meetport <port>."
+		INSTALL_MEET="false"
+		return 0
+	fi
+	# In the other modes "false" leaves a container of the meetings, and the next run would turn them on again
+	{ [ "${DEPLOYMENT_MODE}" != "standalone" ] && [ -n "$(docker ps -aq -f "name=^${PACKAGE_SYSNAME}-meet$" 2>/dev/null)" ]; } || \
+		HINT=" To go on without the meetings, run with --installmeet false."
+	die "The following UDP Port must be available for the meetings: ${PORT}. Free it or choose another one with --meetport <port>.${HINT}"
 }
 
 install_docker () {
 
 	if [ "${DIST}" == "Ubuntu" ] || [ "${DIST}" == "Debian" ] || [[ "${DIST}" == CentOS* ]] || [ "${DIST}" == "Fedora" ] || [[ "${DIST}" == "Red Hat Enterprise Linux"* ]]; then
 
-		TMP=$(mktemp); trap 'rm -f "${TMP}"' EXIT
-		curl -fsSL https://get.docker.com -o "${TMP}" || { echo -e "\nFailed to download Docker install script.\n"; exit 1; }
-		bash "${TMP}" || { echo -e "\nDocker installation failed.\n"; exit 1; }
+		run_remote_bash https://get.docker.com || die "Docker installation failed"
 		systemctl start docker
 		systemctl enable docker
 
@@ -693,6 +463,7 @@ install_docker () {
 
 	elif [ "${DIST}" == "altlinux" ]; then
 
+		update_apt_lists
 		apt-get -y install docker-io
 		chkconfig docker on
 		service docker start
@@ -716,55 +487,6 @@ install_docker () {
 	if ! is_command_exists docker ; then
 		echo "error while installing docker"
 		exit 1
-	fi
-}
-
-install_docker_desktop () {
-	echo "Docker Desktop is not installed, installing it with Homebrew..."
-	"${BREW_BIN}" install --cask docker || { echo "Failed to install Docker Desktop, see https://docs.docker.com/desktop/setup/install/mac-install/"; exit 1; }
-	# The cask links the CLI into the Homebrew prefix, otherwise take it from the application
-	is_command_exists docker || export PATH="$PATH:/Applications/Docker.app/Contents/Resources/bin"
-	is_command_exists docker || { echo "docker was not found after the installation of Docker Desktop"; exit 1; }
-}
-
-prepare_docker_desktop () {
-	local DOCKER_DESKTOP_BIN="/Applications/Docker.app/Contents/Resources/bin"
-
-	# Docker Desktop may be installed without its CLI linked into PATH
-	if ! is_command_exists docker && [ -x "$DOCKER_DESKTOP_BIN/docker" ]; then
-		export PATH="$PATH:$DOCKER_DESKTOP_BIN"
-	fi
-
-	local START_TIMEOUT=180
-
-	if ! is_command_exists docker; then
-		[ "${1:-}" != "--no-install" ] || return 1
-		install_docker_desktop
-		# A fresh Docker Desktop waits for the user to accept its license and to allow its helper
-		START_TIMEOUT=600
-	fi
-
-	if ! docker info >/dev/null 2>&1; then
-		echo "Starting Docker Desktop..."
-		[ "${START_TIMEOUT}" -le 180 ] || echo "Accept the license agreement and allow the helper in the Docker Desktop window, waiting up to ${START_TIMEOUT} seconds."
-		# By path first: right after the installation Launch Services does not know the application by name yet
-		{ open /Applications/Docker.app || open -a Docker; } || { echo "Failed to start Docker Desktop"; exit 1; }
-		timeout "${START_TIMEOUT}" bash -c 'until docker info >/dev/null 2>&1; do sleep 3; done' || { echo "Docker Desktop did not start within ${START_TIMEOUT} seconds"; exit 1; }
-	fi
-}
-
-docker_login() {
-    if [[ -n "$USERNAME" && -n "$PASSWORD" ]]; then
-        # A here-string is not printed by xtrace, unlike the arguments of echo
-        docker login "$REGISTRY_URL" --username "$USERNAME" --password-stdin <<< "$PASSWORD" || { echo "Docker authentication failed"; exit 1; }
-    fi
-}
-
-create_network () {
-	NETWORK_EXIST=$(docker network ls | awk '{print $2;}' | { grep -x ${NETWORK_NAME} || true; })
-
-	if [[ -z ${NETWORK_EXIST} ]]; then
-		docker network create --driver bridge ${NETWORK_NAME} >/dev/null
 	fi
 }
 
@@ -797,7 +519,7 @@ set_apps_url_for_external_docs () {
 	[[ -z ${APP_URL_PORTAL} ]] || return 0
 	local PUBLIC_IP
 	PUBLIC_IP="$(get_public_ipv4)"
-	[[ -n "${PUBLIC_IP}" ]] || { echo "Error: the address of this server for the Document Server callbacks cannot be detected. Pass --appshost." >&2; exit 1; }
+	[[ -n "${PUBLIC_IP}" ]] || die "the address of this server for the Document Server callbacks cannot be detected. Pass --appshost."
 	APP_URL_PORTAL="http://${PUBLIC_IP}:${EXTERNAL_PORT}"
 }
 
@@ -835,9 +557,7 @@ get_env_parameter () {
 
 get_tag_from_registry () {
 	# Keep credentials and the registry token out of the xtrace log
-	local XTRACE_STATE=""
-	[[ $- == *x* ]] && XTRACE_STATE="on"
-	set +x
+	pause_xtrace
 	local CREDENTIALS="" TOKEN="" AUTH_HEADER="" ARCH REGISTRY_TAGS_URL JQ_FILTER HUB_FALLBACK="false" CURL_FLAGS="-fsS"
 
 	if [[ -n ${REGISTRY_URL} ]]; then
@@ -864,7 +584,7 @@ get_tag_from_registry () {
 				# jq reads the credentials from its environment and curl from a pipe, so no process gets them as arguments
 				TOKEN=$(HUB_USERNAME="$USERNAME" HUB_PASSWORD="$PASSWORD" jq -n '{identifier: env.HUB_USERNAME, secret: env.HUB_PASSWORD}' \
 					| curl -fsS --retry 3 --max-time 30 -H "Content-Type: application/json" -X POST -d @- https://hub.docker.com/v2/auth/token | jq -r '.access_token // empty')
-				[[ ${TOKEN} =~ ^[A-Za-z0-9._~+/=-]+$ ]] && AUTH_HEADER="Authorization: Bearer $TOKEN" || echo "Warning: Docker Hub login failed for ${USERNAME}; continuing without credentials." >&2
+				[[ ${TOKEN} =~ ^[A-Za-z0-9._~+/=-]+$ ]] && AUTH_HEADER="Authorization: Bearer $TOKEN" || warn "Docker Hub login failed for ${USERNAME}; continuing without credentials."
 				sleep 1
 			fi
 		fi
@@ -893,14 +613,18 @@ get_tag_from_registry () {
 			| curl -fsS --retry 3 --max-time 30 -K - "https://auth.docker.io/token?service=registry.docker.io&scope=repository:${1}:pull" | jq -r '.token // empty')
 		[[ ${TOKEN} =~ ^[A-Za-z0-9._~+/=-]+$ ]] && mapfile -t TAGS_RESP < <(curl -fsS --retry 3 --max-time 60 -K - "https://registry-1.docker.io/v2/${1}/tags/list" <<< "header = \"Authorization: Bearer ${TOKEN}\"" \
 			| jq -r '.tags[]? | select(test("^(?!99\\.)") and . != "latest")')
-		[ ${#TAGS_RESP[@]} -gt 0 ] || echo "Warning: neither the Docker Hub API nor the Docker registry API listed the tags of ${1} for ${USERNAME}." >&2
+		[ ${#TAGS_RESP[@]} -gt 0 ] || warn "neither the Docker Hub API nor the Docker registry API listed the tags of ${1} for ${USERNAME}."
 	fi
 
-	if [ -n "${XTRACE_STATE}" ]; then set -x; fi
+	resume_xtrace
 }
 
 get_available_version () {
-	[ "${OFFLINE_INSTALLATION}" = "false" ] && get_tag_from_registry ${1} || mapfile -t TAGS_RESP < <(docker images --format "{{.Tag}}" "${1}" | grep -v -x "latest")
+	if [ "${OFFLINE_INSTALLATION}" = "false" ]; then
+		get_tag_from_registry "$1"
+	else
+		mapfile -t TAGS_RESP < <(docker images --format "{{.Tag}}" "$1" | grep -v -x "latest")
+	fi
 
 	VERSION_REGEX='^[0-9]+\.[0-9]+(\.[0-9]+){0,2}$'
 	[ ${#TAGS_RESP[@]} -eq 1 ] && LATEST_TAG="${TAGS_RESP[0]}" || \
@@ -916,35 +640,35 @@ get_available_version () {
 		else
 			echo "Error: The image '${1}' is not found in the local Docker registry." >&2
 		fi
-		kill -s TERM $PID
+		# It runs in a command substitution, where exit would end only that
+		kill -s TERM $$
 	fi
 }
 
 set_secrets () {
 	APP_CORE_MACHINEKEY="${APP_CORE_MACHINEKEY:-$(get_env_parameter "APP_CORE_MACHINEKEY" "${CONTAINER_NAME}")}"
-	[ "$UPDATE" != "true" ] && APP_CORE_MACHINEKEY="${APP_CORE_MACHINEKEY:-$(get_random_str 12)}"
+	[ "$UPDATE" != "true" ] && APP_CORE_MACHINEKEY="${APP_CORE_MACHINEKEY:-$(random_string 12)}"
 	IDENTITY_ENCRYPTION_SECRET="${IDENTITY_ENCRYPTION_SECRET:-$(get_env_parameter "IDENTITY_ENCRYPTION_SECRET" "${IDENTITY_CONTAINER_NAME}")}"
 	# A new key would make everything Identity has already encrypted unreadable, so an update must not invent one
 	if [ -z "${IDENTITY_ENCRYPTION_SECRET}" ] && [ "${UPDATE}" = "true" ] && [ -n "$(docker ps -aqf "name=${IDENTITY_CONTAINER_NAME}" 2>/dev/null)" ]; then
-		echo "Error: cannot read the Identity encryption secret of the installed product; set IDENTITY_ENCRYPTION_SECRET and run the update again." >&2
-		exit 1
+		die "cannot read the Identity encryption secret of the installed product; set IDENTITY_ENCRYPTION_SECRET and run the update again."
 	fi
-	IDENTITY_ENCRYPTION_SECRET="${IDENTITY_ENCRYPTION_SECRET:-$(get_random_str 12)}"
+	IDENTITY_ENCRYPTION_SECRET="${IDENTITY_ENCRYPTION_SECRET:-$(random_string 12)}"
 }
 
 set_rabbitmq_password () {
 	# A fresh install gives the bundled RabbitMQ its own password; an update keeps the one it already runs with,
 	# because the broker takes the password only when its data is first created
 	[ -z "${RABBIT_HOST}" ] && [ "${INSTALL_RABBITMQ}" = "true" ] && [ "${UPDATE}" != "true" ] || return 0
-	RABBIT_PASSWORD="${RABBIT_PASSWORD:-$(get_random_str 20)}"
+	RABBIT_PASSWORD="${RABBIT_PASSWORD:-$(random_string 20)}"
 }
 
 set_mysql_params () {
 	MYSQL_PASSWORD="${MYSQL_PASSWORD:-$(get_env_parameter "MYSQL_PASSWORD" "${CONTAINER_NAME}")}"
-	MYSQL_PASSWORD="${MYSQL_PASSWORD:-$(get_random_str 20)}"
+	MYSQL_PASSWORD="${MYSQL_PASSWORD:-$(random_string 20)}"
 
 	MYSQL_ROOT_PASSWORD="${MYSQL_ROOT_PASSWORD:-$(get_env_parameter "MYSQL_ROOT_PASSWORD" "${CONTAINER_NAME}")}"
-	MYSQL_ROOT_PASSWORD="${MYSQL_ROOT_PASSWORD:-$(get_random_str 20)}"
+	MYSQL_ROOT_PASSWORD="${MYSQL_ROOT_PASSWORD:-$(random_string 20)}"
 
 	MYSQL_DATABASE="${MYSQL_DATABASE:-$(get_env_parameter "MYSQL_DATABASE" "${CONTAINER_NAME}")}"
 	MYSQL_USER="${MYSQL_USER:-$(get_env_parameter "MYSQL_USER" "${CONTAINER_NAME}")}"
@@ -997,10 +721,11 @@ set_apps_params() {
 
 set_installation_type_data () {
 	detect_current_deployment_mode
-	is_command_exists docker && UPDATE=${UPDATE:-$(test -n "${CURRENT_DEPLOYMENT_MODE}" && echo true)}
-	# An explicit --update without an installed product is a fresh install: otherwise Docs adoption, port checks and secret generation are skipped.
-	if [ "${UPDATE}" = "true" ] && [ -z "${CURRENT_DEPLOYMENT_MODE}" ]; then
-		echo "Warning: no existing ${PRODUCT_NAME} installation found; ignoring --update and performing a fresh install." >&2
+	if [ -n "${CURRENT_DEPLOYMENT_MODE}" ]; then
+		UPDATE="${UPDATE:-true}"
+	elif [ "${UPDATE}" = "true" ]; then
+		# An explicit --update without an installed product is a fresh install: otherwise Docs adoption, port checks and secret generation are skipped.
+		warn "no existing ${PRODUCT_NAME} installation found; ignoring --update and performing a fresh install."
 		UPDATE="false"
 	fi
 	if [ -z "${DOCUMENT_SERVER_IMAGE_NAME}" ]; then
@@ -1147,7 +872,7 @@ pin_certbot_in_renewal_job () {
 		grep -qE '(^|[[:space:]])certbot/certbot(:[^[:space:]]*)?[[:space:]]+renew' "${RENEW_FILE}" || continue
 		sed -i -E "s#(^|[[:space:]])certbot/certbot(:[^[:space:]]*)?([[:space:]]+renew)#\1${CERTBOT_IMAGE}\3#" "${RENEW_FILE}" \
 			&& echo "Pointed ${RENEW_FILE} at ${CERTBOT_IMAGE}" \
-			|| echo "Warning: could not update the Certbot image in ${RENEW_FILE}" >&2
+			|| warn "could not update the Certbot image in ${RENEW_FILE}"
 	done
 }
 
@@ -1166,7 +891,7 @@ reconfigure () {
 		ENV_TMP="$(mktemp "${BASE_DIR}/.env.XXXXXX")" && ENV_VALUE="${VARIABLE_VALUE}" awk -v key="${VARIABLE_NAME}" \
 			'BEGIN { value=ENVIRON["ENV_VALUE"] } { eq=index($0,"="); name=substr($0,1,eq-1); indent=name; sub(/[^ \t].*$/,"",indent); gsub(/^[ \t]+|[ \t]+$/,"",name); if (!updated && eq && name == key) { print indent key "=" value; updated=1; next } print } END { if (!updated) print key "=" value }' \
 			"${ENV_FILE}" > "${ENV_TMP}" && mv -f "${ENV_TMP}" "${ENV_FILE}" \
-			|| { rm -f "${ENV_TMP}"; echo "Error: failed to write ${VARIABLE_NAME} to ${ENV_FILE}" >&2; exit 1; }
+			|| { rm -f "${ENV_TMP}"; die "failed to write ${VARIABLE_NAME} to ${ENV_FILE}"; }
 	fi
 }
 
@@ -1174,11 +899,7 @@ opensearch_set_heap_size () {
 	local TARGET_FILE="$1"
 	local SAFE_MEMORY HEAP
 
-	if is_macos; then
-		SAFE_MEMORY=$(( ( $(docker info --format '{{.MemTotal}}') / 1000000 - 1024 ) / 2 ))
-	else
-		SAFE_MEMORY=$(( ( $(free --mega | grep -oP '\d+' | head -n 1) - 1024 ) / 2 ))
-	fi
+	SAFE_MEMORY=$(( ( $(total_memory) - 1024 ) / 2 ))
 	HEAP=$(( SAFE_MEMORY < 2048 ? 1 : SAFE_MEMORY < 4096 ? 2 : 4 ))
 	sed -i "s/Xms[0-9]g/Xms${HEAP}g/g; s/Xmx[0-9]g/Xmx${HEAP}g/g" "${TARGET_FILE}"
 }
@@ -1189,7 +910,7 @@ wait_mysql_healthy () {
 		echo "OK"
 	else
 		echo "FAILED"
-		echo "Warning: ${PACKAGE_SYSNAME}-mysql-server is not healthy after 180 seconds; its last log lines:" >&2
+		warn "${PACKAGE_SYSNAME}-mysql-server is not healthy after 180 seconds; its last log lines:"
 		docker logs --tail 30 "${PACKAGE_SYSNAME}-mysql-server" >&2 2>&1 || true
 	fi
 }
@@ -1265,12 +986,12 @@ setup_custom_config () {
 	[ -d "${CONFIG_OVERRIDE}" ] && CONFIG_OVERRIDE="${CONFIG_OVERRIDE%/}/appsettings.${INSTALLATION_TYPE}.json"
 	# Persist the resolved file path: Compose mounts whatever .env holds, and a directory cannot be mounted over a file
 	reconfigure CONFIG_OVERRIDE "${CONFIG_OVERRIDE}"
-	mkdir -p "$(dirname "${CONFIG_OVERRIDE}")" || { echo "Error: Failed to create the config override directory: $(dirname "${CONFIG_OVERRIDE}")" >&2; exit 1; }
+	mkdir -p "$(dirname "${CONFIG_OVERRIDE}")" || die "Failed to create the config override directory: $(dirname "${CONFIG_OVERRIDE}")"
 	if [ ! -f "${CONFIG_OVERRIDE}" ]; then
 		if [ "${INSTALLATION_TYPE}" = "community" ]; then
 			echo '{}' > "${CONFIG_OVERRIDE}"
 		elif ! docker run --rm --entrypoint cat "$(get_env_parameter "REGISTRY")${IMAGE_NAME}:${DOCKER_TAG}" "/app/onlyoffice/config/appsettings.${INSTALLATION_TYPE}.json" > "${CONFIG_OVERRIDE}" 2>/dev/null; then
-			rm -f "${CONFIG_OVERRIDE}"; echo "Error: failed to seed ${CONFIG_OVERRIDE} from the image." >&2; exit 1
+			rm -f "${CONFIG_OVERRIDE}"; die "failed to seed ${CONFIG_OVERRIDE} from the image."
 		fi
 	fi
 	for compose_file in "${APP_COMPOSE_FILES[@]}"; do
@@ -1278,18 +999,25 @@ setup_custom_config () {
 	done
 }
 
+# Creates a data directory with the owner and the mode of the one in the image, as Docker does for a named volume: create_data_dir <directory> <compose file> <directory in the image>
+create_data_dir () {
+	local DATA_DIR="$1" IMAGE_DIR="$3" IMAGE OWNER MODE
+	IMAGE=$(${DOCKER_COMPOSE} -f "$2" config | awk '/image:/ {print $2; exit}')
+	mkdir -p "${DATA_DIR}" || return 1
+	if is_macos; then
+		docker run --rm --user 0 --entrypoint sh -v "${DATA_DIR}:/target" "${IMAGE}" -c \
+			'chown "$(stat -c %u:%g "$1")" /target && chmod "$(stat -c %a "$1")" /target' sh "${IMAGE_DIR}"
+		return
+	fi
+	read -r OWNER MODE < <(docker run --rm "${IMAGE}" stat -c '%u:%g %a' "${IMAGE_DIR}")
+	# Not fatal: NFS refuses this to root, the administrator prepares the directory there
+	chown "${OWNER}" "${DATA_DIR}" && chmod "${MODE}" "${DATA_DIR}" || warn "failed to set the owner and the mode of ${DATA_DIR}"
+}
+
 install_mysql_server () {
 	if [[ -z ${MYSQL_HOST} ]] && [ "$INSTALL_MYSQL_SERVER" == "true" ]; then
 		if [ -n "${VOLUMES_DIR}" ]; then
-			mkdir -p "${VOLUMES_DIR}/mysql_data"
-			if is_macos; then
-				# The image takes the owner and mode of its own data directory over to the mounted one
-				docker run --rm --user 0 --entrypoint sh -v "${VOLUMES_DIR}/mysql_data:/target" "$(${DOCKER_COMPOSE} -f ${BASE_DIR}/db.yml config | awk '/image:/ {print $2; exit}')" -c \
-					'chown "$(stat -c %u:%g /var/lib/mysql)" /target && chmod "$(stat -c %a /var/lib/mysql)" /target' || return 1
-			else
-				chown $(docker run --rm "$(${DOCKER_COMPOSE} -f ${BASE_DIR}/db.yml config | awk '/image:/ {print $2; exit}')" stat -c '%u:%g' /var/lib/mysql) "${VOLUMES_DIR}/mysql_data"
-				chmod $(docker run --rm "$(${DOCKER_COMPOSE} -f ${BASE_DIR}/db.yml config | awk '/image:/ {print $2; exit}')" stat -c '%a' /var/lib/mysql) "${VOLUMES_DIR}/mysql_data"
-			fi
+			create_data_dir "${VOLUMES_DIR}/mysql_data" "${BASE_DIR}/db.yml" /var/lib/mysql || return 1
 		fi
 		${DOCKER_COMPOSE} -f ${BASE_DIR}/db.yml up -d --force-recreate
 	elif [ "$INSTALL_MYSQL_SERVER" == "pull" ]; then
@@ -1316,13 +1044,7 @@ install_redis () {
 install_elasticsearch () {
 	if [[ -z ${ELK_HOST} ]] && [ "$INSTALL_ELASTICSEARCH" == "true" ]; then
 		if [ -n "${VOLUMES_DIR}" ]; then
-			mkdir -p "${VOLUMES_DIR}/os_data"
-			if is_macos; then
-				docker run --rm --user 0 --entrypoint sh -v "${VOLUMES_DIR}/os_data:/target" "$(${DOCKER_COMPOSE} -f ${BASE_DIR}/opensearch.yml config | awk '/image:/ {print $2; exit}')" -c \
-					'chown "$(stat -c %u:%g /usr/share/opensearch/data)" /target' || return 1
-			else
-				chown $(docker run --rm "$(${DOCKER_COMPOSE} -f ${BASE_DIR}/opensearch.yml config | awk '/image:/ {print $2; exit}')" stat -c '%u:%g' /usr/share/opensearch/data) "${VOLUMES_DIR}/os_data"
-			fi
+			create_data_dir "${VOLUMES_DIR}/os_data" "${BASE_DIR}/opensearch.yml" /usr/share/opensearch/data || return 1
 		fi
 
 		opensearch_set_heap_size "${BASE_DIR}/opensearch.yml"
@@ -1348,7 +1070,7 @@ install_fluent_bit () {
 		sed -i "s/OPENSEARCH_INDEX/${OPENSEARCH_INDEX}/g" ${BASE_DIR}/config/fluent-bit.conf
 
 		reconfigure DASHBOARDS_USERNAME "${DASHBOARDS_USERNAME:-"${PACKAGE_SYSNAME}"}"
-		reconfigure DASHBOARDS_PASSWORD "${DASHBOARDS_PASSWORD:-$(get_random_str 20)}"
+		reconfigure DASHBOARDS_PASSWORD "${DASHBOARDS_PASSWORD:-$(random_string 20)}"
 		
 		${DOCKER_COMPOSE} -f ${BASE_DIR}/fluent.yml -f ${BASE_DIR}/dashboards.yml up -d
 	elif [ "$INSTALL_FLUENT_BIT" == "pull" ]; then
@@ -1652,7 +1374,7 @@ refresh_router_routes () {
 		docker restart "${ROUTER}" >/dev/null
 	else
 		docker exec "${ROUTER}" sh -c 'nginx -t -q && nginx -s reload' >/dev/null 2>&1
-	fi || echo "Warning: the router did not take the routes of meetings and chat; restart ${ROUTER}." >&2
+	fi || warn "the router did not take the routes of meetings and chat; restart ${ROUTER}."
 }
 
 # Waits for the container that runs ASC.Migration.Runner (healthy for standalone/stack, exit code 0 for migration-runner): a restart mid-migration breaks the schema for good.
@@ -1672,7 +1394,7 @@ wait_for_migration () {
 	RESULT=$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}} {{.State.ExitCode}}{{end}}' "${CONTAINER}" 2>/dev/null)
 	case "${RESULT}" in
 		"healthy" | "exited 0") echo "OK" ;;
-		*) echo "FAILED"; echo "Warning: ${CONTAINER} is ${RESULT:-missing}; check 'docker logs ${CONTAINER}'." >&2 ;;
+		*) echo "FAILED"; warn "${CONTAINER} is ${RESULT:-missing}; check 'docker logs ${CONTAINER}'." ;;
 	esac
 }
 
@@ -1684,17 +1406,17 @@ delete_event_bus_queues () {
 	VHOST=$(get_env_parameter "RABBIT_VIRTUAL_HOST")
 	VHOST="${VHOST:-/}"
 	QUEUES=$(docker exec "${RABBIT_CONTAINER}" rabbitmqctl list_queues -p "${VHOST}" --quiet --no-table-headers name messages 2>/dev/null) || {
-		echo "Warning: could not list the RabbitMQ queues; delete $* by hand if they exist." >&2
+		warn "could not list the RabbitMQ queues; delete $* by hand if they exist."
 		return 0
 	}
 	for QUEUE in "$@"; do
 		MESSAGES=$(awk -v queue="${QUEUE}" '$1 == queue { print $2 }' <<< "${QUEUES}")
 		[ -n "${MESSAGES}" ] || continue
 		if [ "${MESSAGES}" != "0" ]; then
-			echo "Warning: deleting the RabbitMQ queue ${QUEUE} with ${MESSAGES} unprocessed message(s)." >&2
+			warn "deleting the RabbitMQ queue ${QUEUE} with ${MESSAGES} unprocessed message(s)."
 		fi
 		docker exec "${RABBIT_CONTAINER}" rabbitmqctl delete_queue -p "${VHOST}" "${QUEUE}" >/dev/null 2>&1 || \
-			echo "Warning: could not delete the RabbitMQ queue ${QUEUE}." >&2
+			warn "could not delete the RabbitMQ queue ${QUEUE}."
 	done
 }
 
@@ -1818,7 +1540,7 @@ backup_before_update () {
 		echo "FAILED"
 		# A partial copy is removed so it never counts as one of the kept backups
 		rm -rf "${BACKUP_DIR}"
-		echo "Warning: the backup was not created, the update continues." >&2
+		warn "the backup was not created, the update continues."
 		return 0
 	fi
 
@@ -1829,7 +1551,7 @@ backup_before_update () {
 		dump_databases "${PRODUCT_NAME} database" "${MYSQL_CONTAINER}" "${BACKUP_DIR}/mysql.sql.gz" \
 			'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqldump -uroot --single-transaction --routines --triggers --no-tablespaces --databases "$MYSQL_DATABASE"'
 	else
-		echo "Warning: the bundled MySQL container is not running, the database backup is skipped." >&2
+		warn "the bundled MySQL container is not running, the database backup is skipped."
 	fi
 
 	# Only there when meetings or chat are installed
@@ -1837,7 +1559,7 @@ backup_before_update () {
 		dump_databases "meetings and chat databases" "${PACKAGE_SYSNAME}-postgres" "${BACKUP_DIR}/postgres.sql.gz" \
 			"pg_dumpall -U postgres --clean --if-exists"
 	elif [ -n "$(docker ps -aq --filter "name=^${PACKAGE_SYSNAME}-postgres$")" ]; then
-		echo "Warning: the bundled Postgres container is not running, the backup of meetings and chat is skipped." >&2
+		warn "the bundled Postgres container is not running, the backup of meetings and chat is skipped."
 	fi
 }
 
@@ -1850,7 +1572,7 @@ dump_databases () {
 	else
 		echo "FAILED"
 		rm -f "${DUMP_FILE}"
-		echo "Warning: the backup of the ${TITLE} was not created, the update continues." >&2
+		warn "the backup of the ${TITLE} was not created, the update continues."
 	fi
 }
 
@@ -1948,7 +1670,6 @@ install_standalone () {
 
 		if [ "${DOCUMENT_SERVER_ATTACHED}" = "true" ]; then
 			migrate_document_server_data || { echo "Aborting: failed to migrate the existing Document Server's data." >&2; exit 1; }
-			enable_document_server_env_file "${BASE_DIR}/docker-compose.yml"
 		fi
 
 		opensearch_set_heap_size "${BASE_DIR}/docker-compose.yml"
@@ -1969,7 +1690,7 @@ install_standalone () {
 			echo -e "\e[31mERROR:\e[0m Missing required parameters for SSL setup"
 			exit 1
 		fi
-		[ "${SSL_STATUS}" -eq 0 ] || echo "Warning: failed to set up HTTPS for ${APP_DOMAIN_PORTAL:-${LETS_ENCRYPT_DOMAIN}}; ${PRODUCT_NAME} starts on http://." >&2
+		[ "${SSL_STATUS}" -eq 0 ] || warn "failed to set up HTTPS for ${APP_DOMAIN_PORTAL:-${LETS_ENCRYPT_DOMAIN}}; ${PRODUCT_NAME} starts on http://."
 
 		compose_with_document_server_mounts "${COMPOSE_FILES[@]}" up -d
 		UP_STATUS=$?
@@ -1992,7 +1713,7 @@ offline_check_docker_image() {
 	[ ! -f "$1" ] && { echo "Error: File '$1' does not exist."; exit 1; }
 	${DOCKER_COMPOSE} -f "$1" config | grep -oP 'image:\s*\K\S+' | while IFS= read -r IMAGE_TAG; do
 		# inspect takes a name with a digest (name@sha256:...) as well
-		docker image inspect "${IMAGE_TAG}" >/dev/null 2>&1 || { echo "Error: The image '${IMAGE_TAG}' is not found in the local Docker registry."; kill -s TERM $PID; }
+		docker image inspect "${IMAGE_TAG}" >/dev/null 2>&1 || { echo "Error: The image '${IMAGE_TAG}' is not found in the local Docker registry."; kill -s TERM $$; }
 	done
 }
 
@@ -2002,38 +1723,27 @@ check_registry_connection() {
 }
 
 check_docker_compose() {
-	local COMPOSE_REQ=2018000 VERSION
+	local VERSION
 	for DOCKER_COMPOSE in "docker compose" docker-compose; do
-		VERSION=$(${DOCKER_COMPOSE} version --short 2>/dev/null) || continue
-		awk -F. -v R="$COMPOSE_REQ" 'NF>=3{exit !($1*1e6+$2*1e3+$3>=R)}' <<<"${VERSION%%[^0-9.]*}" && return 0
+		VERSION=$(${DOCKER_COMPOSE} version --short 2>/dev/null) && version_at_least "${VERSION}" 2.18.0 && return 0
 	done
 	return 1
 }
 
 dependency_installation() {
 	if is_macos; then
-		# tar, curl, netstat, crontab ship with macOS; jq and GNU tools come from the Homebrew block at the top
-		prepare_docker_desktop
+		# tar, curl, crontab ship with macOS; jq and GNU tools come from the Homebrew block at the top
 		check_docker_compose || { echo "Docker Compose 2.18.0 or newer is required, please update Docker Desktop"; exit 1; }
 		return 0
 	fi
 
 	[ "$NON_INTERACTIVE" = "true" ] && export NEEDRESTART_MODE=a
 
-	[ "${OFFLINE_INSTALLATION}" = "false" ] && is_command_exists apt-get && apt-get -y update -qq
-
-	install_package tar
-	install_package curl
-	install_package netstat net-tools
-
-	[ "$INSTALL_FLUENT_BIT" = "true" ] && install_package crontab "cron|cronie"
-
-	if ! is_command_exists jq ; then
-		if is_command_exists yum && ! rpm -q epel-release > /dev/null 2>&1; then
-			[ "${OFFLINE_INSTALLATION}" = "false" ] && rpm -ivh https://dl.fedoraproject.org/pub/epel/epel-release-latest-${REV}.noarch.rpm
-		fi
-		install_package jq
-	fi
+	install_command tar
+	install_command curl
+	[ "$INSTALL_FLUENT_BIT" = "true" ] && install_command crontab cron cronie
+	# Offline the package comes only from the repositories that the host already has
+	if [ "${OFFLINE_INSTALLATION}" = "false" ]; then install_jq; else install_command jq; fi
 
 	# The images ship zstd-compressed layers, which Docker pulls since 23; the Readme asks for 24
 	if ! is_command_exists docker || [ "$(docker --version | awk -F'[ ,.]' '{print $3}')" -lt 24 ]; then
@@ -2137,36 +1847,32 @@ services_check_connection () {
 
 start_installation () {
 	root_checking
-
+	get_os_info x86_64 aarch64 arm64
+	# The hardware check reads the limits of the Docker Desktop VM, so Docker must be running first
 	is_macos && prepare_docker_desktop
+	check_hardware 40960 8000 4
 
 	select_deployment_mode
 	# Avoid printing this again during mode-switch teardown.
 	if [ "${DEPLOYMENT_MODE}" = "standalone" ] && { [ "${INSTALL_RABBITMQ_SET}" = "true" ] || [ "${INSTALL_REDIS_SET}" = "true" ]; }; then
 		echo "Note: --installrabbitmq/--installredis are ignored in --deployment-mode standalone (no separate Redis/RabbitMQ containers)."
 	fi
-	set_installation_type_data
-
-	get_os_info
-	check_os_info
-	is_macos || check_kernel
 
 	dependency_installation
 
-	if [ "$SKIP_HARDWARE_CHECK" != "true" ]; then
-		check_hardware
-	fi
+	# It looks for the containers of the installed product, so Docker must be running
+	set_installation_type_data
 
 	# Swap of the Docker Desktop VM is configured in its settings
 	if [ "$MAKESWAP" == "true" ] && ! is_macos; then
 		make_swap "${SWAPFILE}"
 	fi
 
-	docker_login
+	docker_login "${REGISTRY_URL}"
 
 	[ "${OFFLINE_INSTALLATION}" = "false" ] && check_registry_connection
 
-	create_network
+	create_network "${NETWORK_NAME}"
 
 	# A retained .env is also needed after uninstall, when no Apps container
 	# remains to trigger UPDATE. Restore storage paths and ports before checks.
@@ -2178,9 +1884,8 @@ start_installation () {
 
 	if [ "$UPDATE" != "true" ]; then
 		check_ports
-	else
-		check_meet_port
 	fi
+	check_meet_port
 
 	domain_check
 
@@ -2215,7 +1920,7 @@ start_installation () {
 	else
 		install_elasticsearch || START_FAILED="true"
 
-		install_fluent_bit || { INSTALL_FLUENT_BIT="false"; echo "Warning: failed to download or start Fluent Bit and OpenSearch Dashboards, the logs are not collected" >&2; }
+		install_fluent_bit || { INSTALL_FLUENT_BIT="false"; warn "failed to download or start Fluent Bit and OpenSearch Dashboards, the logs are not collected"; }
 
 		install_mysql_server || START_FAILED="true"
 
@@ -2243,8 +1948,7 @@ start_installation () {
 	fi
 
 	if [ "${START_FAILED}" = "true" ]; then
-		echo "Error: some services of ${PRODUCT_NAME} failed to download or start, see the messages above" >&2
-		exit 1
+		die "some services of ${PRODUCT_NAME} failed to download or start, see the messages above"
 	fi
 
 	echo ""
@@ -2255,4 +1959,8 @@ start_installation () {
 	exit 0
 }
 
-[[ $UNINSTALL != true ]] && start_installation || uninstall
+if [ "${UNINSTALL}" = "true" ]; then
+	uninstall
+else
+	start_installation
+fi

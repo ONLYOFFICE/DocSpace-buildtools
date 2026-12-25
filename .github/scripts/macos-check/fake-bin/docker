@@ -56,7 +56,8 @@ case "$1" in
         esac
         ;;
     image)
-        exit 1
+        # "docker image inspect <repo:tag>": only the exit code matters
+        grep -qxF "${!#}" "$STATE/images" 2>/dev/null || exit 1
         ;;
     pull)
         echo "$2" >> "$STATE/images"

@@ -44,7 +44,7 @@ OFFLINE_IMAGE_LOAD="false"
 INSTALLATION_TYPE="enterprise"
 
 require_value() {
-    [ -n "${2-}" ] || { echo "Error: Missing value for ${1}" >&2; exit 1; }
+    [ -n "${2-}" ] || { echo "Error: Missing value for ${1%%=*}" >&2; exit 1; }
 }
 
 while [ "$1" != "" ]; do
@@ -242,7 +242,7 @@ while [ "$1" != "" ]; do
             echo "  --installdocspace, --docspaceversion, --docspacehost"
             exit 0
         ;;
-        * ) echo "Unknown parameter $1" 1>&2; exit 1 ;;
+        * ) echo "Unknown parameter ${1%%=*}" 1>&2; exit 1 ;;
     esac
     shift
 done

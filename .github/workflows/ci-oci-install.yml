@@ -15,6 +15,7 @@ on:
       - "install/OneClickInstall/install-RedHat*"
       - "install/OneClickInstall/install-RedHat*/**"
       - "install/OneClickInstall/common/**"
+      - "!install/OneClickInstall/common/docker.sh"
       - "tests/arm/**"
       - "!**/*.md"
 
@@ -150,7 +151,8 @@ jobs:
             changed_files=$(git diff --name-only --no-renames "$PUSH_BEFORE" "$GITHUB_SHA") || changed_files=all
             while IFS= read -r path; do
               case "$path" in
-                *.md) continue ;;
+                # Only the Docker installer uses docker.sh
+                *.md|install/OneClickInstall/common/docker.sh) continue ;;
                 install/OneClickInstall/install-Debian*) os_pattern='^(debian|ubuntu)' ;;
                 install/OneClickInstall/install-RedHat*) os_pattern='^(rhel|centos|fedora)' ;;
                 tests/arm/*) os_pattern='-arm$' ;;

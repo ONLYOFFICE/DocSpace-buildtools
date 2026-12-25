@@ -18,7 +18,7 @@ chmod +x "${FAKE_BIN}/docker" "${FAKE_BIN}/open"
 INSTALL_DIR="${WORK_DIR}/oci"
 mkdir -p "${INSTALL_DIR}"
 cp "${SCRIPTS_DIR}"/{apps-install,install-Docker,install-Docker-args,install-Docker-docs}.sh "${INSTALL_DIR}/"
-mkdir -p "${INSTALL_DIR}/common" && cp "${SCRIPTS_DIR}"/common/{swap,logging}.sh "${INSTALL_DIR}/common/"
+mkdir -p "${INSTALL_DIR}/common" && cp "${SCRIPTS_DIR}"/common/*.sh "${INSTALL_DIR}/common/"
 ( cd "${REPO_DIR}/install/docker/standalone" && tar -czf "${INSTALL_DIR}/docker-standalone.tar.gz" .env docker-compose.yml config )
 
 # Every scenario gets its own HOME and fake Docker state, so nothing leaks between them
