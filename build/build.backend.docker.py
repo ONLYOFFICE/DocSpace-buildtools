@@ -353,6 +353,8 @@ subprocess.run(["docker", "compose", "--env-file", os.path.join(dockerDir, ".env
 
 if identity:
     print("Run identity")
+    # The second Identity container of earlier versions holds port 8080
+    subprocess.run(["docker", "rm", "-f", "onlyoffice-identity-authorization"])
     subprocess.run(["docker", "compose", "--env-file", os.path.join(dockerDir, ".env"), "-f",
                    os.path.join(dockerDir, "build", "dev", "identity.dev.yml"), "up", "-d"])
 

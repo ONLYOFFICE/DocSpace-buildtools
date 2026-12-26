@@ -162,6 +162,11 @@ docker compose \
   up -d
 ```
 
+One Identity container, `onlyoffice-identity-api`, now serves what the separate
+`onlyoffice-identity-authorization` did. The installer removes the old container
+on an update; with plain `docker compose` remove it before `up`, because it holds
+port 8080: `docker rm -f onlyoffice-identity-authorization`.
+
 **Stack** (application bundled in one container + dependencies):
 
 ```bash

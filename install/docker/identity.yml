@@ -52,22 +52,7 @@ x-common-environment: &x-common-environment
   CERTIFICATE_PATH: ${CERTIFICATE_PATH}
 
 services:
-  onlyoffice-identity-authorization:
-    image: "${REGISTRY}${REPO}/${DOCKER_IMAGE_PREFIX}-identity-authorization:${DOCKER_TAG}"
-    container_name: ${IDENTITY_AUTHORIZATION_CONTAINER_NAME}
-    user: "${UID}:${GID}"
-    restart: always
-    ports:
-      - "127.0.0.1:${IDENTITY_AUTHORIZATION_SERVER_PORT}:${IDENTITY_AUTHORIZATION_SERVER_PORT}"
-    environment:
-      <<: *x-common-environment
-      SERVICE_PORT: ${IDENTITY_AUTHORIZATION_SERVER_PORT}
-    healthcheck:
-      <<: *x-healthcheck
-      test: curl --fail ${SERVICE_IDENTITY}/health/ || exit 1
-    volumes:
-      - ${VOLUMES_DIR:+${VOLUMES_DIR}/}log_data:/var/log/onlyoffice
-
+  # One process serves both the client registration API and the OAuth2 endpoints: SERVICE_IDENTITY_API and SERVICE_IDENTITY point here
   onlyoffice-identity-api:
     image: "${REGISTRY}${REPO}/${DOCKER_IMAGE_PREFIX}-identity-api:${DOCKER_TAG}"
     container_name: ${IDENTITY_API_CONTAINER_NAME}
@@ -75,6 +60,8 @@ services:
     restart: always
     expose:
       - "${IDENTITY_API_SERVER_PORT}"
+    ports:
+      - "127.0.0.1:${IDENTITY_AUTHORIZATION_SERVER_PORT}:${IDENTITY_API_SERVER_PORT}"
     environment:
       <<: *x-common-environment
       SERVICE_PORT: ${IDENTITY_API_SERVER_PORT}

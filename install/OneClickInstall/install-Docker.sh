@@ -1446,8 +1446,9 @@ install_product () {
 
 			if [ "$LOCAL_CONTAINER_TAG" != "$DOCKER_TAG" ]; then
 				# (DS v3.7.0) Remove legacy service containers after renaming
-				# (DS v4.1.0) socket: Socket.IO moved into ASC.Web.Studio; java-services: Identity of the stack moved into ASC.Monolith
-				for _svc in "files-services" "backup-background-tasks" "ai-service" "socket" "java-services"; do
+				# (DS v4.1.0) socket: Socket.IO moved into ASC.Web.Studio; java-services: Identity of the stack moved into ASC.Monolith;
+				# identity-authorization: identity-api serves its endpoints too, and the old container would keep port 8080
+				for _svc in "files-services" "backup-background-tasks" "ai-service" "socket" "java-services" "identity-authorization"; do
 					docker ps -aq --filter "name=^${PACKAGE_SYSNAME}-${_svc}$" | xargs -r docker rm -f
 				done
 
