@@ -387,6 +387,7 @@ with functionality for working in %{product_name}.
 %package        chat
 Summary:        Chat
 Requires:       %name = %version-%release
+Requires:       glibc >= %{glibc_min_version}
 Requires:       postgresql-server >= 14
 AutoReqProv:    no
 BuildArch:      noarch
@@ -398,6 +399,7 @@ its --help.
 %package        meet
 Summary:        Meet
 Requires:       %name = %version-%release
+Requires:       glibc >= %{glibc_min_version}
 Requires:       postgresql-server >= 14
 Requires:       openssl
 AutoReqProv:    no
