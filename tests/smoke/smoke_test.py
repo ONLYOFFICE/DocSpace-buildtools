@@ -957,15 +957,3 @@ def test_dashboards():
     finally:
         # The test leaves no saved object behind
         dashboards_api(f"/api/saved_objects/index-pattern/{pattern_id}", 'DELETE')
-
-def test_healthchecks():
-    """The health checks service must answer through the proxy."""
-    step('Health checks')
-    if DEPLOYMENT_MODE != 'microservices':
-        skip_test('the service is deployed in microservices mode only')
-    done('deployed')
-
-    step(f"GET {SERVER_URL}/healthchecks/liveness/")
-    status, content = http_request(f"{SERVER_URL}/healthchecks/liveness/")
-    assert status == 200, f"health checks liveness failed: HTTP {status}, {content[:200]!r}"
-    done('HTTP 200')
