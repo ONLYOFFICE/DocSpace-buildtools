@@ -48,7 +48,7 @@ FILE_NAME="$(basename "$0")"
 ENABLE_LOGGING="true"
 
 require_value() {
-    [ -n "${2-}" ] || { echo "Error: Missing value for ${1}" >&2; exit 1; }
+    [ -n "${2-}" ] || { echo "Error: Missing value for ${1%%=*}" >&2; exit 1; }
 }
 
 USER_SET_INSTALLATION_TYPE="false"

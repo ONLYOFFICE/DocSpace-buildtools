@@ -111,10 +111,13 @@ install/
     notify.yml              — Notification service
     dashboards.yml          — Monitoring dashboards
     proxy.yml / proxy-ssl.yml — Standalone Nginx reverse proxy (HTTP / Let's Encrypt SSL)
-  OneClickInstall/          — Installer scripts (Debian, RedHat, Docker, universal); install-Docker-docs.sh is sourced
-                              by install-Docker.sh (adopting an existing Docs container, rollback, HTTPS handoff)
+  OneClickInstall/          — Installer scripts (Debian, RedHat, Docker, universal); install-Docker.sh loads its parts
+                              with load_part: common/lib.sh, docker.sh and swap.sh, install-Docker-args.sh and install-Docker-docs.sh (adopting an
+                              existing Docs container, rollback, HTTPS handoff). The last two are also downloaded by a saved install-Docker.sh of 4.0,
+                              so only an adoption, which 4.0 cannot do, calls functions of common/
     common/                 — Shared helpers: logging.sh (loaded by apps-install.sh; OneClick*.log with masked secrets,
                               kept only on failure), lib.sh, deb.sh, rpm.sh, docs-db.sh (Docs database, values saved in local.json),
+                              docker.sh (host checks, Docker Desktop, registry login),
                               deb-repos.sh (MySQL, Node.js, Redis), swap.sh: the same in OneClickInstall-Docs and OneClickInstall-Workspace
                               (the last two only in the latter), change all the copies; check-ports.sh, mysql.sh (login of the product),
                               rabbitmq.sh (loopback only) and preserve-docs.sh are only here. The DEB and RPM entry scripts load a part inside
@@ -183,7 +186,7 @@ docker compose --env-file .env -f apps.yml -f build/dev/apps.overcome.yml up -d
 
 | Workflow | Purpose |
 |----------|---------|
-| `.gitea/workflows/lint.yml` | Pull request checks, run in Gitea (the workflows of `.github/workflows` run only on the GitHub mirror, Gitea ignores that directory while `.gitea/workflows` exists): syntax and ShellCheck of `install/OneClickInstall`, `install/docker`, `tests` and `.github/scripts` (a warning fails it, common rules in `.shellcheckrc`); `tests/lint/shared-files.sh` compares the files that must stay identical in OneClickInstall-Docs and OneClickInstall-Workspace, its `Shared files` job is red until all three have the same change (compared with their `develop` on GitHub), do not make it a required check |
+| `.gitea/workflows/lint.yml` | Pull request checks, run in Gitea (the workflows of `.github/workflows` run only on the GitHub mirror, Gitea ignores that directory while `.gitea/workflows` exists): syntax and ShellCheck of `install/OneClickInstall`, `install/docker`, `tests` and `.github/scripts` (a warning fails it, common rules in `.shellcheckrc`); `tests/lint/shared-files.sh` compares the files that must stay identical in OneClickInstall-Docs and OneClickInstall-Workspace, its `Shared files` job is red when a file that the pull request changes is not the same in the other repositories on GitHub, in the branch of the same name or in `develop` (other differences are only warnings, unless the pull request changes the script itself): give the branches of one change the same name everywhere, push them all before you open the pull requests, and do not make it a required check |
 | `ci-oci-docker-install.yml` | OneClickInstall Docker tests: install in stack/microservices/standalone modes, smoke tests, container restart, update from the released version, switch microservices → stack → microservices (`Switch-OCI-Docker`: data kept, `docker-utils.sh verify-switch` checks leftover containers and event bus queues that collect events with no consumer); on macOS the `macOS-script-check` job runs `.github/scripts/macos-check/check.sh` against a fake docker (no VM, no containers) |
 | `ci-oci-install.yml` | Linux package install tests |
 | `ci-oci-update.yml` | Update mechanism tests |

@@ -138,7 +138,7 @@ Each portal's meetings under `/meet/` and its team chat under `/chat/`, on the p
 | `--meettranscripts`     | `true` \| `remote` \| `false` | `true`              | Turn videos into text, on this server or on other machines (`meet-transcriber.yml`) |
 | `--installchat`         | `true` \| `false`           | `true` in `standalone`, else `false` | Install / update the team chat                      |
 
-These options are for Docker. With DEB/RPM packages, install `onlyoffice-apps-meet` and/or `onlyoffice-apps-chat` from the same repository and run `apps-configuration --appshost <host> --appsport <port>` with the address of this installation (without the options it becomes `localhost` and `80`). They use the local PostgreSQL server, version 14 or later: on RHEL 9 and its clones run `dnf module enable postgresql:16` first. The media port is `JVB_PORT` in `/etc/onlyoffice/apps/meet.env`.
+These options are for Docker. With DEB/RPM packages, install `onlyoffice-apps-meet` and/or `onlyoffice-apps-chat` from the same repository and run `apps-configuration --appshost <host> --appsport <port>` with the address of this installation (without the options it becomes `localhost` and `80`). They need glibc 2.34 or later, so RHEL 8 is not supported, and use the local PostgreSQL server, version 14 or later: on RHEL 9 and its clones run `dnf module enable postgresql:16` first. The media port is `JVB_PORT` in `/etc/onlyoffice/apps/meet.env`.
 
 #### MySQL
 | Flag                    | Value placeholder           | Default value        | Description                  |

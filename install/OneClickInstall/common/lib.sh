@@ -35,7 +35,7 @@
  # SPDX-License-Identifier: AGPL-3.0-only
  #
 
-# Helpers of the DEB and RPM installers. OneClickInstall-Docs, OneClickInstall-Workspace and DocSpace-buildtools have the same file: change all the copies, tests/lint/shared-files.sh compares them
+# Helpers of the installers. OneClickInstall-Docs, OneClickInstall-Workspace and DocSpace-buildtools have the same file: change all the copies, tests/lint/shared-files.sh compares them
 
 die() {
     echo "Error: $*" >&2
@@ -85,9 +85,29 @@ validate_bool() {
     validate_choice "$1" "$2" true false
 }
 
+# Exits when a parameter came without its value: require_value <parameter> <value>
+require_value() {
+    [ -n "${2-}" ] || die "Missing value for ${1%%=*}"
+}
+
 # Prints random letters and digits: random_string <length>
 random_string() {
-    LC_ALL=C tr -dc A-Za-z0-9 < /dev/urandom | head -c "$1"
+    local RANDOM_STRING=""
+    # In finite chunks: an endless stream cut with head lets tr complain about a broken pipe
+    while [ "${#RANDOM_STRING}" -lt "$1" ]; do
+        RANDOM_STRING+=$(head -c 1024 /dev/urandom | LC_ALL=C tr -dc A-Za-z0-9)
+    done
+    printf '%s' "${RANDOM_STRING:0:$1}"
+}
+
+# Succeeds when a version is not lower than another one: version_at_least <version> <minimum>
+version_at_least() {
+    [ "$(printf '%s\n' "$2" "$1" | sort -V | head -n 1)" = "$2" ]
+}
+
+# Only the Docker installers of Docs and Apps run on macOS
+is_macos() {
+    [[ "${OSTYPE}" == darwin* ]]
 }
 
 # The RPM entry scripts set package_manager. The commands of the host do not tell the package format: a RedHat host can have dpkg and a Debian one rpm
@@ -166,6 +186,15 @@ run_remote_bash() {
     return "${EXIT_CODE}"
 }
 
+# Prints the RAM, MB; containers get only the memory of the Docker Desktop VM on macOS
+total_memory() {
+    if is_macos; then
+        echo $(( $(docker info --format '{{.MemTotal}}') / 1000000 ))
+    else
+        LC_ALL=C free --mega | awk '/^Mem:/ { print $2 }'
+    fi
+}
+
 # Compares the host with the minimal requirements, unless --skiphardwarecheck is true, and asks whether to go on when it does not meet them: check_hardware <free disk space, MB> <RAM, MB> <CPU cores>
 check_hardware() {
     local DISK_REQUIREMENTS="$1" MEMORY_REQUIREMENTS="$2" CORE_REQUIREMENTS="$3"
@@ -173,9 +202,14 @@ check_hardware() {
 
     [ "${SKIP_HARDWARE_CHECK:-false}" != "true" ] || return 0
 
-    AVAILABLE_DISK_SPACE=$(df -Pm / | awk 'NR == 2 { print $4 }')
-    TOTAL_MEMORY=$(LC_ALL=C free --mega | awk '/^Mem:/ { print $2 }')
-    CPU_CORES_NUMBER=$(nproc --all)
+    TOTAL_MEMORY=$(total_memory)
+    if is_macos; then
+        AVAILABLE_DISK_SPACE=$(df -Pm "${HOME}" | awk 'NR == 2 { print $4 }')
+        CPU_CORES_NUMBER=$(docker info --format '{{.NCPU}}')
+    else
+        AVAILABLE_DISK_SPACE=$(df -Pm / | awk 'NR == 2 { print $4 }')
+        CPU_CORES_NUMBER=$(nproc --all)
+    fi
 
     if [ "${AVAILABLE_DISK_SPACE}" -lt "${DISK_REQUIREMENTS}" ]; then
         REQUIREMENTS_NOT_MET+="\n  - at least ${DISK_REQUIREMENTS} MB of free disk space (available: ${AVAILABLE_DISK_SPACE} MB)"
@@ -189,6 +223,10 @@ check_hardware() {
     [ -n "${REQUIREMENTS_NOT_MET}" ] || return 0
 
     printf "Minimal requirements are not met, your system needs:%b\n\n" "${REQUIREMENTS_NOT_MET}"
+    # The disk is that of the host, only CPU and memory are limited by Docker Desktop
+    if is_macos && [[ "${REQUIREMENTS_NOT_MET}" == *"of RAM"* || "${REQUIREMENTS_NOT_MET}" == *"a CPU"* ]]; then
+        printf "CPU and memory limits can be raised in Docker Desktop: Settings > Resources\n\n"
+    fi
     # Without a terminal or in non-interactive mode there is nobody to ask
     if [ "${NON_INTERACTIVE:-false}" = "true" ] || [ ! -t 0 ]; then
         echo "To skip this check, use the --skiphardwarecheck true parameter"
@@ -211,10 +249,17 @@ install_ss() {
 # Prints those of the given TCP ports that already have a listener, comma separated
 get_used_ports() {
     local LISTENERS
-    LISTENERS=$(ss -H -lnt) || die "could not read the listening TCP ports with ss"
+    # The local address is the fourth field of all, as 0.0.0.0:80 or, in the BSD netstat, *.80; the header lines have no port there
+    if is_macos; then
+        LISTENERS=$(netstat -an | awk '$1 ~ /^tcp/ && $6 == "LISTEN"')
+    elif command -v ss >/dev/null 2>&1; then
+        LISTENERS=$(ss -lnt)
+    else
+        LISTENERS=$(netstat -lnt)
+    fi || die "could not read the listening TCP ports"
     awk -v ports="$*" '
         BEGIN { count = split(ports, required, " ") }
-        { sub(/^.*:/, "", $4); busy[$4] = 1 }
+        { sub(/^.*[:.]/, "", $4); busy[$4] = 1 }
         END {
             for (position = 1; position <= count; position++)
                 if (required[position] in busy) { printf "%s%s", separator, required[position]; separator = ", " }
