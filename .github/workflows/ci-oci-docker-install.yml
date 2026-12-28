@@ -18,6 +18,7 @@ on:
       - "install/OneClickInstall/common/docker.sh"
       - "install/OneClickInstall/common/lib.sh"
       - "install/OneClickInstall/common/logging.sh"
+      - "install/OneClickInstall/common/ready.sh"
       - "install/OneClickInstall/common/swap.sh"
       - "install/docker/**"
   workflow_dispatch:
