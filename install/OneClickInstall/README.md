@@ -441,6 +441,40 @@ Apps can be installed in Docker on macOS (Apple Silicon and Intel) with [Docker 
 bash apps-install.sh docker
 ```
 
+### Going back to the version before an update (Docker, `microservices`)
+
+An update migrates the database, and an older version is not made to run on the new schema. Going back therefore needs a database dump, which only `--backup true` makes:
+
+```bash
+sudo bash apps-install.sh docker --update true --backup true
+```
+
+The dump and the previous configuration are saved in `/app/onlyoffice.backup/<date>`. Everything done in the portal after the update is lost when you go back. The steps are for the bundled MySQL and RabbitMQ. They leave the MySQL container of the new version running: do not start `db.yml` of the old one, because an older MySQL may not open the data files of a newer one.
+
+```bash
+sudo -i
+BACKUP=/app/onlyoffice.backup/<date>
+cd /app/onlyoffice
+
+# 1. Remove the new containers
+docker compose -f migration-runner.yml -f identity.yml -f apps.yml -f proxy.yml down
+
+# 2. Delete the queues of the new hosts: the old version does not read them
+for q in api files socket identity worker files_worker backup_worker; do
+  docker exec onlyoffice-rabbitmq rabbitmqctl delete_queue "asc_event_bus_${q}_queue"
+  docker exec onlyoffice-rabbitmq rabbitmqctl delete_queue "asc_event_bus_${q}_queue_dlx"
+done
+
+# 3. Replace the database with the dump
+gunzip -t "$BACKUP/mysql.sql.gz" && \
+  docker exec onlyoffice-mysql-server sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -e "DROP DATABASE \`$MYSQL_DATABASE\`"' && \
+  gunzip -c "$BACKUP/mysql.sql.gz" | docker exec -i onlyoffice-mysql-server sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot'
+
+# 4. Restore the configuration and start the old version
+cp -a "$BACKUP/." /app/onlyoffice/
+docker compose -f migration-runner.yml -f identity.yml -f notify.yml -f apps.yml -f healthchecks.yml -f proxy.yml up -d
+```
+
 ## 📚 Additional Resources
 
 | Resource         | Link                                                                 |

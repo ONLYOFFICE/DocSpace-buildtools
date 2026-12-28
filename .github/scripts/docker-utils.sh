@@ -10,7 +10,7 @@
 #   docker-utils.sh summary                   — add a container table to the job summary
 #   docker-utils.sh install-previous          — install the latest released DocSpace, once more after removing all Docker state on a failure (env: PREVIOUS_VERSION, DOCKERHUB_USERNAME_PAT, DOCKERHUB_TOKEN_PAT)
 #   docker-utils.sh update-install [ARGS]     — update the installed release with install-Docker.sh from this branch
-#   docker-utils.sh verify-update             — check that no container still runs the previous release
+#   docker-utils.sh verify-update             — check that no container still runs the previous release and its event bus queues are gone
 #   docker-utils.sh switch-mode MODE          — switch the installed deployment to MODE with install-Docker.sh from this branch
 #   docker-utils.sh verify-switch MODE        — check the mode, leftover containers of the other mode and the event bus queues
 
@@ -398,7 +398,7 @@ update_install() {
 }
 
 verify_update() {
-  local OLD_TAG NEW_TAG LEFTOVERS
+  local OLD_TAG NEW_TAG LEFTOVERS QUEUES
   OLD_TAG=$(cat "${STATE_DIR}/previous-image-tag")
   NEW_TAG=$(env_value DOCKER_TAG)
   echo "Previous release tag: ${OLD_TAG}, installed tag: ${NEW_TAG}"
@@ -411,6 +411,13 @@ verify_update() {
     echo "::error::Containers still use the previous release:"
     echo "$LEFTOVERS"
     return 1
+  fi
+  if [ "$(detect_mode)" = "microservices" ]; then
+    # the queues of the services before 4.1: every host reads the queue of its role now
+    QUEUES=$(event_bus_queues) || { echo "::error::Could not list the RabbitMQ queues."; return 1; }
+    echo "Event bus queues (name messages consumers):"; echo "$QUEUES"
+    LEFTOVERS=$(awk '$1 ~ /^asc_event_bus_(ai_service|backup|files_service|notify|studio_notify|telegram|webstudio)_queue(_dlx)?$/' <<< "$QUEUES")
+    [ -z "$LEFTOVERS" ] || { echo "::error::Event bus queues of the previous release are left:"; echo "$LEFTOVERS"; return 1; }
   fi
   {
     echo "<details><summary><code>$(summary_title "Update") — ${OLD_TAG} → ${NEW_TAG}</code></summary>"

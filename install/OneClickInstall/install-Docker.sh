@@ -334,6 +334,7 @@ uninstall() {
             [ "${RESTORE_DOCS}" = true ] || DOWN_ARGS+=(-v)
         fi
 
+        remove_retired_containers
         for SERVICE in "${SERVICES[@]}" "ds" "meet-recorder" "meet-tracks" "meet" "chat"; do
             if [[ -f "$BASE_DIR/$SERVICE.yml" ]]; then
                 echo "Uninstallation of $SERVICE..."
@@ -1420,6 +1421,36 @@ delete_event_bus_queues () {
 	done
 }
 
+# The services that had containers of their own before 4.1 and now run in the hosts of apps.yml; no compose file names these containers any more
+remove_retired_containers () {
+	local SERVICE
+	for SERVICE in studio people-server notify studio-notify telegram clear-events backup ai ai-worker healthchecks; do
+		docker ps -aq --filter "name=^${PACKAGE_SYSNAME}-${SERVICE}$" | xargs -r docker rm -f
+	done
+}
+
+# Lets the running services handle the events they already have, because their queues are deleted once the new hosts are up.
+# The router stops first, so that the users add no new ones. What is left after two minutes is named by delete_event_bus_queues.
+drain_event_bus_queues () {
+	local RABBIT_CONTAINER="${PACKAGE_SYSNAME}-rabbitmq" VHOST QUEUES PENDING="" EMPTY=0 DEADLINE=$((SECONDS + 120))
+	[ -z "${RABBIT_HOST}" ] && [ -n "$(docker ps -q -f "name=^${RABBIT_CONTAINER}$")" ] || return 0
+	VHOST=$(get_env_parameter "RABBIT_VIRTUAL_HOST")
+	docker ps -q --filter "name=^${PACKAGE_SYSNAME}-router$" | xargs -r docker stop >/dev/null
+	echo -n "Waiting for the services to handle their events..."
+	while [ "${SECONDS}" -lt "${DEADLINE}" ]; do
+		if QUEUES=$(docker exec "${RABBIT_CONTAINER}" rabbitmqctl list_queues -p "${VHOST:-/}" --quiet --no-table-headers name messages consumers 2>/dev/null); then
+			# A queue without a consumer never gets empty; the messages include the ones being handled
+			PENDING=$(awk '$1 ~ /^asc_event_bus_.*_queue$/ && $3 > 0 { sum += $2 } END { print sum + 0 }' <<< "${QUEUES}")
+			# Twice in a row: handling an event may publish another one
+			if [ "${PENDING}" = "0" ]; then EMPTY=$((EMPTY + 1)); else EMPTY=0; fi
+			[ "${EMPTY}" -lt 2 ] || { echo "OK"; return 0; }
+		fi
+		sleep 2
+	done
+	echo "FAILED"
+	warn "the services did not handle all their events in time (${PENDING:-unknown} left), the update continues."
+}
+
 # The stack runs every .NET service in one ASC.Monolith process, which reads all events from asc_event_bus_default_queue; the queues of
 # the hosts of microservices (one per role) and of the per-service workers before 4.1 would stay bound to the exchange with no consumer.
 # Only once ASC.Monolith runs: deleting a queue cancels the consumers of an older image that still reads it.
@@ -1429,6 +1460,21 @@ remove_per_service_event_bus_queues () {
 	for SERVICE in api files socket identity worker files_worker backup_worker ai_service backup files_service notify studio_notify telegram webstudio; do
 		QUEUES+=("asc_event_bus_${SERVICE}_queue" "asc_event_bus_${SERVICE}_queue_dlx")
 	done
+	delete_event_bus_queues "${QUEUES[@]}"
+}
+
+# The queues of the services before 4.1, which the hosts of microservices do not read: each has a queue named after its role.
+# Not while an old container is left, as after a run that updated nothing: deleting a queue cancels its consumer.
+remove_retired_event_bus_queues () {
+	local SERVICE QUEUES=()
+	[ -n "$(docker ps -aq -f "name=^${PACKAGE_SYSNAME}-worker$")" ] && [ -z "$(docker ps -aq -f "name=^${PACKAGE_SYSNAME}-notify$")" ] || return 0
+	for SERVICE in ai_service backup files_service notify studio_notify telegram webstudio; do
+		QUEUES+=("asc_event_bus_${SERVICE}_queue" "asc_event_bus_${SERVICE}_queue_dlx")
+	done
+	if [ -n "${RABBIT_HOST}" ]; then
+		[ "${UPDATE}" != "true" ] || echo "Note: after an update from a version before 4.1 delete these queues of the external RabbitMQ, nothing reads them: ${QUEUES[*]}"
+		return 0
+	fi
 	delete_event_bus_queues "${QUEUES[@]}"
 }
 
@@ -1445,9 +1491,13 @@ install_product () {
 			echo "Updating images from tag ${LOCAL_CONTAINER_TAG} to ${DOCKER_TAG}..."
 
 			if [ "$LOCAL_CONTAINER_TAG" != "$DOCKER_TAG" ]; then
+				# Microservices before 4.1
+				if [ -n "$(docker ps -q -f "name=^${PACKAGE_SYSNAME}-notify$")" ]; then drain_event_bus_queues; fi
+
 				# (DS v3.7.0) Remove legacy service containers after renaming
 				# (DS v4.1.0) socket: Socket.IO moved into ASC.Web.Studio; java-services: Identity of the stack moved into ASC.Monolith;
 				# identity-authorization: identity-api serves its endpoints too, and the old container would keep port 8080
+				remove_retired_containers
 				for _svc in "files-services" "backup-background-tasks" "ai-service" "socket" "java-services" "identity-authorization"; do
 					docker ps -aq --filter "name=^${PACKAGE_SYSNAME}-${_svc}$" | xargs -r docker rm -f
 				done
@@ -1486,6 +1536,7 @@ install_product () {
 			fi
 
 			compose_with_document_server_mounts "${COMPOSE_FILES[@]}" up -d || START_FAILED="true"
+			remove_retired_event_bus_queues
 		fi
 
 		chown_app_volumes || exit 1
@@ -1599,7 +1650,9 @@ teardown_previous_deployment_mode () {
 	if [ "${CURRENT_DEPLOYMENT_MODE}" = "standalone" ]; then
 		compose_with_document_server_mounts "${COMPOSE_FILES[@]}" rm -sf "${PACKAGE_SYSNAME}-${PRODUCT}"
 	else
+		[ "${CURRENT_DEPLOYMENT_MODE}" != "microservices" ] || drain_event_bus_queues
 		compose_with_document_server_mounts "${COMPOSE_FILES[@]}" down
+		remove_retired_containers
 	fi
 
 	# standalone bundles Redis/RabbitMQ/Fluent Bit/Dashboards into the single
@@ -1618,8 +1671,8 @@ teardown_previous_deployment_mode () {
 		done
 	fi
 
-	# ASC.Monolith bound every event to asc_event_bus_default_queue; the microservices that read this queue handle only some of them and
-	# would dead-letter the rest into its _dlx queue. They declare it again with their own bindings on start.
+	# ASC.Monolith bound every event to asc_event_bus_default_queue, which no host of microservices reads. ASC.ApiSystem declares it again
+	# without bindings.
 	if [ "${CURRENT_DEPLOYMENT_MODE}" = "stack" ] && [ "${TARGET_DEPLOYMENT_MODE}" = "microservices" ]; then
 		delete_event_bus_queues asc_event_bus_default_queue asc_event_bus_default_queue_dlx
 	fi
@@ -1772,6 +1825,11 @@ check_docker_image () {
 	reconfigure DOCUMENT_SERVER_VERSION "${DOCUMENT_SERVER_VERSION:-$(get_available_version "$DOCUMENT_SERVER_IMAGE_NAME")}"
 
 	DOCKER_TAG="${DOCKER_TAG:-$(get_available_version ${IMAGE_NAME})}"
+	# An image before 4.1 ignores the role of its container, so each of the seven hosts of microservices would run every service
+	if [ "${INSTALL_PRODUCT}" != "false" ] && [[ ! "${DEPLOYMENT_MODE}" =~ ^(standalone|stack)$ ]] && \
+		[[ "${DOCKER_TAG}" =~ ^[0-9]+\.[0-9]+ ]] && ! version_at_least "${DOCKER_TAG}" 4.1.0; then
+		die "this installer runs microservices of version 4.1.0 or newer, not ${DOCKER_TAG}; use the installer of that version: --gitbranch v$(cut -d. -f1-3 <<< "${DOCKER_TAG}")-server"
+	fi
 	reconfigure DOCKER_TAG "${DOCKER_TAG}"
 	if [ "${OFFLINE_INSTALLATION}" != "false" ]; then
 		if [ "${DEPLOYMENT_MODE}" = "standalone" ]; then

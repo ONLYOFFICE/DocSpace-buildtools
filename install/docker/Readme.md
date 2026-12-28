@@ -176,10 +176,33 @@ image of its own:
 
 The roles exchange events through RabbitMQ and share Redis, so both are required.
 
-One Identity container, `onlyoffice-identity-api`, now serves what the separate
-`onlyoffice-identity-authorization` did. The installer removes the old container
-on an update; with plain `docker compose` remove it before `up`, because it holds
-port 8080: `docker rm -f onlyoffice-identity-authorization`.
+**Updating from a version before 4.1 with plain `docker compose`.** The installer
+does this itself. The services of ten former containers now run in the hosts above,
+and `onlyoffice-identity-api` serves what `onlyoffice-identity-authorization` did.
+No compose file names the old containers any more, so `up` leaves them running next
+to the new ones. Before `up`:
+
+1. Stop the router, `docker stop onlyoffice-router`, and wait until the queues are
+   empty (the second column is 0):
+
+   ```bash
+   docker exec onlyoffice-rabbitmq rabbitmqctl list_queues name messages
+   ```
+
+2. Remove the old containers:
+
+   ```bash
+   docker rm -f onlyoffice-{studio,people-server,notify,studio-notify,telegram,clear-events,backup,ai,ai-worker,healthchecks,identity-authorization}
+   ```
+
+After `up`, delete the old queues: nothing reads them, but they keep collecting events.
+
+```bash
+for q in ai_service backup files_service notify studio_notify telegram webstudio; do
+  docker exec onlyoffice-rabbitmq rabbitmqctl delete_queue "asc_event_bus_${q}_queue"
+  docker exec onlyoffice-rabbitmq rabbitmqctl delete_queue "asc_event_bus_${q}_queue_dlx"
+done
+```
 
 **Stack** (application bundled in one container + dependencies):
 
