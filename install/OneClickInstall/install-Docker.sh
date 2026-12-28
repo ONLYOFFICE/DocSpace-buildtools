@@ -232,13 +232,13 @@ select_deployment_mode () {
       ;;
     *)
       CONTAINER_NAME="${PACKAGE_SYSNAME}-api"
-      IMAGE_NAME="${PACKAGE_SYSNAME}/${STATUS}${PRODUCT}-api"
-      SERVICES=(migration-runner identity notify "${PRODUCT}" healthchecks proxy)
+      IMAGE_NAME="${PACKAGE_SYSNAME}/${STATUS}${PRODUCT}-dotnet"
+      SERVICES=(migration-runner identity "${PRODUCT}" proxy)
       COMPOSE_FILES=()
       for SERVICE in "${SERVICES[@]}"; do
         COMPOSE_FILES+=(-f "${BASE_DIR}/${SERVICE}.yml")
       done
-      APP_COMPOSE_FILES=(-f "${BASE_DIR}/notify.yml" -f "${BASE_DIR}/${PRODUCT}.yml")
+      APP_COMPOSE_FILES=(-f "${BASE_DIR}/${PRODUCT}.yml")
       ;;
   esac
 }
@@ -1421,12 +1421,12 @@ delete_event_bus_queues () {
 }
 
 # The stack runs every .NET service in one ASC.Monolith process, which reads all events from asc_event_bus_default_queue; the queues of
-# the per-service workers (microservices, and the stack before 4.1) would stay bound to the exchange with no consumer.
+# the hosts of microservices (one per role) and of the per-service workers before 4.1 would stay bound to the exchange with no consumer.
 # Only once ASC.Monolith runs: deleting a queue cancels the consumers of an older image that still reads it.
 remove_per_service_event_bus_queues () {
 	local SERVICE QUEUES=()
 	docker top "${CONTAINER_NAME}" 2>/dev/null | grep -qF "ASC.Monolith.dll" || return 0
-	for SERVICE in ai_service backup files_service notify studio_notify telegram webstudio; do
+	for SERVICE in api files socket identity worker files_worker backup_worker ai_service backup files_service notify studio_notify telegram webstudio; do
 		QUEUES+=("asc_event_bus_${SERVICE}_queue" "asc_event_bus_${SERVICE}_queue_dlx")
 	done
 	delete_event_bus_queues "${QUEUES[@]}"

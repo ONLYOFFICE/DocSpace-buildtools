@@ -87,13 +87,14 @@ install/
         standalone.conf       — standalone image; standalone-meet.conf / standalone-chat.conf are added when MEET_ENABLED / CHAT_ENABLED is true
     config/                 — Mounted by the Compose files: apps-ssl-setup, mysql.cnf, fluent-bit.conf, nginx/ (proxy, router)
     standalone/             — Single-container (standalone) stack (own docker-compose.yml + config/apps-ssl-setup)
-    apps.yml                — All ONLYOFFICE Apps services
+    apps.yml                — ONLYOFFICE Apps services; the .NET hosts run the image of the stack (-dotnet) with one ASC.Monolith role each
+                              (core__hosting__roles: api, files, socket, worker, files-worker, backup-worker), api-system has its own image
     apps-stack.yml          — Full stack (app + all dependencies)
     db.yml                  — MySQL
     redis.yml               — Redis
     rabbitmq.yml            — RabbitMQ
     opensearch.yml          — OpenSearch
-    identity.yml            — OAuth2 identity service
+    identity.yml            — OAuth2 identity service (the identity role of ASC.Monolith)
     ds.yml                  — ONLYOFFICE Document Server
     postgres.yml            — Postgres with the databases of the optional meetings (gate) and team chat (chat)
     meet.yml · chat.yml     — Optional meetings (/meet/) and team chat (/chat/) of the portals (--installmeet,
@@ -107,8 +108,6 @@ install/
     meet-tracks.yml         — With both: each participant's own sound of a recording, for names in its transcript
     migration-runner.yml    — DB migration runner container
     fluent.yml              — Fluent Bit log collector
-    healthchecks.yml        — Health check UI
-    notify.yml              — Notification service
     dashboards.yml          — Monitoring dashboards
     proxy.yml / proxy-ssl.yml — Standalone Nginx reverse proxy (HTTP / Let's Encrypt SSL)
   OneClickInstall/          — Installer scripts (Debian, RedHat, Docker, universal); install-Docker.sh loads its parts
@@ -163,7 +162,7 @@ docker compose -f apps.yml up -d
 docker compose -f apps-stack.yml up -d
 
 # With local dev overrides
-docker compose --env-file .env -f apps.yml -f build/dev/apps.overcome.yml up -d
+python ../../build/build.backend.docker.py  # sets the variables of build/dev/*.yml and starts them
 ```
 
 ## CI/CD Workflows

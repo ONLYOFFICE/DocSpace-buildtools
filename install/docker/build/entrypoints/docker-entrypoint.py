@@ -489,7 +489,10 @@ RELEASE_PLUGINS_DIR = "/var/www/studio/plugins/"
 USER_PLUGINS_DIR = "/app/onlyoffice/data/Studio/webplugins/"
 USER_STATE_FILE = USER_PLUGINS_DIR + ".plugins.state"
 
-if os.path.isdir(RELEASE_PLUGINS_DIR):
+# Hosts of ASC.Monolith share the image and the data volume: only the one with the api role, or without roles, updates the plugins
+HOST_ROLES = [role.strip().lower() for role in os.environ.get("core__hosting__roles", "").split(",") if role.strip()]
+
+if os.path.isdir(RELEASE_PLUGINS_DIR) and (not HOST_ROLES or "api" in HOST_ROLES):
     maintain_plugins()
 
 if sys.argv[1] == "supervisord":

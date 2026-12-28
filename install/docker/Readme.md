@@ -60,7 +60,7 @@ install/docker/
 
 | File | Service |
 |------|---------|
-| `apps.yml` | All ONLYOFFICE Apps application services (modular) |
+| `apps.yml` | ONLYOFFICE Apps application services (modular): the .NET hosts are roles of one image, see [below](#running-with-docker-compose) |
 | `apps-stack.yml` | Same application services bundled as one stack |
 | `db.yml` | MySQL |
 | `ds.yml` | ONLYOFFICE Document Server |
@@ -72,8 +72,6 @@ install/docker/
 | `redis.yml` · `rabbitmq.yml` | Redis · RabbitMQ |
 | `opensearch.yml` · `dashboards.yml` · `fluent.yml` | OpenSearch + Dashboards + Fluent Bit |
 | `identity.yml` | OAuth2 identity service |
-| `notify.yml` | Notification service |
-| `healthchecks.yml` | Health-check UI |
 | `migration-runner.yml` | One-shot DB migration container |
 | `proxy.yml` · `proxy-ssl.yml` | Nginx reverse proxy (HTTP · HTTPS) |
 
@@ -156,11 +154,27 @@ them automatically, but plain `docker compose` uses `.env` as-is.
 
 ```bash
 docker compose \
-  -f apps.yml -f healthchecks.yml -f identity.yml -f notify.yml \
+  -f apps.yml -f identity.yml \
   -f dashboards.yml -f db.yml -f ds.yml -f fluent.yml -f opensearch.yml \
   -f proxy.yml -f rabbitmq.yml -f redis.yml \
   up -d
 ```
+
+Seven .NET containers run one image, `<prefix>-dotnet`, and differ only in the
+role that `core__hosting__roles` gives them; `onlyoffice-api-system` keeps an
+image of its own:
+
+| Container | Services |
+|-----------|----------|
+| `onlyoffice-api` | API, People, AI, Backup, sign-in and SSO |
+| `onlyoffice-files` | Files |
+| `onlyoffice-socket` | Socket.IO |
+| `onlyoffice-worker` | Notifications, Telegram, webhooks, audit and other background jobs |
+| `onlyoffice-files-worker` | File conversion and the AI background jobs |
+| `onlyoffice-backup-worker` | Backup and restore |
+| `onlyoffice-identity-api` | OAuth2 (`identity.yml`) |
+
+The roles exchange events through RabbitMQ and share Redis, so both are required.
 
 One Identity container, `onlyoffice-identity-api`, now serves what the separate
 `onlyoffice-identity-authorization` did. The installer removes the old container
@@ -302,7 +316,7 @@ config/apps-ssl-setup --default
 > [!TIP]
 > To avoid repeating long `-f` chains, export the file list once:
 > ```bash
-> export COMPOSE_FILE=apps.yml:healthchecks.yml:identity.yml:notify.yml:dashboards.yml:db.yml:ds.yml:fluent.yml:opensearch.yml:proxy.yml:rabbitmq.yml:redis.yml
+> export COMPOSE_FILE=apps.yml:identity.yml:dashboards.yml:db.yml:ds.yml:fluent.yml:opensearch.yml:proxy.yml:rabbitmq.yml:redis.yml
 > docker compose up -d        # then just use plain compose commands
 > ```
 

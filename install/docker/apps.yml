@@ -13,7 +13,7 @@ x-service: &x-service-base
     - ${SERVICE_PORT}
   extra_hosts:
     - "${EXTRA_HOSTS:-placeholder.local:127.0.0.1}"
-  environment:
+  environment: &x-service-environment
     MYSQL_CONTAINER_NAME: ${MYSQL_CONTAINER_NAME}
     MYSQL_HOST: ${MYSQL_HOST}
     MYSQL_PORT: ${MYSQL_PORT}
@@ -55,7 +55,7 @@ x-service: &x-service-base
     RABBIT_USER_NAME: ${RABBIT_USER_NAME}
     RABBIT_PASSWORD: ${RABBIT_PASSWORD}
     API_HOST: ${API_HOST}
-    AI_SERVICE_URL: http://${SERVICE_AI}
+    AI_SERVICE_URL: http://${SERVICE_API}
     AI__DOCUMENT_AGENT__URL: ${DOCUMENT_AGENT_URL}
     AI__DOCUMENT_AGENT__TOKEN: ${DOCUMENT_AGENT_TOKEN}
     AI__PLUGIN_AGENT__SANDBOX_URL: ${PLUGIN_AGENT_SANDBOX_URL}
@@ -83,54 +83,89 @@ x-service: &x-service-base
     - ${VOLUMES_DIR:+${VOLUMES_DIR}/}log_data:/var/log/onlyoffice
     #- ${CONFIG_OVERRIDE}:/app/onlyoffice/config/appsettings.${INSTALLATION_TYPE}.json:ro
 
+# One image for every host below: ASC.Monolith runs only the services of the role in core__hosting__roles (without it, all of them, as the stack does).
+# Each role reads an event bus queue of its own, asc_event_bus_<role>_queue
+x-monolith: &x-monolith
+  <<: *x-service-base
+  image: "${REGISTRY}${REPO}/${DOCKER_IMAGE_PREFIX}-dotnet:${DOCKER_TAG}"
+  working_dir: /var/www/services/ASC.Monolith/service
+
+x-monolith-healthcheck: &x-monolith-healthcheck
+  <<: *x-healthcheck
+  start_period: 60s
+
 services:
-  onlyoffice-backup-worker:
-    <<: *x-service-base
-    image: "${REGISTRY}${REPO}/${DOCKER_IMAGE_PREFIX}-backup-worker:${DOCKER_TAG}"
-    container_name: ${BACKUP_WORKER_HOST}
+  # Web.Api, People, AI, Backup and the HTTP part of Web.Studio (sign-in, SSO, /storage)
+  onlyoffice-api:
+    <<: *x-monolith
+    container_name: ${API_SERVICE_HOST}
+    command: ["ASC.Monolith.dll", "ASC.Monolith.api"]
+    environment:
+      <<: *x-service-environment
+      core__hosting__roles: api
     healthcheck:
-      <<: *x-healthcheck
-      test: curl --fail http://${SERVICE_BACKUP_WORKER}/health/ || exit 1
+      <<: *x-monolith-healthcheck
+      test: curl --fail http://${SERVICE_API}/health/ || exit 1
 
-  onlyoffice-backup:
-    <<: *x-service-base
-    image: "${REGISTRY}${REPO}/${DOCKER_IMAGE_PREFIX}-backup:${DOCKER_TAG}"
-    container_name: ${BACKUP_HOST}
-    healthcheck:
-      <<: *x-healthcheck
-      test: curl --fail http://${SERVICE_BACKUP}/health/ || exit 1
-
-  onlyoffice-clear-events:
-    <<: *x-service-base
-    image: "${REGISTRY}${REPO}/${DOCKER_IMAGE_PREFIX}-clear-events:${DOCKER_TAG}"
-    container_name: ${CLEAR_EVENTS_HOST}
-    healthcheck:
-      <<: *x-healthcheck
-      test: curl --fail http://${SERVICE_CLEAR_EVENTS}/health/ || exit 1
-
+  # Files
   onlyoffice-files:
-    <<: *x-service-base
-    image: "${REGISTRY}${REPO}/${DOCKER_IMAGE_PREFIX}-files:${DOCKER_TAG}"
+    <<: *x-monolith
     container_name: ${FILES_HOST}
+    command: ["ASC.Monolith.dll", "ASC.Monolith.files"]
+    environment:
+      <<: *x-service-environment
+      core__hosting__roles: files
     healthcheck:
-      <<: *x-healthcheck
+      <<: *x-monolith-healthcheck
       test: curl --fail http://${SERVICE_FILES}/health/ || exit 1
 
-  onlyoffice-files-worker:
-    <<: *x-service-base
-    image: "${REGISTRY}${REPO}/${DOCKER_IMAGE_PREFIX}-files-worker:${DOCKER_TAG}"
-    container_name: ${FILES_WORKER_HOST}
+  # the Socket.IO hub of Web.Studio
+  onlyoffice-socket:
+    <<: *x-monolith
+    container_name: ${SOCKET_HOST}
+    command: ["ASC.Monolith.dll", "ASC.Monolith.socket"]
+    environment:
+      <<: *x-service-environment
+      core__hosting__roles: socket
     healthcheck:
-      <<: *x-healthcheck
+      <<: *x-monolith-healthcheck
+      test: curl --fail http://${SERVICE_SOCKET}/health/ || exit 1
+
+  # Notify, Studio.Notify, TelegramService, ClearEvents and the background part of Web.Studio
+  onlyoffice-worker:
+    <<: *x-monolith
+    container_name: ${WORKER_HOST}
+    command: ["ASC.Monolith.dll", "ASC.Monolith.worker"]
+    environment:
+      <<: *x-service-environment
+      core__hosting__roles: worker
+    healthcheck:
+      <<: *x-monolith-healthcheck
+      test: curl --fail http://${SERVICE_WORKER}/health/ || exit 1
+
+  # Files.Worker and AI.Worker
+  onlyoffice-files-worker:
+    <<: *x-monolith
+    container_name: ${FILES_WORKER_HOST}
+    command: ["ASC.Monolith.dll", "ASC.Monolith.files-worker"]
+    environment:
+      <<: *x-service-environment
+      core__hosting__roles: files-worker
+    healthcheck:
+      <<: *x-monolith-healthcheck
       test: curl --fail http://${SERVICE_FILES_WORKER}/health/ || exit 1
 
-  onlyoffice-people-server:
-    <<: *x-service-base
-    image: "${REGISTRY}${REPO}/${DOCKER_IMAGE_PREFIX}-people-server:${DOCKER_TAG}"
-    container_name: ${PEOPLE_SERVER_HOST}
+  # Backup.Worker
+  onlyoffice-backup-worker:
+    <<: *x-monolith
+    container_name: ${BACKUP_WORKER_HOST}
+    command: ["ASC.Monolith.dll", "ASC.Monolith.backup-worker"]
+    environment:
+      <<: *x-service-environment
+      core__hosting__roles: backup-worker
     healthcheck:
-      <<: *x-healthcheck
-      test: curl --fail http://${SERVICE_PEOPLE_SERVER}/health/ || exit 1
+      <<: *x-monolith-healthcheck
+      test: curl --fail http://${SERVICE_BACKUP_WORKER}/health/ || exit 1
 
   onlyoffice-ai-chat:
     <<: *x-service-base
@@ -142,22 +177,6 @@ services:
     expose:
       - ${SERVICE_PORT}
 
-  onlyoffice-studio-notify:
-    <<: *x-service-base
-    image: "${REGISTRY}${REPO}/${DOCKER_IMAGE_PREFIX}-studio-notify:${DOCKER_TAG}"
-    container_name: ${STUDIO_NOTIFY_HOST}
-    healthcheck:
-      <<: *x-healthcheck
-      test: curl --fail http://${SERVICE_STUDIO_NOTIFY}/health/ || exit 1
-
-  onlyoffice-api:
-    <<: *x-service-base
-    image: "${REGISTRY}${REPO}/${DOCKER_IMAGE_PREFIX}-api:${DOCKER_TAG}"
-    container_name: ${API_SERVICE_HOST}
-    healthcheck:
-      <<: *x-healthcheck
-      test: curl --fail http://${SERVICE_API}/health/ || exit 1
-
   onlyoffice-api-system:
     <<: *x-service-base
     image: "${REGISTRY}${REPO}/${DOCKER_IMAGE_PREFIX}-api-system:${DOCKER_TAG}"
@@ -165,30 +184,6 @@ services:
     healthcheck:
       <<: *x-healthcheck
       test: curl --fail http://${SERVICE_API_SYSTEM}/health/ || exit 1
-
-  onlyoffice-studio:
-    <<: *x-service-base
-    image: "${REGISTRY}${REPO}/${DOCKER_IMAGE_PREFIX}-studio:${DOCKER_TAG}"
-    container_name: ${STUDIO_HOST}
-    healthcheck:
-      <<: *x-healthcheck
-      test: curl --fail http://${SERVICE_STUDIO}/health/ || exit 1
-
-  onlyoffice-ai:
-    <<: *x-service-base
-    image: "${REGISTRY}${REPO}/${DOCKER_IMAGE_PREFIX}-ai:${DOCKER_TAG}"
-    container_name: ${AI_HOST}
-    healthcheck:
-      <<: *x-healthcheck
-      test: curl --fail http://${SERVICE_AI}/health/ || exit 1
-
-  onlyoffice-ai-worker:
-    <<: *x-service-base
-    image: "${REGISTRY}${REPO}/${DOCKER_IMAGE_PREFIX}-ai-worker:${DOCKER_TAG}"
-    container_name: ${AI_WORKER_HOST}
-    healthcheck:
-      <<: *x-healthcheck
-      test: curl --fail http://${SERVICE_AI_WORKER}/health/ || exit 1  
 
   onlyoffice-mcp:
     image: "${REGISTRY}${MCP_IMAGE_NAME}"
@@ -250,14 +245,6 @@ services:
       <<: *x-healthcheck
       test: curl --fail http://${SERVICE_LOGIN}/login/health || exit 1
 
-  onlyoffice-telegram:
-    <<: *x-service-base
-    image: "${REGISTRY}${REPO}/${DOCKER_IMAGE_PREFIX}-telegram:${DOCKER_TAG}"
-    container_name: ${TELEGRAM_HOST}
-    healthcheck:
-      <<: *x-healthcheck
-      test: curl --fail http://${SERVICE_TELEGRAM}/health/ || exit 1
-
   onlyoffice-router:
     image: "${REGISTRY}${REPO}/${DOCKER_IMAGE_PREFIX}-router:${DOCKER_TAG}"
     container_name: ${ROUTER_HOST}
@@ -271,48 +258,36 @@ services:
       - "8099"
       - "8092"
     depends_on:
-      - onlyoffice-backup-worker
-      - onlyoffice-backup
-      - onlyoffice-clear-events
-      - onlyoffice-files
-      - onlyoffice-files-worker
-      - onlyoffice-people-server
-      - onlyoffice-ai
-      - onlyoffice-ai-worker
-      - onlyoffice-ai-chat
-      - onlyoffice-studio-notify
       - onlyoffice-api
+      - onlyoffice-files
+      - onlyoffice-socket
+      - onlyoffice-worker
+      - onlyoffice-files-worker
+      - onlyoffice-backup-worker
+      - onlyoffice-ai-chat
       - onlyoffice-api-system
-      - onlyoffice-studio
       - onlyoffice-ssoauth
       - onlyoffice-doceditor
       - onlyoffice-management
       - onlyoffice-sdk
       - onlyoffice-login
-      - onlyoffice-telegram
     environment:
-      - SERVICE_BACKUP=${SERVICE_BACKUP}
+      - SERVICE_BACKUP=${SERVICE_API}
       - SERVICE_FILES=${SERVICE_FILES}
-      - SERVICE_FILES_WORKER=${SERVICE_FILES_WORKER}
-      - SERVICE_CLEAR_EVENTS=${SERVICE_CLEAR_EVENTS}
-      - SERVICE_NOTIFY=${SERVICE_NOTIFY}
-      - SERVICE_PEOPLE_SERVER=${SERVICE_PEOPLE_SERVER}
+      - SERVICE_PEOPLE_SERVER=${SERVICE_API}
       - SERVICE_IDENTITY_API=${SERVICE_IDENTITY_API}
       - SERVICE_IDENTITY=${SERVICE_IDENTITY}
-      - SERVICE_STUDIO_NOTIFY=${SERVICE_STUDIO_NOTIFY}
       - SERVICE_API=${SERVICE_API}
       - SERVICE_API_SYSTEM=${SERVICE_API_SYSTEM}
-      - SERVICE_STUDIO=${SERVICE_STUDIO}
-      - SERVICE_AI=${SERVICE_AI}
-      - SERVICE_AI_WORKER=${SERVICE_AI_WORKER}
+      - SERVICE_STUDIO=${SERVICE_API}
+      - SERVICE_SOCKET=${SERVICE_SOCKET}
+      - SERVICE_AI=${SERVICE_API}
       - SERVICE_AI_CHAT=${SERVICE_AI_CHAT}
       - SERVICE_SSOAUTH=${SERVICE_SSOAUTH}
       - SERVICE_DOCEDITOR=${SERVICE_DOCEDITOR}
       - SERVICE_MANAGEMENT=${SERVICE_MANAGEMENT}
       - SERVICE_SDK=${SERVICE_SDK}
       - SERVICE_LOGIN=${SERVICE_LOGIN}
-      - SERVICE_HEALTHCHECKS=${SERVICE_HEALTHCHECKS}
-      - SERVICE_TELEGRAM=${SERVICE_TELEGRAM}
       - WRONG_PORTAL_NAME_URL=${WRONG_PORTAL_NAME_URL}
       - DOCUMENT_CONTAINER_NAME=${DOCUMENT_CONTAINER_NAME}
       - DOCUMENT_SERVER_URL_EXTERNAL=${DOCUMENT_SERVER_URL_EXTERNAL}

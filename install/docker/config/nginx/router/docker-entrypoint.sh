@@ -3,6 +3,11 @@
 
 set -e
 
+# Socket.IO has a host of its own only in apps.yml; elsewhere Web.Studio serves it
+export SERVICE_SOCKET="${SERVICE_SOCKET:-${SERVICE_STUDIO:-}}"
+# No compose file runs HealthChecks.UI. Unset, the map of upstream.conf.template would refer to itself, and one request for /healthchecks/ makes nginx log the cycle without end
+export SERVICE_HEALTHCHECKS="${SERVICE_HEALTHCHECKS:-127.0.0.1:5033}"
+
 entrypoint_log() {
     if [ -z "${NGINX_ENTRYPOINT_QUIET_LOGS:-}" ]; then
         echo "$@"

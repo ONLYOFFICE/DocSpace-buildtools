@@ -60,7 +60,7 @@ jobs:
         name: Configure matrix modes
         run: |
           STACK=$(jq -cn '{name:"stack", services:"apps-stack dashboards db ds fluent opensearch proxy rabbitmq redis ", args:"-dm stack"}')
-          MICROSERVICES=$(jq -cn '{name:"microservices", services:"apps healthchecks identity notify dashboards db ds fluent opensearch proxy rabbitmq redis", args:"-dm microservices"}')
+          MICROSERVICES=$(jq -cn '{name:"microservices", services:"apps identity dashboards db ds fluent opensearch proxy rabbitmq redis", args:"-dm microservices"}')
           STANDALONE=$(jq -cn '{name:"standalone", services:"docker-compose", args:"-dm standalone"}')
 
           VALUE=$(jq -cn --argjson a "$MICROSERVICES" --argjson b "$STACK" --argjson c "$STANDALONE" '[$a,$b,$c]')

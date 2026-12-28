@@ -169,7 +169,7 @@ default_services() {
   case "$(detect_mode)" in
     standalone) echo "docker-compose" ;;
     stack)      echo "apps-stack dashboards db ds fluent opensearch proxy rabbitmq redis" ;;
-    *)          echo "apps healthchecks identity notify dashboards db ds fluent opensearch proxy rabbitmq redis" ;;
+    *)          echo "apps identity dashboards db ds fluent opensearch proxy rabbitmq redis" ;;
   esac
 }
 
@@ -442,7 +442,7 @@ verify_switch() {
 
   case "$MODE" in
     stack)
-      LEFTOVERS=$(docker ps --all --format '{{.Names}}' | grep -xE 'onlyoffice-(api|api-system|studio|studio-notify|files|files-worker|people-server|notify|backup|backup-worker|clear-events|ai|ai-worker|ai-chat|telegram|healthchecks|migration-runner|identity-api|identity-authorization|socket|ssoauth|doceditor|login|management|sdk)' || true) ;;
+      LEFTOVERS=$(docker ps --all --format '{{.Names}}' | grep -xE 'onlyoffice-(api|api-system|studio|studio-notify|files|files-worker|people-server|notify|backup|backup-worker|clear-events|ai|ai-worker|ai-chat|telegram|healthchecks|migration-runner|identity-api|identity-authorization|socket|worker|ssoauth|doceditor|login|management|sdk)' || true) ;;
     microservices)
       LEFTOVERS=$(docker ps --all --format '{{.Names}}' | grep -xE 'onlyoffice-(dotnet|node|java)-services' || true) ;;
     *) echo "::error::verify-switch supports stack and microservices, not ${MODE}."; return 1 ;;

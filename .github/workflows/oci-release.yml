@@ -58,10 +58,8 @@ jobs:
           tar -czvf ${{ env.SCRIPT_DIR }}/docker-stack.tar.gz \
             ${COMMON_EXCLUDES} \
             --exclude='apps.yml' \
-            --exclude='healthchecks.yml' \
             --exclude='identity.yml' \
             --exclude='migration-runner.yml' \
-            --exclude='notify.yml' \
             *.yml .env config
 
           cd ${{ env.STANDALONE_DIR }}

@@ -1,7 +1,7 @@
 x-healthcheck: &x-healthcheck
   interval: 60s
   retries: 5
-  start_period: 20s
+  start_period: 60s
   timeout: 10s
 
 # What docker-entrypoint.py reads, as in x-service-base of apps.yml; a variable missing here falls back to the default of the entrypoint
@@ -52,9 +52,11 @@ x-common-environment: &x-common-environment
   CERTIFICATE_PATH: ${CERTIFICATE_PATH}
 
 services:
-  # One process serves both the client registration API and the OAuth2 endpoints: SERVICE_IDENTITY_API and SERVICE_IDENTITY point here
+  # The identity role of ASC.Monolith, the image of the hosts in apps.yml. One process serves both the client registration API and the OAuth2 endpoints: SERVICE_IDENTITY_API and SERVICE_IDENTITY point here
   onlyoffice-identity-api:
-    image: "${REGISTRY}${REPO}/${DOCKER_IMAGE_PREFIX}-identity-api:${DOCKER_TAG}"
+    image: "${REGISTRY}${REPO}/${DOCKER_IMAGE_PREFIX}-dotnet:${DOCKER_TAG}"
+    working_dir: /var/www/services/ASC.Monolith/service
+    command: ["ASC.Monolith.dll", "ASC.Monolith.identity"]
     container_name: ${IDENTITY_API_CONTAINER_NAME}
     user: "${UID}:${GID}"
     restart: always
@@ -65,6 +67,7 @@ services:
     environment:
       <<: *x-common-environment
       SERVICE_PORT: ${IDENTITY_API_SERVER_PORT}
+      core__hosting__roles: identity
     healthcheck:
       <<: *x-healthcheck
       test: curl --fail ${SERVICE_IDENTITY_API}/health/ || exit 1

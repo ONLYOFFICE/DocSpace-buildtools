@@ -102,7 +102,7 @@ sudo bash <script-name> package -h
 | `--machinekey`          | `<KEY>`                                   | *(auto-generated)*        | `core.machinekey` value        |
 
 `--deployment-mode` selects how ONLYOFFICE Apps is deployed via Docker:
-- `microservices` — modular multi-container deployment, one container per service.
+- `microservices` — modular multi-container deployment; the .NET services run in eight containers, seven of them roles of one `ASC.Monolith` image.
 - `stack` — one container per platform (.NET, Node.js) with Redis and RabbitMQ as separate containers; the .NET container runs every .NET service in one `ASC.Monolith` process, as `standalone` does.
 - `standalone` — a single all-in-one `onlyoffice-apps` container (plus MySQL, OpenSearch and
   Document Server, each replaceable by an external one). Runs as a single node: cache and queues
@@ -116,7 +116,7 @@ MySQL/OpenSearch/Document Server are reused as-is (no data loss), only the app l
 Not all Docker-specific flags apply in `standalone` mode (e.g. `--installrabbitmq`/`--installredis`
 are ignored, since that topology has no separate Redis/RabbitMQ containers).
 
-`--configoverride` works in every topology: the file is created if it does not exist (`{}` for Community, a copy of the image's `appsettings.<edition>.json` for Enterprise and Developer) and is mounted into all ONLYOFFICE Apps containers (`docker-compose.yml` in `standalone`, `apps-stack.yml` in `stack`, `apps.yml` and `notify.yml` in `microservices`). Its values take priority over the built-in `appsettings.json`, and the setting is kept in `.env`, so it survives `--update`. Keep the file outside the installation directory, since that directory is replaced on update. Arrays are merged by index with the built-in ones: to remove an entry of a built-in array, replace it with a duplicate of another entry instead of shortening the list.
+`--configoverride` works in every topology: the file is created if it does not exist (`{}` for Community, a copy of the image's `appsettings.<edition>.json` for Enterprise and Developer) and is mounted into all ONLYOFFICE Apps containers (`docker-compose.yml` in `standalone`, `apps-stack.yml` in `stack`, `apps.yml` in `microservices`). Its values take priority over the built-in `appsettings.json`, and the setting is kept in `.env`, so it survives `--update`. Keep the file outside the installation directory, since that directory is replaced on update. Arrays are merged by index with the built-in ones: to remove an entry of a built-in array, replace it with a duplicate of another entry instead of shortening the list.
 
 #### Document Server (ONLYOFFICE Docs)
 | Flag                    | Value placeholder           | Default value                  | Description                             |

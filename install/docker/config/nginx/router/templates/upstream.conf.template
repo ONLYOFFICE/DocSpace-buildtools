@@ -78,6 +78,12 @@ map $SERVICE_STUDIO $service_studio {
     default $SERVICE_STUDIO;
 }
 
+map $SERVICE_SOCKET $service_socket {
+    volatile;
+    "" 127.0.0.1:5003;
+    default $SERVICE_SOCKET;
+}
+
 map $SERVICE_SSOAUTH $service_sso {
     volatile;
     "" 127.0.0.1:9834;
