@@ -252,6 +252,11 @@ if [ -f "${CERTIFICATE_FILE}" ]; then
     [[ "${INHERIT_SSL_INTERNAL_PORTAL}" = "true" ]] && PORTAL_URL="http://localhost:80"
     json -I -f ${USER_CONF} -e "this.files.docservice.url.portal = \"${PORTAL_URL}\""
     json -I -f ${USER_CONF} -e "this.core['server-root'] = 'https://*${APP_PORT:+:${APP_PORT}}/'"
+    # The optional meetings keep the portal's address in their own settings, which stay when their package is removed
+    if [[ -f "${CONFIG_DIR}/meet.env" && "${PORTAL_URL}" = https://* ]]; then
+      sed -i "s~^\(MEET_GATE_MEETING_URL=\).*~\1${PORTAL_URL}~" "${CONFIG_DIR}/meet.env"
+      systemctl try-restart "${PRODUCT}-meet-gate" 2>/dev/null || true
+    fi
     sed -i "/\(ssl\|quic\)/s/\(listen .*:\)[0-9]\{2,5\}\( .*\)/\1${APP_PORT:-443}\2/" ${OPENRESTY}/onlyoffice-proxy.conf
     sed -i -E "s#https://\\\$host(:[0-9]+)?#https://\\\$host${APP_PORT:+:${APP_PORT}}#g" ${OPENRESTY}/onlyoffice-proxy.conf
     sed -i "s~\(ssl_certificate \).*;~\1${CERTIFICATE_FILE};~g" ${OPENRESTY}/onlyoffice-proxy.conf

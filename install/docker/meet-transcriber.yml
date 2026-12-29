@@ -1,0 +1,37 @@
+# Transcripts of the portals' videos on a machine of its own, so that the portal's server is not busy with them. Without
+# this file they are made in the meeting server's container there (meet.yml, MEET_TRANSCRIPTS=true).
+#
+# On that machine: this file, an .env with MEET_IMAGE_NAME, MEET_TRANSCRIBER_GATE_URL (the portal's address) and the
+# MEET_TRANSCRIBER_TOKEN of the portal's server, `docker network create ${NETWORK_NAME}`; and MEET_TRANSCRIBER_REMOTE=true
+# on the portal's server. It opens no port. Several machines may do so: the gate hands out MEET_TRANSCRIPTS_CONCURRENT
+# videos at a time (1) over all of them. The speech models (2.5 GB) are fetched into meet_models by the first transcript.
+
+services:
+  onlyoffice-meet-transcriber:
+    image: "${REGISTRY}${MEET_IMAGE_NAME}"
+    container_name: ${MEET_TRANSCRIBER_CONTAINER_NAME}
+    restart: always
+    environment:
+      TZ: UTC
+      MEET_SERVICE: transcriber
+      MEET_TRANSCRIBER_GATE_URL: ${MEET_TRANSCRIBER_GATE_URL}
+      MEET_TRANSCRIBER_TOKEN: ${MEET_TRANSCRIBER_TOKEN}
+      MEET_TRANSCRIBER_LANGUAGE: ${MEET_TRANSCRIBER_LANGUAGE:-}
+      MEET_TRANSCRIBER_MAX_MINUTES: ${MEET_TRANSCRIBER_MAX_MINUTES:-240}
+      MEET_TRANSCRIBER_CPUS: ${MEET_TRANSCRIBER_CPUS:-2}
+      MEET_TRANSCRIBER_MODELS_URL: ${MEET_TRANSCRIBER_MODELS_URL:-}
+    volumes:
+      - meet_models:/models
+    cpus: ${MEET_TRANSCRIBER_CPUS:-2}
+    cpu_shares: 64
+    mem_limit: ${MEET_TRANSCRIBER_MEMORY:-4g}
+    memswap_limit: ${MEET_TRANSCRIBER_MEMORY:-4g}
+    oom_score_adj: 1000
+
+networks:
+  default:
+    name: ${NETWORK_NAME}
+    external: true
+
+volumes:
+  meet_models:

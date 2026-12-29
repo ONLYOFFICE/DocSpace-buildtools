@@ -10,9 +10,11 @@ set -xeo pipefail
 # DOTNET_VERSION/OPENSEARCH_VERSION/OPENRESTY_MIN_VERSION can be overridden via env; otherwise the defaults below apply.
 # Set SKIP_DEB_BUILDDEPS_CHECK=true where nodejs/dotnet aren't installed as
 # system packages (e.g. nvm-based agents), so dpkg-checkbuilddeps doesn't false-positive.
+# Rust with the x86_64 and aarch64 targets and cargo-zigbuild are needed for meetings and chat, see meet-chat-build.sh.
 # Must be run with the working directory at the repository root.
 
 PACKAGE_TYPE=${1:?Usage: $0 deb|rpm}
+command -v cargo-zigbuild >/dev/null || { echo "Install Rust and cargo-zigbuild first, the packages of meetings and chat need them: see build_packages.yml" >&2; exit 1; }
 RUN_NUMBER="${GITHUB_RUN_NUMBER:-${BUILD_NUMBER:?GITHUB_RUN_NUMBER or BUILD_NUMBER must be set}}"
 : "${BRANCH_BUILDTOOLS:?BRANCH_BUILDTOOLS must be set}"
 : "${BRANCH_CLIENT:?BRANCH_CLIENT must be set}"
@@ -30,7 +32,8 @@ OPENRESTY_MIN_VERSION="${OPENRESTY_MIN_VERSION:-1.31.9.1}"
 DOCUMENT_FORMATS_REF=$(git rev-parse HEAD:config/document-formats)
 
 PRODUCT_VERSION=$(grep -oP '\d+\.\d+\.\d+' <<< "${BRANCH_BUILDTOOLS//\//} ${BRANCH_CLIENT//\//} ${BRANCH_SERVER//\//}" | head -n1) || true
-PRODUCT_VERSION=${PRODUCT_VERSION:-4.0.0}
+# Branches without a version take the highest one of the changelog, so their packages update that release and stay older than the next one
+PRODUCT_VERSION=${PRODUCT_VERSION:-$(grep -oP '^\S+ \(\K\d+\.\d+\.\d+' install/deb/debian/changelog | sort -V | tail -n1)}
 
 case "$PACKAGE_TYPE" in
   deb) SOURCE_DIR="install/deb/debian/source" ;;
@@ -40,7 +43,14 @@ esac
 
 [[ "${BRANCH_SERVER}" != "master" ]] && { PLUGINS_BRANCH="develop"; MCP_BRANCH="develop"; } || { PLUGINS_BRANCH="master"; MCP_BRANCH="main"; }
 download() { wget -q -O "${SOURCE_DIR}/$3.tar.gz" "https://codeload.github.com/${PACKAGE_SYSNAME}/$1/tar.gz/$2" && echo -e "\e[32m[OK] $3\e[0m" || { echo -e "\e[31m[FAILED] $3\e[0m"; return 1; }; }
+
+# CI has cloned them already, while it had the token; the next build takes new ones, also after a failed build
+MEET_CHAT_SOURCES="$(dirname "$(pwd -P)")/meet-chat-sources"
+trap 'rm -rf "$MEET_CHAT_SOURCES"' EXIT
+[ -d "$MEET_CHAT_SOURCES" ] || bash install/common/meet-chat-sources.sh "$BRANCH_SERVER"
+
 PIDS=()
+for SERVICE in meet chat; do tar -czf "${SOURCE_DIR}/${SERVICE}.tar.gz" --exclude=.git -C "$MEET_CHAT_SOURCES" "onlyoffice-${SERVICE}" & PIDS+=($!); done
 download  "$SOURCE_REPO-buildtools"    "$BRANCH_BUILDTOOLS"        buildtools & PIDS+=($!)
 download  "$SOURCE_REPO-client"        "$BRANCH_CLIENT"            client & PIDS+=($!)
 download  "$SOURCE_REPO-server"        "$BRANCH_SERVER"            server & PIDS+=($!)
@@ -56,14 +66,13 @@ for PID in "${PIDS[@]}"; do wait "$PID" || DOWNLOAD_STATUS=1; done
 if [[ "$PACKAGE_TYPE" == "deb" ]]; then
   cd install/deb/
 
-  if ! grep -qF "${PRODUCT_VERSION}" debian/changelog; then
-    TMP=$(mktemp)
-    { printf '{{package_name}} ({{package_header_tag_version}}) unstable; urgency=medium\n\n'
-      printf '  * Upstream has been updated to version %s.\n\n' "${PRODUCT_VERSION}"
-      printf ' -- Ascensio System SIA <support@onlyoffice.com>  %s\n\n' "$(date -R)"
-      cat debian/changelog
-    } > "${TMP}" && mv "${TMP}" debian/changelog
-  fi
+  # Always add an entry: the packages take their version from the first one, and debian/control requires the version with the build number
+  TMP=$(mktemp)
+  { printf '{{package_name}} ({{package_header_tag_version}}) unstable; urgency=medium\n\n'
+    printf '  * Upstream has been updated to version %s.\n\n' "${PRODUCT_VERSION}"
+    printf ' -- Ascensio System SIA <support@onlyoffice.com>  %s\n\n' "$(date -R)"
+    cat debian/changelog
+  } > "${TMP}" && mv "${TMP}" debian/changelog
 
   rename -f -v "s/product([^\/]*)$/${PACKAGE_SYSNAME}-${PRODUCT,,}\$1/g" debian/*
   find debian/ -type f -exec sed -i -e "s/{{package_name}}/${PACKAGE_SYSNAME}-${PRODUCT,,}/g" -e "s/{{package_sysname}}/${PACKAGE_SYSNAME}/g" -e "s/{{product}}/${PRODUCT,,}/g" -e "s/{{product_name}}/${PACKAGE_SYSNAME^^} ${PRODUCT}/g" -e "s/{{legacy_product}}/${LEGACY_PRODUCT}/g" -e "s/{{package_header_tag_version}}/${PRODUCT_VERSION}.${RUN_NUMBER}/g" -e "s/{{node_version}}/${NODE_VERSION}/g" -e "s/{{node_min_version}}/${NODE_MIN_VERSION}/g" -e "s/{{dotnet_version}}/${DOTNET_VERSION}/g" -e "s/{{opensearch_version}}/${OPENSEARCH_VERSION}/g" -e "s/{{openresty_min_version}}/${OPENRESTY_MIN_VERSION}/g" {} +
@@ -98,5 +107,6 @@ elif [[ "$PACKAGE_TYPE" == "rpm" ]]; then
            -D "node_version ${NODE_VERSION}" \
            -D "node_min_version ${NODE_MIN_VERSION}" \
            -D "openresty_min_version ${OPENRESTY_MIN_VERSION}" \
+           -D "glibc_min_version $(sed -n 's/^GLIBC_VERSION=//p' ../../common/meet-chat-build.sh)" \
            -D "dotnet_version ${DOTNET_VERSION}" -ba product.spec
 fi

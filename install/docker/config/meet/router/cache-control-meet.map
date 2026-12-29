@@ -1,0 +1,5 @@
+# The meeting's own server says how long its files keep: its bundles carry the build's version (?v=) and are kept
+# for a year, everything else under /meet/ is revalidated after an update (map $cache_control in the router's
+# onlyoffice.conf; an empty value adds no header).
+~^/meet/[^?]*\?(.*&)?v= "";
+~^/meet/ "no-cache, no-transform";

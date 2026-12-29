@@ -1,0 +1,37 @@
+# Each participant's own sound of a meeting being recorded (meet.yml, with MEET_RECORDING=true and MEET_TRANSCRIPTS=true):
+# the transcript then says who spoke. The video bridge sends the sound here only while the recorder is in the meeting,
+# and the recorder puts it into the recording (config/meet/recorder-tracks.py).
+# Optional: install-Docker.sh starts it when both recording and transcripts are on, whatever machine transcribes.
+
+services:
+  onlyoffice-meet-tracks:
+    image: "${REGISTRY}${MEET_TRACKS_IMAGE_NAME}"
+    container_name: ${MEET_TRACKS_CONTAINER_NAME}
+    restart: always
+    labels:
+      meet.config-sum: "${MEET_CONFIG_SUM:-}" # as in meet-recorder.yml
+    environment:
+      TZ: UTC
+      JMR_DIRECTORY: /tracks
+      JMR_FORMAT: mka
+      JMR_FINALIZE_SCRIPT: /tracks-done.sh
+      JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=50"
+    mem_limit: 512m
+    security_opt: ["no-new-privileges:true"]
+    expose:
+      - "8989"
+    volumes:
+      - ${VOLUMES_DIR:+${VOLUMES_DIR}/}meet_tracks:/tracks
+      - ./config/meet/tracks-done.sh:/tracks-done.sh:ro
+    networks:
+      default:
+        aliases:
+          - meet-tracks
+
+networks:
+  default:
+    name: ${NETWORK_NAME}
+    external: true
+
+volumes:
+  meet_tracks:

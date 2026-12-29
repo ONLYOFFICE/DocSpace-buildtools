@@ -1,0 +1,3 @@
+# The portal's pages may let a frame of their own host use the camera: the meeting under /meet/,
+# framed by the plugin's page (map $permissions_policy in the router's onlyoffice.conf).
+~. "autoplay=(), geolocation=(), camera=(self), interest-cohort=()";

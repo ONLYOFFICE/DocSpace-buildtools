@@ -63,6 +63,7 @@ install/
       Dockerfile.ffvideo    — FFmpeg video processing
       build.hcl             — BuildX multi-arch config
       build.yml
+      meet-chat-layout.sh   — Lays out the settings of meetings and chat for the standalone image (from install/common/meet-chat/)
       .dockerignore
       entrypoints/          — Scripts COPY'd into images at build time:
         docker-entrypoint.py
@@ -70,6 +71,8 @@ install/
         docker-migration-entrypoint.sh
         docker-healthchecks-entrypoint.sh
         docker-standalone-entrypoint.sh
+        standalone-meet-chat.sh — meetings and chat inside the standalone image: settings and keys, sourced by the entrypoint above;
+                                supervisor starts their programs through migrate-and-run.sh / run-with-settings.sh
         docker-bin-share-entrypoint.sh / docker-wait-bin-share-entrypoint.sh
         prepare-nginx-router.sh
       dev/                  — Local-dev-only Compose overlays (build/build.backend.docker.py):
@@ -81,7 +84,7 @@ install/
       supervisor/           — Supervisor configs baked into images:
         stack/                — apps-stack.yml services (dotnet/node; dotnet runs the one ASC.Monolith process, port SERVICE_MONOLITH_PORT); start-after-migration.py starts
                                 ASC.Migration.Runner once MySQL is reachable, then the other services
-        standalone.conf       — standalone image
+        standalone.conf       — standalone image; standalone-meet.conf / standalone-chat.conf are added when MEET_ENABLED / CHAT_ENABLED is true
     config/                 — Mounted by the Compose files: apps-ssl-setup, mysql.cnf, fluent-bit.conf, nginx/ (proxy, router)
     standalone/             — Single-container (standalone) stack (own docker-compose.yml + config/apps-ssl-setup)
     apps.yml                — All ONLYOFFICE Apps services
@@ -92,20 +95,39 @@ install/
     opensearch.yml          — OpenSearch
     identity.yml            — OAuth2 identity service
     ds.yml                  — ONLYOFFICE Document Server
+    postgres.yml            — Postgres with the databases of the optional meetings (gate) and team chat (chat)
+    meet.yml · chat.yml     — Optional meetings (/meet/) and team chat (/chat/) of the portals (--installmeet,
+                              --installchat); their router routes (config/meet/router/, config/chat/router/) are
+                              copied into config/nginx/services/, which apps.yml and apps-stack.yml mount into the
+                              router at /etc/nginx/includes/services/. Their settings that do not depend on the containers are in
+                              config/meet/meet.env and config/chat/chat.env, the packages and the standalone image use the same files
+    meet-recorder.yml       — Optional recording of the meetings on the server into their rooms (--meetrecording)
+    meet-transcriber.yml    — Transcripts of videos on a machine of its own (--meettranscripts remote); by
+                              default the meeting server's container makes them
+    meet-tracks.yml         — With both: each participant's own sound of a recording, for names in its transcript
     migration-runner.yml    — DB migration runner container
     fluent.yml              — Fluent Bit log collector
     healthchecks.yml        — Health check UI
     notify.yml              — Notification service
     dashboards.yml          — Monitoring dashboards
     proxy.yml / proxy-ssl.yml — Standalone Nginx reverse proxy (HTTP / Let's Encrypt SSL)
-  OneClickInstall/          — Installer scripts (Debian, RedHat, Docker, universal); install-Docker-docs.sh is sourced
-                              by install-Docker.sh (adopting an existing Docs container, rollback, HTTPS handoff)
+  OneClickInstall/          — Installer scripts (Debian, RedHat, Docker, universal); install-Docker.sh loads its parts
+                              with load_part: common/lib.sh, docker.sh, swap.sh and ready.sh, install-Docker-args.sh and install-Docker-docs.sh (adopting an
+                              existing Docs container, rollback, HTTPS handoff). The last two are also downloaded by a saved install-Docker.sh of 4.0,
+                              so only an adoption, which 4.0 cannot do, calls functions of common/
     common/                 — Shared helpers: logging.sh (loaded by apps-install.sh; OneClick*.log with masked secrets,
-                              kept only on failure), check-ports.sh, preserve-docs.sh, swap.sh; a new file here must also be added
-                              to the oci-release.yml upload list and the ci-oci-docker-install.yml path filter
+                              kept only on failure), lib.sh, deb.sh, rpm.sh, docs-db.sh (Docs database, values saved in local.json),
+                              docker.sh (host checks, Docker Desktop, registry login),
+                              deb-repos.sh (MySQL, Node.js, Redis), swap.sh: the same in OneClickInstall-Docs and OneClickInstall-Workspace
+                              (the last two only in the latter), change all the copies; check-ports.sh, mysql.sh (login of the product),
+                              rabbitmq.sh (loopback only), preserve-docs.sh and ready.sh (every installer ends with a wait for the warm-up of
+                              Files) are only here. The DEB and RPM entry scripts load a part inside the function load_part, so a variable
+                              for other parts must not use declare, which keeps it there
   common/                   — Shared packaging: build-services.py/sh, build-linux-package.sh, changelog.sh,
-                              packages-build.sh, plugins-build.sh, offline-self-extracting.sh, systemd/,
-                              product-configuration, product-ssl-setup (installed as apps-configuration / apps-ssl-setup)
+                              packages-build.sh, plugins-build.sh, offline-self-extracting.sh, systemd/, meet-chat-{sources,build}.sh (the meet/chat
+                              packages), product-configuration, product-ssl-setup (installed as apps-configuration / apps-ssl-setup),
+                              meet-chat/ (addresses and paths of the meetings and the chat for the packages and the standalone image; settings.sh
+                              adds the settings they share with the containers)
   win/                      — Windows installer, installation in win/README.md: build/ (PowerShell:
                               build.ps1 runs the stages and holds the small ones, download.ps1, package.ps1, versions.ps1 the component versions;
                               lib/ helpers incl. configure-files.ps1 and build-openresty.ps1, which builds OpenResty from source
@@ -164,7 +186,7 @@ docker compose --env-file .env -f apps.yml -f build/dev/apps.overcome.yml up -d
 
 | Workflow | Purpose |
 |----------|---------|
-| `.gitea/workflows/lint.yml` | Pull request checks, run in Gitea (the workflows of `.github/workflows` run only on the GitHub mirror, Gitea ignores that directory while `.gitea/workflows` exists): syntax and ShellCheck of `install/OneClickInstall`, `install/docker`, `tests` and `.github/scripts` (a warning fails it, common rules in `.shellcheckrc`); `tests/lint/shared-files.sh` compares the files that must stay identical in OneClickInstall-Docs and OneClickInstall-Workspace, its `Shared files` job is red until all three have the same change (compared with their `develop` on GitHub), do not make it a required check |
+| `.gitea/workflows/lint.yml` | Pull request checks, run in Gitea (the workflows of `.github/workflows` run only on the GitHub mirror, Gitea ignores that directory while `.gitea/workflows` exists): syntax and ShellCheck of `install/OneClickInstall`, `install/docker`, `tests` and `.github/scripts` (a warning fails it, common rules in `.shellcheckrc`); `tests/lint/shared-files.sh` compares the files that must stay identical in OneClickInstall-Docs and OneClickInstall-Workspace, its `Shared files` job is red when a file that the pull request changes is not the same in the other repositories on GitHub, in the branch of the same name or in `develop` (other differences are only warnings, unless the pull request changes the script itself): give the branches of one change the same name everywhere, push them all before you open the pull requests, and do not make it a required check |
 | `ci-oci-docker-install.yml` | OneClickInstall Docker tests: install in stack/microservices/standalone modes, smoke tests, container restart, update from the released version, switch microservices → stack → microservices (`Switch-OCI-Docker`: data kept, `docker-utils.sh verify-switch` checks leftover containers and event bus queues that collect events with no consumer); on macOS the `macOS-script-check` job runs `.github/scripts/macos-check/check.sh` against a fake docker (no VM, no containers) |
 | `ci-oci-install.yml` | Linux package install tests |
 | `ci-oci-update.yml` | Update mechanism tests |

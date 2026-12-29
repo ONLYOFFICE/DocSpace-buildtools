@@ -39,7 +39,6 @@
 prepare_docs_install() {
 	PRODUCT_INSTALLED="false"
 	DOCUMENT_SERVER_INSTALLED="false"
-	DS_DEBCONF_PACKAGE=""
 
 	for PACKAGE_NAME in "${package}" "${legacy_product}"; do
 		package_installed "${PACKAGE_NAME}" || continue
@@ -47,15 +46,10 @@ prepare_docs_install() {
 		PRODUCT_INSTALLED="true"
 	done
 
-	for DS_SUFFIX in "" "-de" "-ee"; do
-		PACKAGE_NAME="${package_sysname}-documentserver${DS_SUFFIX}"
-		package_installed "${PACKAGE_NAME}" || continue
-		DS_INSTALLED_PKG_NAME="${PACKAGE_NAME}"
+	if DS_INSTALLED_PKG_NAME=$(installed_docs_package); then
 		echo "${DS_INSTALLED_PKG_NAME} $RES_APP_INSTALLED"
 		DOCUMENT_SERVER_INSTALLED="true"
-		command -v debconf-set-selections >/dev/null 2>&1 && DS_DEBCONF_PACKAGE="${DS_INSTALLED_PKG_NAME}"
-		break
-	done
+	fi
 
 	DS_CONF_FILE="/etc/${package_sysname}/documentserver/nginx/ds.conf"
 	RESUME_DOCS_INSTALL=false
@@ -92,7 +86,7 @@ prepare_docs_install() {
 		touch "${DS_CONF_FILE}.apps.install-pending"
 		if [ "${RESUME_DOCS_INSTALL}" = true ]; then
 			systemctl stop "${product}-*.service" "${legacy_product}-*.service" >/dev/null 2>&1 || true
-			restore_docs_configuration "${DS_CONF_FILE}" "${DS_DEBCONF_PACKAGE}" || exit 1
+			restore_docs_configuration "${DS_CONF_FILE}" "${DS_INSTALLED_PKG_NAME}" || exit 1
 			restore_docs_data_access "${DS_CONF_FILE}" || exit 1
 		fi
 	fi
@@ -102,7 +96,7 @@ finish_docs_install() {
 	local RESULT=$? RESTORE_FAILED=false
 	if [ "${RESULT}" -ne 0 ] && [ "${DOCS_RECONFIGURED}" = true ]; then
 		systemctl stop "${product}-*.service" "${legacy_product}-*.service" >/dev/null 2>&1 || true
-		restore_docs_configuration "${DS_CONF_FILE}" "${DS_DEBCONF_PACKAGE}" || RESTORE_FAILED=true
+		restore_docs_configuration "${DS_CONF_FILE}" "${DS_INSTALLED_PKG_NAME}" || RESTORE_FAILED=true
 		restore_docs_data_access "${DS_CONF_FILE}" || RESTORE_FAILED=true
 		if [ "${RESTORE_FAILED}" = true ]; then
 			echo "Could not restore Docs after the failed Apps installation; original backups have been retained." >&2
@@ -119,10 +113,7 @@ finish_docs_install() {
 allow_docs_selinux_port() {
 	command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled || return 0
 	if ! command -v semanage >/dev/null 2>&1; then
-		if [ -z "${package_manager}" ] || ! {
-			${package_manager} -y install policycoreutils-python-utils || \
-			${package_manager} -y install policycoreutils-python;
-		}; then
+		if ! is_rpm_host || ! ${package_manager} -y install policycoreutils-python-utils; then
 			echo "Error: cannot install semanage to allow Docs port $1 in SELinux." >&2
 			return 1
 		fi
@@ -134,180 +125,225 @@ allow_docs_selinux_port() {
 	fi
 }
 
-prepare_docs_nginx() {
-	local DS_LISTEN_ADDRESS
-	# Move installed Docs off ports needed by Apps, inheriting HTTPS when possible.
-	# Export these settings so package scripts can use them after this function returns.
-	export INHERIT_SSL_DOMAIN="" INHERIT_SSL_CERT="" INHERIT_SSL_KEY="" INHERIT_SSL_INTERNAL_PORTAL=""
-	if [ -n "$DS_INSTALLED_PKG_NAME" ]; then
-		DS_CONF_FILE="/etc/${package_sysname}/documentserver/nginx/ds.conf"
-		DS_BACKUP_FILE="${DS_CONF_FILE}.apps.bak"
-		DS_CURRENT_PORT="$(grep -oP '^\s*listen\s+(\S*:)?\K\d+' "$DS_CONF_FILE" 2>/dev/null | head -1)"
+# Exits when the port that Docs has to move to is taken
+require_free_docs_port() {
+	local USED_PORT
+	USED_PORT=$(get_used_ports "$1") || exit 1
+	[ -n "${USED_PORT}" ] || return 0
+	echo "Cannot move ${DS_INSTALLED_PKG_NAME} to port $1: already in use."
+	echo "$RES_CHECK_PORTS"
+	exit 1
+}
 
-		if { [ "${RESUME_DOCS_INSTALL}" = true ] || ! grep -q ssl_certificate "/etc/openresty/conf.d/${package_sysname}-proxy.conf" 2>/dev/null; } \
-			&& grep -qE '^\s*listen\s+\S*:?443\b.*\bssl\b' "$DS_CONF_FILE" 2>/dev/null; then
-			CANDIDATE_SSL_CERT="$(grep -oP '^\s*ssl_certificate\s+\K[^;]+' "$DS_CONF_FILE" | head -1)"
-			CANDIDATE_SSL_KEY="$(grep -oP '^\s*ssl_certificate_key\s+\K[^;]+' "$DS_CONF_FILE" | head -1)"
-			CANDIDATE_SSL_INTERNAL_PORTAL=""
-			CANDIDATE_SSL_DOMAIN="$(grep -oP '^\s*server_name\s+\K\S+' "$DS_CONF_FILE" | grep -vE '^(_|localhost);?$|^\*\.' | head -1)"
-			CANDIDATE_SSL_DOMAIN="${CANDIDATE_SSL_DOMAIN%;}"
-			# Certificate names: subject CN first, then SAN (certificates from modern CAs have no CN).
-			if [ -z "$CANDIDATE_SSL_DOMAIN" ] && [ -n "$CANDIDATE_SSL_CERT" ]; then
-				CANDIDATE_CERT_NAMES="$({ openssl x509 -noout -subject -in "$CANDIDATE_SSL_CERT" 2>/dev/null | grep -oP 'CN\s*=\s*\K[^,/]+' || true
-					openssl x509 -noout -ext subjectAltName -in "$CANDIDATE_SSL_CERT" 2>/dev/null | grep -oP 'DNS:\K[^, ]+' || true; } | awk '!seen[$0]++')"
-				CANDIDATE_WILDCARD="$(grep -m1 '^\*\.' <<< "$CANDIDATE_CERT_NAMES" || true)"
-				if [ -z "$CANDIDATE_WILDCARD" ]; then
-					CANDIDATE_SSL_DOMAIN="$(head -1 <<< "$CANDIDATE_CERT_NAMES")"
-				else
-					# A wildcard does not tell which host serves Docs and its apex may be absent from DNS: take a covered name that resolves.
-					for CANDIDATE_HOST in "$(hostname -f 2>/dev/null || true)" $(grep -v '^\*\.' <<< "$CANDIDATE_CERT_NAMES"); do
-						[ -n "$CANDIDATE_HOST" ] || continue
-						{ grep -qxF "$CANDIDATE_HOST" <<< "$CANDIDATE_CERT_NAMES" || grep -qxF "*.${CANDIDATE_HOST#*.}" <<< "$CANDIDATE_CERT_NAMES"; } || continue
-						timeout 5 getent hosts "$CANDIDATE_HOST" >/dev/null 2>&1 || continue
-						CANDIDATE_SSL_DOMAIN="$CANDIDATE_HOST"; break
-					done
-					# No usable name: still inherit the certificate, the portal keeps its internal address.
-					if [ -z "$CANDIDATE_SSL_DOMAIN" ]; then
-						CANDIDATE_SSL_DOMAIN="${CANDIDATE_WILDCARD#\*.}"
-						CANDIDATE_SSL_INTERNAL_PORTAL="true"
-					fi
-				fi
-			fi
+# Waits up to 5 seconds until no process listens on the ports, as old nginx workers release them late: wait_for_free_ports <port>...
+wait_for_free_ports() {
+	local DEADLINE=$((SECONDS + 5))
+	while [ -n "$(get_used_ports "$@")" ] && [ "${SECONDS}" -lt "${DEADLINE}" ]; do
+		sleep 0.2
+	done
+}
 
-			# Compare public keys so ECDSA certs work too.
-			if [ -n "$CANDIDATE_SSL_CERT" ] && [ -n "$CANDIDATE_SSL_KEY" ] && [ -n "$CANDIDATE_SSL_DOMAIN" ] \
-				&& [[ "$CANDIDATE_SSL_DOMAIN" =~ ^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$ ]] \
-				&& openssl x509 -noout -in "$CANDIDATE_SSL_CERT" >/dev/null 2>&1 \
-				&& CANDIDATE_SSL_CERT_PUBKEY="$(openssl x509 -noout -pubkey -in "$CANDIDATE_SSL_CERT" 2>/dev/null)" \
-				&& [ -n "$CANDIDATE_SSL_CERT_PUBKEY" ] \
-				&& [ "$CANDIDATE_SSL_CERT_PUBKEY" = "$(openssl pkey -pubout -passin pass: -in "$CANDIDATE_SSL_KEY" 2>/dev/null)" ]; then
-				echo "${DS_INSTALLED_PKG_NAME} is serving HTTPS for ${CANDIDATE_SSL_DOMAIN}; ${product_name} will take over as the HTTPS front end with the same certificate."
-				INHERIT_SSL_CERT="$CANDIDATE_SSL_CERT"; INHERIT_SSL_KEY="$CANDIDATE_SSL_KEY"; INHERIT_SSL_DOMAIN="$CANDIDATE_SSL_DOMAIN"; INHERIT_SSL_INTERNAL_PORTAL="$CANDIDATE_SSL_INTERNAL_PORTAL"
-				[ -z "$INHERIT_SSL_INTERNAL_PORTAL" ] || echo "Note: the host name behind the wildcard certificate cannot be determined, so ${product_name} keeps its internal portal address; run 'apps-ssl-setup -f <domain> <certificate> <key>' afterwards to set the portal domain used in e-mails."
-			else
-				echo "Warning: ${DS_INSTALLED_PKG_NAME} looks HTTPS-configured but its certificate could not be verified; leaving it untouched and installing ${product_name} on plain HTTP (port ${APP_PORT:-80})." >&2
-			fi
-		fi
+# Prints the host name that a certificate is for, or the wildcard when the name behind it cannot be told: certificate_domain <certificate>
+certificate_domain() {
+	local NAMES WILDCARD HOST
+	# The subject CN goes first, then SAN: certificates from modern CAs have no CN.
+	NAMES="$({ openssl x509 -noout -subject -in "$1" 2>/dev/null | grep -oP 'CN\s*=\s*\K[^,/]+' || true
+		openssl x509 -noout -ext subjectAltName -in "$1" 2>/dev/null | grep -oP 'DNS:\K[^, ]+' || true; } | awk '!seen[$0]++')"
+	WILDCARD="$(grep -m1 '^\*\.' <<< "$NAMES" || true)"
+	if [ -z "$WILDCARD" ]; then
+		head -1 <<< "$NAMES"
+		return 0
+	fi
+	# A wildcard does not tell which host serves Docs and its apex may be absent from DNS: take a covered name that resolves.
+	for HOST in "$(hostname -f 2>/dev/null || true)" $(grep -v '^\*\.' <<< "$NAMES"); do
+		[ -n "$HOST" ] || continue
+		{ grep -qxF "$HOST" <<< "$NAMES" || grep -qxF "*.${HOST#*.}" <<< "$NAMES"; } || continue
+		timeout 5 getent hosts "$HOST" >/dev/null 2>&1 || continue
+		echo "$HOST"
+		return 0
+	done
+	echo "$WILDCARD"
+}
 
-		if [ -n "$INHERIT_SSL_DOMAIN" ]; then
-			DS_NEW_PORT="${DS_PORT:-8083}"
-			if ss -H -lnt | awk '{print $4}' | grep -qE ":${DS_NEW_PORT}$"; then
-				echo "Cannot move ${DS_INSTALLED_PKG_NAME} to port ${DS_NEW_PORT}: already in use."
-				echo "$RES_CHECK_PORTS"
-				exit 1
-			fi
-			# Older ss may omit process names; active nginx is enough after cert/key validation.
-			PORT_443_OWNER="$(ss -H -lntp 2>/dev/null | grep -E ':443\s' | grep -oP 'users:\(\("\K[^"]+' | head -1)"
-			if { [ -n "$PORT_443_OWNER" ] && [ "$PORT_443_OWNER" != "nginx" ]; } || { [ -z "$PORT_443_OWNER" ] && ! systemctl is-active --quiet nginx 2>/dev/null; }; then
-				echo "Warning: cannot confirm port 443 is held by ${DS_INSTALLED_PKG_NAME}'s nginx; leaving its HTTPS configuration untouched." >&2
-				INHERIT_SSL_DOMAIN=""; INHERIT_SSL_CERT=""; INHERIT_SSL_KEY=""
-			fi
+# Checks that a certificate and a key belong together; public keys are compared, so ECDSA certificates work too: certificate_matches_key <certificate> <key>
+certificate_matches_key() {
+	local PUBLIC_KEY
+	[ -n "$1" ] && [ -n "$2" ] || return 1
+	PUBLIC_KEY="$(openssl x509 -noout -pubkey -in "$1" 2>/dev/null)" || return 1
+	[ -n "$PUBLIC_KEY" ] && [ "$PUBLIC_KEY" = "$(openssl pkey -pubout -passin pass: -in "$2" 2>/dev/null)" ]
+}
 
-			DS_CONF_TMPL="/etc/${package_sysname}/documentserver/nginx/ds.conf.tmpl"
-			SECURE_LINK_SECRET="$(grep -oP '(?<=secure_link_secret ).*(?=;)' "$DS_CONF_FILE" | head -1)"
-			if [ -n "$INHERIT_SSL_DOMAIN" ] && [ -f "$DS_CONF_TMPL" ] && [ -n "$SECURE_LINK_SECRET" ]; then
-				allow_docs_selinux_port "${DS_NEW_PORT}" || exit 1
-				DOCS_RECONFIGURED=true
-				echo "Switching ${DS_INSTALLED_PKG_NAME} to plain HTTP on 127.0.0.1:${DS_NEW_PORT}; ${product_name} inherits its HTTPS certificate for ${INHERIT_SSL_DOMAIN}."
-				cp -f -- "$DS_CONF_TMPL" "$DS_CONF_FILE"
-				SECURE_LINK_SECRET_ESC="$(printf '%s' "$SECURE_LINK_SECRET" | tr -d '\r\n' | sed 's/^"\(.*\)"$/\1/; s/[\\&|]/\\&/g')"
-				sed -e "s|^[[:space:]]*set[[:space:]]\+\$secure_link_secret[[:space:]]\+.*;|  set \$secure_link_secret \"${SECURE_LINK_SECRET_ESC}\";|" \
-					-e "s|listen 0\.0\.0\.0:80;|listen 127.0.0.1:${DS_NEW_PORT};|" \
-					-e "s|listen \[::\]:80 default_server;|listen [::1]:${DS_NEW_PORT};|" -i "$DS_CONF_FILE"
-				# Avoid IPv6 binds on hosts without ::1.
-				{ [ -f /proc/net/if_inet6 ] && ip -6 addr show lo 2>/dev/null | grep -q '::1'; } || sed -i '/listen \[::1\]:/d' "$DS_CONF_FILE"
+# Sets INHERIT_SSL_* to the certificate and the domain of a Docs that serves HTTPS, so that Apps takes over as the HTTPS front end
+find_docs_certificate() {
+	local CERT KEY DOMAIN INTERNAL_PORTAL=""
+	# The proxy of Apps already has a certificate of its own.
+	[ "${RESUME_DOCS_INSTALL}" = true ] || ! grep -q ssl_certificate "/etc/openresty/conf.d/${package_sysname}-proxy.conf" 2>/dev/null || return 0
+	grep -qE '^\s*listen\s+\S*:?443\b.*\bssl\b' "$DS_CONF_FILE" 2>/dev/null || return 0
 
-				# Guard against template format drift that sed would silently miss.
-				if grep -qE '^\s*listen\s+(0\.0\.0\.0|\[::\]):80\b' "$DS_CONF_FILE"; then
-					echo "Error: ${DS_CONF_TMPL} didn't match the expected format; restoring ${DS_INSTALLED_PKG_NAME}'s HTTPS configuration." >&2
-					cp -f -- "${DS_BACKUP_FILE}" "$DS_CONF_FILE"
-					INHERIT_SSL_DOMAIN=""; INHERIT_SSL_CERT=""; INHERIT_SSL_KEY=""
-				elif command -v nginx >/dev/null 2>&1 && ! nginx -t >/dev/null 2>&1; then
-					echo "Error: generated ${DS_CONF_FILE} failed nginx -t; restoring ${DS_INSTALLED_PKG_NAME}'s HTTPS configuration." >&2
-					cp -f -- "${DS_BACKUP_FILE}" "$DS_CONF_FILE"
-					INHERIT_SSL_DOMAIN=""; INHERIT_SSL_CERT=""; INHERIT_SSL_KEY=""
-				else
-					systemctl restart nginx 2>/dev/null || echo "Warning: failed to restart nginx after switching ${DS_INSTALLED_PKG_NAME} to HTTP; check its status manually." >&2
-					timeout 5 bash -c "while ss -H -lnt | awk '{print \$4}' | grep -qE ':(80|443)\$'; do sleep 0.2; done" || true
-				fi
-			elif [ -n "$INHERIT_SSL_DOMAIN" ]; then
-				echo "Warning: cannot find ${DS_CONF_TMPL} or its secure_link_secret; leaving ${DS_INSTALLED_PKG_NAME}'s HTTPS configuration untouched." >&2
-				INHERIT_SSL_DOMAIN=""; INHERIT_SSL_CERT=""; INHERIT_SSL_KEY=""
-			fi
-		fi
-
-		# Match only ports the final scan would otherwise flag as conflicts.
-		DS_CONFLICT_PORTS=("${PRODUCT_PORTS[@]}" "${DEPENDENCY_PORTS[@]}")
-		if [ -z "$INHERIT_SSL_DOMAIN" ] && [ -n "$DS_CURRENT_PORT" ] && printf '%s\n' "${DS_CONFLICT_PORTS[@]}" | grep -qxF "$DS_CURRENT_PORT"; then
-			DS_NEW_PORT="${DS_PORT:-8083}"
-			if [ "$DS_NEW_PORT" = "$DS_CURRENT_PORT" ]; then
-				echo "Cannot move ${DS_INSTALLED_PKG_NAME} off port ${DS_CURRENT_PORT}: --dsport also resolves to it. Pass a different --dsport."
-				exit 1
-			fi
-			if ss -H -lnt | awk '{print $4}' | grep -qE ":${DS_NEW_PORT}$"; then
-				echo "Cannot move ${DS_INSTALLED_PKG_NAME} to port ${DS_NEW_PORT}: already in use."
-				echo "$RES_CHECK_PORTS"
-				exit 1
-			fi
-			allow_docs_selinux_port "${DS_NEW_PORT}" || exit 1
-			echo "${DS_INSTALLED_PKG_NAME} is using port ${DS_CURRENT_PORT}, required by ${product_name}. Switching it to port ${DS_NEW_PORT}."
-			DOCS_RECONFIGURED=true
-			sed -i -E "s/(^[[:space:]]*listen[[:space:]]+(\S*:)?)${DS_CURRENT_PORT}([[:space:];])/\1${DS_NEW_PORT}\3/" "$DS_CONF_FILE"
-			systemctl restart nginx 2>/dev/null || echo "Warning: failed to restart nginx after moving ${DS_INSTALLED_PKG_NAME} to port ${DS_NEW_PORT}; check its status manually." >&2
-			timeout 5 bash -c "while ss -H -lnt | awk '{print \$4}' | grep -qE ':${DS_CURRENT_PORT}\$'; do sleep 0.2; done" || true
-		fi
-		if [ -n "${DS_DEBCONF_PACKAGE}" ] && [ "${DOCS_RECONFIGURED}" = true ]; then
-			DS_LISTEN_ADDRESS=$(sed -nE 's/^[[:space:]]*listen[[:space:]]+([0-9.]+:[0-9]+)[[:space:];].*/\1/p' "${DS_CONF_FILE}" | head -1)
-			[ -z "${DS_LISTEN_ADDRESS}" ] || printf '%s %s/listenaddress string %s\n' \
-				"${DS_DEBCONF_PACKAGE}" "${DS_COMMON_NAME:-onlyoffice}" "${DS_LISTEN_ADDRESS}" | debconf-set-selections || exit 1
-		fi
+	CERT="$(grep -oP '^\s*ssl_certificate\s+\K[^;]+' "$DS_CONF_FILE" | head -1)"
+	KEY="$(grep -oP '^\s*ssl_certificate_key\s+\K[^;]+' "$DS_CONF_FILE" | head -1)"
+	DOMAIN="$(grep -oP '^\s*server_name\s+\K\S+' "$DS_CONF_FILE" | grep -vE '^(_|localhost);?$|^\*\.' | head -1)"
+	DOMAIN="${DOMAIN%;}"
+	[ -n "$DOMAIN" ] || [ -z "$CERT" ] || DOMAIN="$(certificate_domain "$CERT")"
+	if [[ "$DOMAIN" == \*.* ]]; then
+		# No usable name: still inherit the certificate, the portal keeps its internal address.
+		DOMAIN="${DOMAIN#\*.}"
+		INTERNAL_PORTAL="true"
 	fi
 
-	# Clear nginx defaults left by interrupted installs before scanning ports.
+	if ! [[ "$DOMAIN" =~ ^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$ ]] || ! certificate_matches_key "$CERT" "$KEY"; then
+		warn "${DS_INSTALLED_PKG_NAME} looks HTTPS-configured but its certificate could not be verified; leaving it untouched and installing ${product_name} on plain HTTP (port ${APP_PORT:-80})."
+		return 0
+	fi
+	echo "${DS_INSTALLED_PKG_NAME} is serving HTTPS for ${DOMAIN}; ${product_name} will take over as the HTTPS front end with the same certificate."
+	INHERIT_SSL_CERT="$CERT" INHERIT_SSL_KEY="$KEY" INHERIT_SSL_DOMAIN="$DOMAIN" INHERIT_SSL_INTERNAL_PORTAL="$INTERNAL_PORTAL"
+	[ -z "$INTERNAL_PORTAL" ] || echo "Note: the host name behind the wildcard certificate cannot be determined, so ${product_name} keeps its internal portal address; run 'apps-ssl-setup -f <domain> <certificate> <key>' afterwards to set the portal domain used in e-mails."
+}
+
+# Leaves the HTTPS configuration of Docs as it is, so Apps gets no certificate
+drop_docs_certificate() {
+	INHERIT_SSL_DOMAIN="" INHERIT_SSL_CERT="" INHERIT_SSL_KEY="" INHERIT_SSL_INTERNAL_PORTAL=""
+}
+
+# Moves Docs to plain HTTP on a loopback port, because Apps serves HTTPS with its certificate now
+switch_docs_to_http() {
+	local NEW_PORT="${DS_PORT:-8083}" CONF_TEMPLATE="${DS_CONF_FILE}.tmpl" PORT_443_OWNER SECURE_LINK_SECRET CONFIG_ERROR=""
+	require_free_docs_port "$NEW_PORT"
+	# Older ss may omit process names; active nginx is enough after cert/key validation.
+	PORT_443_OWNER="$(ss -H -lntp 2>/dev/null | grep -E ':443\s' | grep -oP 'users:\(\("\K[^"]+' | head -1)"
+	if { [ -n "$PORT_443_OWNER" ] && [ "$PORT_443_OWNER" != "nginx" ]; } || { [ -z "$PORT_443_OWNER" ] && ! systemctl is-active --quiet nginx 2>/dev/null; }; then
+		warn "cannot confirm port 443 is held by ${DS_INSTALLED_PKG_NAME}'s nginx; leaving its HTTPS configuration untouched."
+		drop_docs_certificate
+		return 0
+	fi
+	SECURE_LINK_SECRET="$(grep -oP '(?<=secure_link_secret ).*(?=;)' "$DS_CONF_FILE" | head -1)"
+	if [ ! -f "$CONF_TEMPLATE" ] || [ -z "$SECURE_LINK_SECRET" ]; then
+		warn "cannot find ${CONF_TEMPLATE} or its secure_link_secret; leaving ${DS_INSTALLED_PKG_NAME}'s HTTPS configuration untouched."
+		drop_docs_certificate
+		return 0
+	fi
+
+	allow_docs_selinux_port "$NEW_PORT" || exit 1
+	DOCS_RECONFIGURED=true
+	echo "Switching ${DS_INSTALLED_PKG_NAME} to plain HTTP on 127.0.0.1:${NEW_PORT}; ${product_name} inherits its HTTPS certificate for ${INHERIT_SSL_DOMAIN}."
+	cp -f -- "$CONF_TEMPLATE" "$DS_CONF_FILE"
+	SECURE_LINK_SECRET="$(printf '%s' "$SECURE_LINK_SECRET" | tr -d '\r\n' | sed 's/^"\(.*\)"$/\1/; s/[\\&|]/\\&/g')"
+	sed -e "s|^[[:space:]]*set[[:space:]]\+\$secure_link_secret[[:space:]]\+.*;|  set \$secure_link_secret \"${SECURE_LINK_SECRET}\";|" \
+		-e "s|listen 0\.0\.0\.0:80;|listen 127.0.0.1:${NEW_PORT};|" \
+		-e "s|listen \[::\]:80 default_server;|listen [::1]:${NEW_PORT};|" -i "$DS_CONF_FILE"
+	# Avoid IPv6 binds on hosts without ::1.
+	{ [ -f /proc/net/if_inet6 ] && ip -6 addr show lo 2>/dev/null | grep -q '::1'; } || sed -i '/listen \[::1\]:/d' "$DS_CONF_FILE"
+
+	# Guard against template format drift that sed would silently miss.
+	if grep -qE '^\s*listen\s+(0\.0\.0\.0|\[::\]):80\b' "$DS_CONF_FILE"; then
+		CONFIG_ERROR="${CONF_TEMPLATE} didn't match the expected format"
+	elif command -v nginx >/dev/null 2>&1 && ! nginx -t >/dev/null 2>&1; then
+		CONFIG_ERROR="generated ${DS_CONF_FILE} failed nginx -t"
+	fi
+	if [ -n "$CONFIG_ERROR" ]; then
+		echo "Error: ${CONFIG_ERROR}; restoring ${DS_INSTALLED_PKG_NAME}'s HTTPS configuration." >&2
+		cp -f -- "${DS_CONF_FILE}.apps.bak" "$DS_CONF_FILE"
+		drop_docs_certificate
+		return 0
+	fi
+	systemctl restart nginx 2>/dev/null || warn "failed to restart nginx after switching ${DS_INSTALLED_PKG_NAME} to HTTP; check its status manually."
+	wait_for_free_ports 80 443
+}
+
+# Moves Docs to another port when Apps needs the current one
+move_docs_off_required_port() {
+	local CURRENT_PORT NEW_PORT="${DS_PORT:-8083}"
+	CURRENT_PORT="$(grep -oP '^\s*listen\s+(\S*:)?\K\d+' "$DS_CONF_FILE" 2>/dev/null | head -1)"
+	# Only the ports that check_ports would report as busy.
+	[ -n "$CURRENT_PORT" ] && printf '%s\n' "${PRODUCT_PORTS[@]}" "${DEPENDENCY_PORTS[@]}" | grep -qxF "$CURRENT_PORT" || return 0
+
+	[ "$NEW_PORT" != "$CURRENT_PORT" ] || die "cannot move ${DS_INSTALLED_PKG_NAME} off port ${CURRENT_PORT}: DS_PORT is set to the same port. Set the DS_PORT environment variable to another port."
+	require_free_docs_port "$NEW_PORT"
+	allow_docs_selinux_port "$NEW_PORT" || exit 1
+	echo "${DS_INSTALLED_PKG_NAME} is using port ${CURRENT_PORT}, required by ${product_name}. Switching it to port ${NEW_PORT}."
+	DOCS_RECONFIGURED=true
+	sed -i -E "s/(^[[:space:]]*listen[[:space:]]+(\S*:)?)${CURRENT_PORT}([[:space:];])/\1${NEW_PORT}\3/" "$DS_CONF_FILE"
+	systemctl restart nginx 2>/dev/null || warn "failed to restart nginx after moving ${DS_INSTALLED_PKG_NAME} to port ${NEW_PORT}; check its status manually."
+	wait_for_free_ports "$CURRENT_PORT"
+}
+
+# Prints the IPv4 address with the port that a Docs configuration listens on: docs_listen_address <config>
+docs_listen_address() {
+	sed -nE 's/^[[:space:]]*listen[[:space:]]+([0-9.]+:[0-9]+)[[:space:];].*/\1/p' "$1" | head -1
+}
+
+# Keeps the new address in the answers of the Docs package, which its next update applies
+save_docs_listen_address() {
+	local LISTEN_ADDRESS
+	! is_rpm_host && [ "${DOCS_RECONFIGURED}" = true ] || return 0
+	LISTEN_ADDRESS=$(docs_listen_address "${DS_CONF_FILE}")
+	[ -z "${LISTEN_ADDRESS}" ] || set_debconf "${DS_INSTALLED_PKG_NAME}" "${DS_COMMON_NAME:-onlyoffice}/listenaddress" string "${LISTEN_ADDRESS}" || exit 1
+}
+
+# The default sites of nginx, as <name in the backup file>:<file>
+NGINX_DEFAULT_CONFIGS=(main:/etc/nginx/nginx.conf site:/etc/nginx/sites-enabled/default default:/etc/nginx/conf.d/default.conf)
+
+# Saves the default sites of nginx, which restore_docs_configuration puts back
+save_nginx_defaults() {
+	local NGINX_CONFIG NGINX_FILE BACKUP_FILE
+	for NGINX_CONFIG in "${NGINX_DEFAULT_CONFIGS[@]}"; do
+		NGINX_FILE="${NGINX_CONFIG#*:}"
+		[ -e "${NGINX_FILE}" ] || continue
+		[[ "${NGINX_CONFIG}" != main:* ]] || grep -q "server {" "${NGINX_FILE}" || continue
+		BACKUP_FILE="${DS_CONF_FILE}.apps.nginx-${NGINX_CONFIG%%:*}.bak"
+		if [ ! -e "${BACKUP_FILE}" ] && [ ! -L "${BACKUP_FILE}" ]; then
+			cp -a -- "${NGINX_FILE}" "${BACKUP_FILE}.tmp"
+			mv -f -- "${BACKUP_FILE}.tmp" "${BACKUP_FILE}"
+		fi
+	done
+}
+
+# Removes the default server block from nginx.conf without dropping the include of conf.d (Bug 81918)
+remove_nginx_default_server() {
+	awk '/^[[:space:]]*server[[:space:]]*\{/&&!done{done=1;d=1;next}d{d+=gsub(/\{/,"{")-gsub(/\}/,"}");if(d<=0)d=0;next}1' \
+		/etc/nginx/nginx.conf > /etc/nginx/nginx.conf.tmp && mv -f /etc/nginx/nginx.conf.tmp /etc/nginx/nginx.conf
+}
+
+# Takes a default site away, for a preserved Docs save_nginx_defaults has its copy: disable_nginx_site <file> <new name>
+disable_nginx_site() {
+	[ -e "$1" ] || return 0
 	if [ -n "${DS_INSTALLED_PKG_NAME:-}" ]; then
-		for NGINX_CONFIG in main:/etc/nginx/nginx.conf site:/etc/nginx/sites-enabled/default default:/etc/nginx/conf.d/default.conf; do
-			NGINX_FILE="${NGINX_CONFIG#*:}"
-			[ -e "${NGINX_FILE}" ] || continue
-			[[ "${NGINX_CONFIG}" != main:* ]] || grep -q "server {" "${NGINX_FILE}" || continue
-			DS_NGINX_BACKUP="${DS_CONF_FILE}.apps.nginx-${NGINX_CONFIG%%:*}.bak"
-			if [ ! -e "${DS_NGINX_BACKUP}" ] && [ ! -L "${DS_NGINX_BACKUP}" ]; then
-				cp -a -- "${NGINX_FILE}" "${DS_NGINX_BACKUP}.tmp"
-				mv -f -- "${DS_NGINX_BACKUP}.tmp" "${DS_NGINX_BACKUP}"
-			fi
-		done
+		rm -f -- "$1"
+	else
+		mv -f "$1" "$2"
 	fi
-	NGINX_DEFAULT_SITE_DISABLED="false"
-	if [ -e /etc/nginx/sites-enabled/default ]; then
-		DOCS_RECONFIGURED=true
-		if [ -n "${DS_INSTALLED_PKG_NAME:-}" ]; then
-			rm -f -- /etc/nginx/sites-enabled/default
-		else
-			mv -f /etc/nginx/sites-enabled/default /etc/nginx/sites-available/default.disabled
-		fi
-		NGINX_DEFAULT_SITE_DISABLED="true"
-	fi
-	if [ -f /etc/nginx/nginx.conf ] && grep -q "server {" /etc/nginx/nginx.conf; then
-		DOCS_RECONFIGURED=true
+}
+
+# Frees port 80 from the default sites of nginx, which an interrupted installation leaves too
+disable_nginx_defaults() {
+	[ -e /etc/nginx/sites-enabled/default ] || [ -e /etc/nginx/conf.d/default.conf ] || grep -qs "server {" /etc/nginx/nginx.conf || return 0
+	DOCS_RECONFIGURED=true
+	disable_nginx_site /etc/nginx/sites-enabled/default /etc/nginx/sites-available/default.disabled
+	if grep -qs "server {" /etc/nginx/nginx.conf; then
 		[ -n "${DS_INSTALLED_PKG_NAME:-}" ] || [ -f /etc/nginx/nginx.conf.bak ] || cp -f /etc/nginx/nginx.conf /etc/nginx/nginx.conf.bak
-		awk '/^[[:space:]]*server[[:space:]]*\{/&&!done{done=1;d=1;next}d{d+=gsub(/\{/,"{")-gsub(/\}/,"}");if(d<=0)d=0;next}1' \
-			/etc/nginx/nginx.conf > /etc/nginx/nginx.conf.tmp && mv -f /etc/nginx/nginx.conf.tmp /etc/nginx/nginx.conf
-		NGINX_DEFAULT_SITE_DISABLED="true"
+		remove_nginx_default_server
 	fi
-	if [ -e /etc/nginx/conf.d/default.conf ]; then
-		DOCS_RECONFIGURED=true
-		if [ -n "${DS_INSTALLED_PKG_NAME:-}" ]; then
-			rm -f -- /etc/nginx/conf.d/default.conf
-		else
-			mv -f /etc/nginx/conf.d/default.conf /etc/nginx/conf.d/default.conf.disabled
-		fi
-		NGINX_DEFAULT_SITE_DISABLED="true"
+	disable_nginx_site /etc/nginx/conf.d/default.conf /etc/nginx/conf.d/default.conf.disabled
+
+	echo "Note: nginx default site disabled to free port ${APP_PORT:-80}."
+	if systemctl is-active --quiet nginx 2>/dev/null; then
+		systemctl reload nginx 2>/dev/null || warn "failed to reload nginx after disabling its default site; check its status manually."
 	fi
-	if [ "$NGINX_DEFAULT_SITE_DISABLED" = "true" ]; then
-		echo "Note: nginx default site disabled to free port ${APP_PORT:-80}."
-		systemctl is-active --quiet nginx 2>/dev/null && { systemctl reload nginx 2>/dev/null || echo "Warning: failed to reload nginx after disabling its default site; check its status manually." >&2; }
-		# Let old nginx workers release the socket before the port scan.
-		timeout 5 bash -c "while ss -H -lnt | awk '{print \$4}' | grep -qE ':${APP_PORT:-80}\$'; do sleep 0.2; done" || true
+	wait_for_free_ports "${APP_PORT:-80}"
+}
+
+# Moves the installed Docs off the ports that Apps needs before check_ports looks at them; Apps inherits its HTTPS certificate when possible
+prepare_docs_nginx() {
+	# Exported, so that the package scripts get these settings too.
+	export INHERIT_SSL_DOMAIN="" INHERIT_SSL_CERT="" INHERIT_SSL_KEY="" INHERIT_SSL_INTERNAL_PORTAL=""
+	if [ -n "${DS_INSTALLED_PKG_NAME:-}" ]; then
+		find_docs_certificate
+		[ -z "$INHERIT_SSL_DOMAIN" ] || switch_docs_to_http
+		[ -n "$INHERIT_SSL_DOMAIN" ] || move_docs_off_required_port
+		save_docs_listen_address
+		save_nginx_defaults
 	fi
+	disable_nginx_defaults
 }
 
 restore_docs_configuration() (
@@ -378,10 +414,10 @@ restore_docs_configuration() (
         echo "Cannot keep Docs automatically: no original configuration was saved and the current configuration is not a standard HTTP setup." >&2
         exit 1
     fi
-    DS_LISTEN_ADDRESS=$(sed -nE 's/^[[:space:]]*listen[[:space:]]+([0-9.]+:[0-9]+)[[:space:];].*/\1/p' "${WORK}/standalone.conf" | head -1)
+    DS_LISTEN_ADDRESS=$(docs_listen_address "${WORK}/standalone.conf")
     SOURCES+=("${WORK}/standalone.conf")
 
-    for NGINX_CONFIG in main:/etc/nginx/nginx.conf site:/etc/nginx/sites-enabled/default default:/etc/nginx/conf.d/default.conf; do
+    for NGINX_CONFIG in "${NGINX_DEFAULT_CONFIGS[@]}"; do
         DS_BACKUP_FILE="${DS_CONF_FILE}.apps.nginx-${NGINX_CONFIG%%:*}.bak"
         if [ -e "${DS_BACKUP_FILE}" ] || [ -L "${DS_BACKUP_FILE}" ]; then
             TARGETS+=("${NGINX_CONFIG#*:}")
@@ -454,7 +490,7 @@ restore_docs_configuration() (
         ENABLEMENT_CHANGED=true
         systemctl disable openresty || exit 1
     fi
-    if [ -n "${DS_LISTEN_ADDRESS}" ] && [ -n "${DEBCONF_PACKAGE}" ]; then
+    if [ -n "${DS_LISTEN_ADDRESS}" ] && ! is_rpm_host; then
         printf 'SET %s/listenaddress %s\n' "${DS_COMMON_NAME:-onlyoffice}" "${DS_LISTEN_ADDRESS}" \
             | debconf-communicate "${DEBCONF_PACKAGE}" >/dev/null || exit 1
     fi
@@ -484,25 +520,12 @@ restore_docs_data_access() {
     fi
 }
 
-# Prints a value (dot path) from the config of a Docs installed on this host before; apt-get remove leaves local.json in place, rpm -e renames it to local.json.rpmsave; node is an Apps prerequisite
-get_saved_config_value() {
-	local CONFIG_FILE SAVED_VALUE
-	for CONFIG_FILE in "/etc/${package_sysname}/documentserver/local.json" "/etc/${package_sysname}/documentserver/local.json.rpmsave"; do
-		[ -f "${CONFIG_FILE}" ] || continue
-		SAVED_VALUE=$(CONFIG_FILE="${CONFIG_FILE}" VALUE_PATH="$1" node -e 'let value = JSON.parse(require("fs").readFileSync(process.env.CONFIG_FILE, "utf8")); for (const key of process.env.VALUE_PATH.split(".")) value = value == null ? undefined : value[key]; if (typeof value === "string") process.stdout.write(value)' 2>/dev/null) || true
-		if [ -n "${SAVED_VALUE}" ]; then
-			printf '%s\n' "${SAVED_VALUE}"
-			return 0
-		fi
-	done
-}
-
 # Prints the installed packages that own a file; dpkg may list a usr-merged file under the other path, and a replaced program shows as "(deleted)"
 docs_file_owner() {
 	local FILE_PATH="${1% (deleted)}" CANDIDATE OWNERS
 	[ -n "${FILE_PATH}" ] || return 1
 	for CANDIDATE in "${FILE_PATH}" "${FILE_PATH#/usr}" "/usr${FILE_PATH}"; do
-		if [ "${DOCS_PACKAGE_FORMAT}" = deb ]; then
+		if ! is_rpm_host; then
 			OWNERS=$(dpkg-query -S "${CANDIDATE}" 2>/dev/null | grep -v '^diversion ' | sed 's/: .*//' | tr ',' '\n' | sed 's/^ *//') || true
 		else
 			# rpm prints "not owned" to stdout, so only a successful query is used
@@ -535,29 +558,16 @@ docs_config_value() {
 	done
 }
 
-# A host is local when it is empty, a Unix socket path, or resolves to a loopback or local address
-docs_host_is_local() {
-	local ADDRESSES
-	case "${1:-localhost}" in
-		/*|localhost|localhost.*|127.*|::1|0.0.0.0|"$(hostname)"|"$(hostname -f 2>/dev/null)") return 0 ;;
-	esac
-	ADDRESSES=$(getent ahosts "$1" 2>/dev/null | awk '{print $1}' | sort -u)
-	[ -n "${ADDRESSES}" ] || ADDRESSES=$1
-	grep -qE '^(127\.|::1$)' <<< "${ADDRESSES}" && return 0
-	ip -o addr show 2>/dev/null | awk '{split($4, address, "/"); print address[1]}' | grep -qxF -f <(printf '%s\n' "${ADDRESSES}")
-}
-
 # Prints the packages that the preserved Docs runs on, worked out again on every run, so packages Apps installed itself (Node.js, MySQL, ffmpeg) are never frozen:
 # the Docs package, its direct dependencies that run a service (nginx) and the local servers its configuration points at, each with its source siblings
 docs_runtime_packages() {
 	local DS_PACKAGE="${DS_INSTALLED_PKG_NAME:-}" DOCS_CONFIG_DIR="/etc/${package_sysname}/documentserver" DOCS_JSON_BIN="/var/www/${package_sysname}/documentserver/npm/json"
-	local DOCS_PACKAGE_FORMAT=rpm DOCS_PACKAGE_SOURCES DEPENDENCIES=() GROUP=() SERVICE_PACKAGES=() ENDPOINTS=() LISTENERS DEPENDENCY PACKAGE_NAME UNIT MAIN_PID
+	local DOCS_PACKAGE_SOURCES DEPENDENCIES=() GROUP=() SERVICE_PACKAGES=() ENDPOINTS=() LISTENERS DEPENDENCY PACKAGE_NAME UNIT MAIN_PID
 	local ENDPOINT HOST PORT DEFAULT_PORT PID PIDS OWNERS SQL_TYPE QUEUE_URL
 	[ -n "${DS_PACKAGE}" ] && [ -x "${DOCS_JSON_BIN}" ] || return 1
-	command -v dpkg-query >/dev/null 2>&1 && dpkg-query -W "${DS_PACKAGE}" >/dev/null 2>&1 && DOCS_PACKAGE_FORMAT=deb
 	LISTENERS=$(ss -Hltnp 2>/dev/null) || return 1
 	# Installed packages with their sources, read once
-	if [ "${DOCS_PACKAGE_FORMAT}" = deb ]; then
+	if ! is_rpm_host; then
 		DOCS_PACKAGE_SOURCES=$(dpkg-query -W -f='${db:Status-Status}\t${binary:Package}\t${source:Package}\n' | awk -F'\t' -v OFS='\t' '$1 == "installed" {print $2, $3}')
 	else
 		DOCS_PACKAGE_SOURCES=$(rpm -qa --qf '%{NAME}\t%{SOURCERPM}\n') || return 1
@@ -566,7 +576,7 @@ docs_runtime_packages() {
 	grep -q "^${DS_PACKAGE}"$'\t' <<< "${DOCS_PACKAGE_SOURCES}" || return 1
 
 	# Direct dependencies of Docs as installed; of the alternatives (postgresql-client | mysql-client) only the first installed one counts
-	if [ "${DOCS_PACKAGE_FORMAT}" = deb ]; then
+	if ! is_rpm_host; then
 		mapfile -t DEPENDENCIES < <(dpkg-query -W -f='${Depends},${Pre-Depends}\n' "${DS_PACKAGE}" | tr ',' '\n' | sed -E 's/\([^)]*\)//g; s/:[a-z0-9-]+//g; s/[[:space:]]//g' | grep . \
 			| awk -F'\t' 'NR == FNR {name = $2; sub(/:.*/, "", name); installed[name] = $2; n = split($3, provides, /, */); for (i = 1; i <= n; i++) {sub(/ .*/, "", provides[i]); if (!(provides[i] in provider)) provider[provides[i]] = $2}; next}
 				{n = split($0, alternatives, "|"); for (i = 1; i <= n; i++) {if (alternatives[i] in installed) {print installed[alternatives[i]]; break} if (alternatives[i] in provider) {print provider[alternatives[i]]; break}}}' \
@@ -586,7 +596,7 @@ docs_runtime_packages() {
 					SERVICE_PACKAGES+=("${GROUP[@]}")
 					continue 3
 				fi
-			done < <({ if [ "${DOCS_PACKAGE_FORMAT}" = deb ]; then dpkg-query -L "${PACKAGE_NAME}"; else rpm -ql "${PACKAGE_NAME}"; fi; } 2>/dev/null \
+			done < <({ if is_rpm_host; then rpm -ql "${PACKAGE_NAME}"; else dpkg-query -L "${PACKAGE_NAME}"; fi; } 2>/dev/null \
 				| sed -n 's|^.*/systemd/system/\([^/@]*\.service\)$|\1|p')
 		done
 	done
@@ -646,4 +656,47 @@ docs_runtime_packages() {
 	done
 
 	printf '%s\n' "${DS_PACKAGE}" "${SERVICE_PACKAGES[@]}" | grep . | docs_source_siblings | sort -u
+}
+
+# Prints every installed server that Docs can use with its dependencies, for a host where docs_runtime_packages cannot tell the right ones
+docs_related_packages() {
+	local PACKAGES DEPENDENCIES
+	if is_rpm_host; then
+		mapfile -t PACKAGES < <(rpm -qa --qf '%{NAME}\n' \
+			| grep -E "^${package_sysname}-documentserver(-de|-ee)?$|^(nginx|mysql|postgresql|redis|valkey|rabbitmq|erlang)(-|$)")
+	else
+		mapfile -t PACKAGES < <(dpkg-query -W -f='${db:Status-Status}\t${binary:Package}\n' | awk '$1 == "installed" {print $2}' \
+			| grep -E "^${package_sysname}-documentserver(-de|-ee)?(:|$)|^percona-server-(server|client|common)(:|$)|^(nginx|mysql|postgresql|redis|valkey|rabbitmq|erlang)(-|:|$)")
+	fi
+	[ "${#PACKAGES[@]}" -gt 0 ] || return 1
+
+	if ! is_rpm_host; then
+		DEPENDENCIES=$(apt-cache depends --installed --recurse --no-recommends --no-suggests \
+			--no-conflicts --no-breaks --no-replaces --no-enhances "${PACKAGES[@]}") || return 1
+		DEPENDENCIES=$(awk '/^[^[:space:]<]/ {print $1}' <<< "${DEPENDENCIES}")
+	# DNF 4 and 5 use different options for resolving installed dependencies.
+	elif dnf repoquery --help | grep -q -- --providers-of; then
+		DEPENDENCIES=$(dnf -q --disablerepo='*' repoquery --installed --providers-of=requires --recursive --qf '%{name}' "${PACKAGES[@]}") || return 1
+	else
+		DEPENDENCIES=$(dnf -q --disablerepo='*' repoquery --installed --requires --resolve --recursive --qf '%{name}' "${PACKAGES[@]}") || return 1
+	fi
+	printf '%s\n' "${PACKAGES[@]}" "${DEPENDENCIES}" | grep . | sort -u
+}
+
+# Sets PRESERVE_DOCS to true on a host that had Docs before Apps, and DOCS_RUNTIME_PACKAGES to the packages that must keep their versions there
+detect_preserved_docs() {
+	local PACKAGE_LIST
+	PRESERVE_DOCS=false
+	DOCS_RUNTIME_PACKAGES=()
+	[ -f "${DS_CONF_FILE}.apps.bak" ] || [ -f "${DS_CONF_FILE}.ssl.bak" ] || return 0
+	PRESERVE_DOCS=true
+
+	# Only what Docs runs on now is kept, so packages Apps installed itself (Node.js, MySQL, ffmpeg) are still upgraded
+	PACKAGE_LIST=$(docs_runtime_packages) || PACKAGE_LIST=""
+	if [ -z "${PACKAGE_LIST}" ]; then
+		warn "the packages Docs runs on could not be determined, so every installed Docs-related server and its dependencies are kept."
+		PACKAGE_LIST=$(docs_related_packages) || die "cannot preserve Docs dependencies: no matching installed packages found. Check the saved Docs state before retrying."
+	fi
+	mapfile -t DOCS_RUNTIME_PACKAGES <<< "${PACKAGE_LIST}"
+	echo "Docs packages kept at their installed versions: ${DOCS_RUNTIME_PACKAGES[*]}"
 }

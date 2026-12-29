@@ -1,0 +1,12 @@
+#!/bin/sh
+#
+# see: dh_installdeb(1)
+
+set -e
+
+#DEBHELPER#
+
+# Its routes are configuration files: they stay until the purge and are gone only after a reload
+if [ "$1" = purge ]; then
+	systemctl reload openresty >/dev/null 2>&1 || true
+fi

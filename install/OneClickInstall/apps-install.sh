@@ -48,7 +48,7 @@ FILE_NAME="$(basename "$0")"
 ENABLE_LOGGING="true"
 
 require_value() {
-    [ -n "${2-}" ] || { echo "Error: Missing value for ${1}" >&2; exit 1; }
+    [ -n "${2-}" ] || { echo "Error: Missing value for ${1%%=*}" >&2; exit 1; }
 }
 
 USER_SET_INSTALLATION_TYPE="false"
@@ -226,6 +226,9 @@ if [ "$LOCAL_SCRIPTS" != "true" ]; then
     curl -fsSLO --retry 3 --retry-delay 2 "${DOWNLOAD_URL_PREFIX}/${SCRIPT_NAME}" || { echo "Failed to download ${SCRIPT_NAME}" >&2; exit 1; }
     bash -n "${SCRIPT_NAME}" || { echo "Downloaded ${SCRIPT_NAME} has invalid Bash syntax" >&2; exit 1; }
 fi
+
+# The values of these parameters are masked in the log
+LOG_SECRET_PARAMETERS="-p --password -mysqlrp --mysqlrootpassword -mysqlp --mysqlpassword -mk --machinekey -js --jwtsecret -rdspass --redispassword -rbtpass --rabbitmqpassword -dp --dashboardspassword"
 
 # The log is optional: when the logging helpers cannot be loaded, the installation runs without it
 if [ "$ENABLE_LOGGING" = "true" ]; then

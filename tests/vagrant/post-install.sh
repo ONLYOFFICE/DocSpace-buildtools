@@ -18,6 +18,7 @@ healthcheck_systemd_services() {
   local FAILED=0
   for service in "${SERVICES_SYSTEMD[@]}"; do
     [[ "$service" == *migration* ]] && continue;
+    [[ "$service" =~ ^apps-(chat|meet-.*)\.service$ ]] && ! service_exists "$service" && continue # Optional packages, the installer does not install them
     if systemctl is-active --quiet "${service}"; then
       echo "${COLOR_GREEN}[OK] Service ${service} is running${COLOR_RESET}"
     else

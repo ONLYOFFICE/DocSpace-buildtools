@@ -38,123 +38,20 @@
 
 set -e
 
-command_exists () {
-	type "$1" &> /dev/null;
-}
+# The entry scripts of earlier releases do not load all the shared helpers
+declare -F limit_rabbitmq_to_loopback >/dev/null || { echo "Error: a new version of the installer was released, download it again and start it" >&2; exit 1; }
 
-# Prevent package auto-updates.
-hold_package_version() {
-	local pkg dependency i pkgs=("dotnet-*" "aspnetcore-*" opensearch redis-server rabbitmq-server opensearch-dashboards fluent-bit)
-	if [ "${PRESERVE_DOCS}" = true ]; then
-		# Leave the holds and update policy of Docs dependencies unchanged.
-		for i in "${!pkgs[@]}"; do
-			for dependency in "${DOCS_RUNTIME_PACKAGES[@]}"; do
-				# shellcheck disable=SC2053 # Unquoted on purpose: pkgs entries are glob patterns.
-				if [[ "${dependency%%:*}" == ${pkgs[i]} ]]; then
-					unset 'pkgs[i]'
-					break
-				fi
-			done
-		done
-	fi
-	for pkg in "${pkgs[@]}"; do
-		command -v apt-mark >/dev/null 2>&1 && apt-mark showhold | grep -q "^$pkg" && apt-mark unhold "$pkg"
-	done
-
-	UNATTENDED_UPGRADES_FILE="/etc/apt/apt.conf.d/50unattended-upgrades"
-	if [ -f ${UNATTENDED_UPGRADES_FILE} ] && grep -q "Package-Blacklist" ${UNATTENDED_UPGRADES_FILE}; then
-		for pkg in "${pkgs[@]}"; do
-			if ! grep -q "$pkg" ${UNATTENDED_UPGRADES_FILE}; then
-				sed -i "/Package-Blacklist/a \\\t\"$pkg\";" ${UNATTENDED_UPGRADES_FILE}
-			fi
-		done
-
-		if systemctl list-units --type=service --state=running | grep -q "unattended-upgrades"; then
-			systemctl restart unattended-upgrades
-		fi
-	fi
-}
-
-check_hardware () {
-	local DISK_REQUIREMENTS=40960
-	local MEMORY_REQUIREMENTS=8000
-	local CORE_REQUIREMENTS=4
-
-	AVAILABLE_DISK_SPACE=$(df -Pm / | awk 'NR == 2 { print $4 }')
-	TOTAL_MEMORY=$(free --mega | awk '/^Mem:/ { print $2 }')
-	CPU_CORES_NUMBER=$(nproc --all)
-
-	local requirements_not_met=""
-
-	if (( AVAILABLE_DISK_SPACE < DISK_REQUIREMENTS )); then
-		requirements_not_met="${requirements_not_met}\n  - at least ${DISK_REQUIREMENTS} MB of free disk space (available: ${AVAILABLE_DISK_SPACE} MB)"
-	fi
-
-	if (( TOTAL_MEMORY < MEMORY_REQUIREMENTS )); then
-		requirements_not_met="${requirements_not_met}\n  - at least ${MEMORY_REQUIREMENTS} MB of RAM (available: ${TOTAL_MEMORY} MB)"
-	fi
-
-	if (( CPU_CORES_NUMBER < CORE_REQUIREMENTS )); then
-		requirements_not_met="${requirements_not_met}\n  - a CPU with at least ${CORE_REQUIREMENTS} cores (available: ${CPU_CORES_NUMBER})"
-	fi
-
-	if [ -n "${requirements_not_met}" ]; then
-		printf "Minimal requirements are not met, your system needs:%b\n\n" "${requirements_not_met}"
-
-		# Without a terminal or in non-interactive mode there is nobody to ask
-		if [ "${NON_INTERACTIVE:-false}" = "true" ] || [ ! -t 0 ]; then
-			echo "To skip this check, use the --skiphardwarecheck true parameter"
-			exit 1
-		fi
-
-		read -r -p "Continue installation anyway? (y/N): " CONTINUE_CHOICE
-		[[ "${CONTINUE_CHOICE,,}" =~ ^(y|yes)$ ]] || exit 1
-	fi
-}
-
-if [ "$SKIP_HARDWARE_CHECK" != "true" ]; then
-	check_hardware
-fi
+check_hardware 40960 8000 4
 
 ARCH="$(dpkg --print-architecture)"
-if [[ "$ARCH" != "amd64" && "$ARCH" != "arm64" ]]; then
-    echo "${product_name} doesn't support architecture '$ARCH'"
-    exit 1
+[[ "$ARCH" =~ ^(amd64|arm64)$ ]] || die "${product_name} doesn't support architecture '$ARCH'"
+
+detect_debian_release
+if [ "$ARCH" = "arm64" ] && [[ ! "$DIST" =~ ^(ubuntu|debian)$ ]]; then
+    die "${product_name} on architecture '$ARCH' is supported only on Debian and Ubuntu (detected '${DIST}'). Please use a Docker installation."
 fi
 
-REV=$(< /etc/debian_version)
-DIST='Debian'
-if [ -f /etc/lsb-release ] ; then
-        DIST=$(grep '^DISTRIB_ID' /etc/lsb-release | awk -F= '{ print $2 }')
-        REV=$(grep '^DISTRIB_RELEASE' /etc/lsb-release | awk -F= '{ print $2 }')
-        DISTRIB_CODENAME=$(grep '^DISTRIB_CODENAME' /etc/lsb-release | awk -F= '{ print $2 }')
-        DISTRIB_RELEASE=$(grep '^DISTRIB_RELEASE' /etc/lsb-release | awk -F= '{ print $2 }')
-elif [ -f /etc/lsb_release ] || [ -f /usr/bin/lsb_release ] ; then
-        DIST=$(lsb_release -a 2>&1 | grep 'Distributor ID:' | awk -F ":" '{print $2 }' | tr -d '[:space:]')
-        REV=$(lsb_release -a 2>&1 | grep 'Release:' | awk -F ":" '{print $2 }' | tr -d '[:space:]')
-        DISTRIB_CODENAME=$(lsb_release -a 2>&1 | grep 'Codename:' | awk -F ":" '{print $2 }' | tr -d '[:space:]')
-        DISTRIB_RELEASE=$(lsb_release -a 2>&1 | grep 'Release:' | awk -F ":" '{print $2 }' | tr -d '[:space:]')
-elif [ -f /etc/os-release ] ; then
-        DISTRIB_CODENAME=$(grep '^VERSION=' /etc/os-release | awk -F= '{ print $2 }' | sed 's/"//g; s/[0-9]//g; s/)$//g; s/(//g' | tr -d '[:space:]')
-        DISTRIB_RELEASE=$(grep '^VERSION_ID=' /etc/os-release | awk -F= '{ print $2 }' | sed 's/"//g; s/[0-9]//g; s/)$//g; s/(//g' | tr -d '[:space:]')
-fi
-
-DIST=$(echo "$DIST" | tr '[:upper:]' '[:lower:]' | xargs)
-DISTRIB_CODENAME=$(echo "$DISTRIB_CODENAME" | tr '[:upper:]' '[:lower:]' | xargs)
-[ "$DIST" = "debian" ] && REV="${REV%%.*}"
-
-if [ "$ARCH" = "arm64" ] && [[ "$DIST" != "ubuntu" && "$DIST" != "debian" ]]; then
-    echo "${product_name} on architecture '$ARCH' is supported only on Debian and Ubuntu (detected '${DIST}'). Please use a Docker installation."
-    exit 1
-fi
-
-if [[ ( "${DIST}" == "ubuntu" && "${REV%.*}" -lt 22 ) || ( "${DIST}" == "debian" && "${REV}" -lt 12 ) ]]; then
-    echo "Your ${DIST} ${REV} operating system has reached the end of its service life."
-    echo "Please consider upgrading your operating system or using a Docker installation."
-    exit 1
-elif [[ "${DIST}" == "ubuntu" && ( $(( ${REV%.*} % 2 )) -ne 0 || "${REV#*.}" -ne 04 ) ]]; then
-    echo "Only LTS versions of Ubuntu are supported." 
-    echo "You are using ${DIST} ${REV}, which is not an LTS version."
-    echo "Please consider upgrading to a LTS version or using a Docker installation."
-    exit 1
+check_debian_release 22 12
+if [ "$DIST" = "ubuntu" ] && ! [[ "$REV" =~ ^[0-9]*[02468]\.04$ ]]; then
+    die "only LTS versions of Ubuntu are supported, and ${DIST} ${REV} is not one. Please consider upgrading to an LTS version or using a Docker installation."
 fi

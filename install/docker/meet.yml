@@ -1,0 +1,198 @@
+# Meetings of the portals (ONLYOFFICE Meet): each portal's meetings under /meet/ on the portal's own host.
+# Optional: install-Docker.sh --installmeet true starts it and copies its router routes (config/meet/router/) into
+# config/nginx/services/, which the router includes. Media go over UDP ${MEET_PORT} straight to this server:
+# open it in the firewall. Camera and microphone need the portal on HTTPS. The database is on the server of postgres.yml, or on
+# your own (POSTGRES_HOST).
+#
+# One image runs everything: the gate (a portal's session to its meetings, the registry of portals; MEET_SERVICE=gate)
+# and the meeting server (the web interface, the signalling server, the focus and the video bridge; MEET_SERVICE=all).
+# Recording on the server is a service of its own, meet-recorder.yml, and is switched on here by MEET_RECORDING. The
+# transcripts of videos (MEET_TRANSCRIPTS, on by default once MEET_TRANSCRIBER_TOKEN is set) are made in the meeting
+# server's container, or on other machines (meet-transcriber.yml).
+
+services:
+  # The gate's signing keys and the secret of room meetings' names, made once into a volume; the chat's control
+  # token is written there too when the chat is installed, for the invitations to a room's meeting.
+  onlyoffice-meet-keys:
+    image: "${REGISTRY}${MEET_IMAGE_NAME}"
+    container_name: ${MEET_KEYS_CONTAINER_NAME}
+    user: "0:0"
+    restart: "no"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        mkdir -p /keys/meet /keys/shared
+        for k in login system; do
+          [ -f /keys/meet/$$k.key ] || openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out /keys/meet/$$k.key
+          openssl pkey -in /keys/meet/$$k.key -pubout -out /keys/meet/$$k.pub
+        done
+        [ -f /keys/meet/room-names.key ] || openssl rand -hex 32 | tr -d '\n' > /keys/meet/room-names.key
+        if [ -n "$$CHAT_ADMIN_TOKEN" ]; then printf '%s' "$$CHAT_ADMIN_TOKEN" > /keys/shared/chat-admin.token; else rm -f /keys/shared/chat-admin.token; fi
+        chown -R 1000:1000 /keys/meet /keys/shared
+        chmod 600 /keys/meet/*.key
+        chmod 644 /keys/meet/*.pub
+        [ ! -f /keys/shared/chat-admin.token ] || chmod 600 /keys/shared/chat-admin.token
+        if [ -n "$$TRANSCRIBER_TOKEN" ]; then printf '%s' "$$TRANSCRIBER_TOKEN" > /keys/shared/transcriber.token; chown 1000:1000 /keys/shared/transcriber.token; chmod 600 /keys/shared/transcriber.token; else rm -f /keys/shared/transcriber.token; fi
+        # the recorder writes there and the gate deletes what it saved, both as 1000, and so does the meeting server;
+        # Docker creates the directories of VOLUMES_DIR for root
+        chown 1000:1000 /recordings /transcripts /tracks /config /models
+    environment:
+      CHAT_ADMIN_TOKEN: ${MEET_GATE_CHAT_ADMIN_URL:+${CHAT_ADMIN_TOKEN}}
+      TRANSCRIBER_TOKEN: ${MEET_TRANSCRIPTS:+${MEET_TRANSCRIBER_TOKEN}}
+    volumes:
+      - ${VOLUMES_DIR:+${VOLUMES_DIR}/}meet_keys:/keys
+      - ${VOLUMES_DIR:+${VOLUMES_DIR}/}meet_recordings:/recordings
+      - ${VOLUMES_DIR:+${VOLUMES_DIR}/}meet_transcripts:/transcripts
+      - ${VOLUMES_DIR:+${VOLUMES_DIR}/}meet_tracks:/tracks
+      - ${VOLUMES_DIR:+${VOLUMES_DIR}/}meet_config:/config
+      - ${VOLUMES_DIR:+${VOLUMES_DIR}/}meet_models:/models
+
+  # Creates the gate's roles and applies pending schema changes, then exits: the gate itself never gets the password of POSTGRES_USER
+  onlyoffice-meet-migrate:
+    image: "${REGISTRY}${MEET_IMAGE_NAME}"
+    container_name: ${MEET_MIGRATE_CONTAINER_NAME}
+    # Retries while the server of postgres.yml is still starting
+    restart: "on-failure:10"
+    entrypoint: ["/usr/local/bin/meet-gate", "migrate"]
+    environment:
+      MEET_GATE_MIGRATE_DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@${POSTGRES_HOST:-${POSTGRES_CONTAINER_NAME}}:${POSTGRES_PORT:-5432}/${MEET_GATE_DATABASE:-gate}
+      MEET_GATE_ROLE_PREFIX: ${MEET_GATE_ROLE_PREFIX:-gate}
+      MEET_GATE_APP_PASSWORD: ${MEET_GATE_APP_PASSWORD}
+      MEET_GATE_ADMIN_PASSWORD: ${MEET_GATE_ADMIN_PASSWORD}
+
+  # The gate: signs a portal's people in to its meetings with their portal session, registers a portal on its first
+  # use (MEET_GATE_AUTO_PROVISION), and answers which portal a host is (/meet/ on the portal's host).
+  onlyoffice-meet-gate:
+    image: "${REGISTRY}${MEET_IMAGE_NAME}"
+    container_name: ${MEET_GATE_CONTAINER_NAME}
+    restart: always
+    depends_on:
+      onlyoffice-meet-keys:
+        condition: service_completed_successfully
+      onlyoffice-meet-migrate:
+        condition: service_completed_successfully
+    env_file: config/meet/meet.env
+    environment:
+      MEET_SERVICE: gate
+      MEET_GATE_DATABASE_URL: postgresql://${MEET_GATE_ROLE_PREFIX:-gate}_app:${MEET_GATE_APP_PASSWORD}@${POSTGRES_HOST:-${POSTGRES_CONTAINER_NAME}}:${POSTGRES_PORT:-5432}/${MEET_GATE_DATABASE:-gate}
+      MEET_GATE_ADMIN_DATABASE_URL: postgresql://${MEET_GATE_ROLE_PREFIX:-gate}_admin:${MEET_GATE_ADMIN_PASSWORD}@${POSTGRES_HOST:-${POSTGRES_CONTAINER_NAME}}:${POSTGRES_PORT:-5432}/${MEET_GATE_DATABASE:-gate}
+      MEET_GATE_DOCSPACE_API_BASE_URL: ${API_HOST}
+      MEET_GATE_DOCSPACE_DEPLOYMENT_ID: ${DOCSPACE_DEPLOYMENT_ID}
+      MEET_GATE_SIGNING_KEY_FILE: /keys/meet/login.key
+      MEET_GATE_PUBLIC_KEYS: login-1=/keys/meet/login.pub
+      MEET_GATE_SYSTEM_KEY_FILE: /keys/meet/system.key
+      MEET_GATE_SYSTEM_PUBLIC_KEYS: system-1=/keys/meet/system.pub
+      MEET_GATE_MEETING_URL: ${MEET_PUBLIC_URL}
+      MEET_GATE_PORTAL_SCHEME: ${MEET_PORTAL_SCHEME}
+      MEET_GATE_SIGNAL_API_URL: http://meet-web:5280
+      MEET_GATE_ROOM_NAME_KEY_FILE: /keys/meet/room-names.key
+      # the recordings of meet-recorder.yml, saved into the portal with the session of the person who started them;
+      # those nobody came back for are deleted after 7 days
+      MEET_GATE_RECORDINGS_DIR: /recordings
+      # the transcripts of videos: the queue is the gate's, the work is done by the meeting server's container, or by
+      # other machines (meet-transcriber.yml; through the router, with the token)
+      MEET_GATE_TRANSCRIPTS_DIR: ${MEET_TRANSCRIPTS:+${MEET_TRANSCRIBER_TOKEN:+/transcripts}}
+      MEET_GATE_TRANSCRIBER_TOKEN_FILE: ${MEET_TRANSCRIPTS:+${MEET_TRANSCRIBER_TOKEN:+/keys/shared/transcriber.token}}
+      MEET_GATE_TRANSCRIBER_PUBLIC: ${MEET_TRANSCRIBER_REMOTE:-false}
+      MEET_GATE_TRANSCRIPTS_CONCURRENT: ${MEET_TRANSCRIPTS_CONCURRENT:-1}
+      MEET_GATE_TRANSCRIPTS_PORTAL_QUEUE: ${MEET_TRANSCRIPTS_PORTAL_QUEUE:-5}
+      MEET_GATE_TRANSCRIPTS_MAX_MB: ${MEET_TRANSCRIPTS_MAX_MB:-4096}
+      MEET_GATE_TRANSCRIPTS_DISK_MB: ${MEET_TRANSCRIPTS_DISK_MB:-20480}
+      # the invitations to a room's meeting, through the chat's bot: only when the chat is installed
+      MEET_GATE_CHAT_ADMIN_URL: ${MEET_GATE_CHAT_ADMIN_URL:-}
+      MEET_GATE_CHAT_ADMIN_TOKEN_FILE: ${MEET_GATE_CHAT_ADMIN_URL:+/keys/shared/chat-admin.token}
+      MEET_GATE_CHAT_BOT_ID: ${MEET_GATE_CHAT_ADMIN_URL:+5f1e7d2a-6c3b-4e8a-9d0f-1b2c3d4e5f60}
+      MEET_GATE_CHAT_BOT_USERNAME: ${MEET_GATE_CHAT_ADMIN_URL:+meetings}
+      MEET_GATE_CHAT_BOT_NAME: ${MEET_GATE_CHAT_ADMIN_URL:+Meetings}
+    expose:
+      - "8100"
+      - "8101"
+    volumes:
+      - ${VOLUMES_DIR:+${VOLUMES_DIR}/}meet_keys:/keys:ro
+      - ${VOLUMES_DIR:+${VOLUMES_DIR}/}meet_recordings:/recordings
+      - ${VOLUMES_DIR:+${VOLUMES_DIR}/}meet_transcripts:/transcripts
+    networks:
+      default:
+        aliases:
+          - meet-gate
+
+  # The meeting server. Its web server is reached through the router only (/meet/ on every portal host); the
+  # browsers send media to UDP ${MEET_PORT} of this server, at the address STUN finds or MEET_PUBLIC_IP.
+  onlyoffice-meet:
+    image: "${REGISTRY}${MEET_IMAGE_NAME}"
+    container_name: ${MEET_CONTAINER_NAME}
+    restart: always
+    labels:
+      meet.config-sum: "${MEET_CONFIG_SUM:-}" # as in meet-recorder.yml
+    # its web server resolves the gate's address at its start: a gate made anew (the chat is added) restarts it
+    depends_on:
+      onlyoffice-meet-gate:
+        condition: service_started
+        restart: true
+    env_file: config/meet/meet.env
+    environment:
+      TZ: UTC
+      MEET_SERVICE: all${MEET_TRANSCRIPTS:+${MEET_TRANSCRIBER_TOKEN:+,transcriber}}
+      # the transcripts of videos, unless other machines make them: when nothing else needs the processor and with 3 GB
+      # of memory free. The speech models (2.5 GB) are fetched into meet_models by the first transcript
+      MEET_TRANSCRIBER_REMOTE: ${MEET_TRANSCRIBER_REMOTE:-}
+      MEET_TRANSCRIBER_TOKEN: ${MEET_TRANSCRIPTS:+${MEET_TRANSCRIBER_TOKEN}}
+      MEET_TRANSCRIBER_LANGUAGE: ${MEET_TRANSCRIBER_LANGUAGE:-}
+      MEET_TRANSCRIBER_MAX_MINUTES: ${MEET_TRANSCRIBER_MAX_MINUTES:-240}
+      MEET_TRANSCRIBER_CPUS: ${MEET_TRANSCRIBER_CPUS:-2}
+      MEET_TRANSCRIBER_MODELS_URL: ${MEET_TRANSCRIBER_MODELS_URL:-}
+      PUBLIC_URL: ${MEET_PUBLIC_URL}
+      DISABLE_HTTPS: "1"
+      ENABLE_HTTP_REDIRECT: "0"
+      ENABLE_LETSENCRYPT: "0"
+      JVB_PORT: ${MEET_PORT}
+      JVB_ADVERTISE_IPS: ${MEET_PUBLIC_IP:-}
+      JWT_ASAP_KEYSERVER: http://meet-gate:8101/gate/v1/keys
+      JICOFO_ENABLE_AUTH: "1"
+      PROSODY_RESERVATION_REST_BASE_URL: http://meet-gate:8101/gate/v1/reservations
+      # install/common/meet-chat/settings.sh reads XMPP_MODULES and XMPP_MUC_MODULES up to ${: keep them unquoted, the optional modules last
+      # with recording, cws_identity names the person who started one, whose portal session saves it
+      XMPP_MODULES: muc_size,persistent_lobby${MEET_RECORDING:+,cws_identity}
+      # with transcripts, cws_tracks has each participant's sound sent to meet-tracks.yml while a recorder is in the meeting;
+      # guests join under the name they give and wait in the meeting's lobby until a moderator lets them in; a
+      # portal's people go straight in, and a meeting left without a moderator gets the portal's person who has been
+      # in it longest
+      XMPP_MUC_MODULES: token_affiliation,token_lobby_autostart,token_lobby_bypass,moderator_succession${MEET_TRANSCRIPTS:+${MEET_TRANSCRIBER_TOKEN:+,cws_tracks}}
+      GLOBAL_CONFIG: prosody_password_public_key_repo_url = "http://meet-gate:8101/gate/v1/system-keys"
+      # recording on the server (meet-recorder.yml); the one into a file on the person's computer is then off
+      ENABLE_RECORDING: ${MEET_RECORDING:-false}
+      DISABLE_LOCAL_RECORDING: ${MEET_RECORDING:-false}
+      JIBRI_XMPP_PASSWORD: ${MEET_RECORDER_PASSWORD:-}
+      JIBRI_RECORDER_PASSWORD: ${MEET_RECORDER_PASSWORD:-}
+      # it would empty the name cws_identity gives
+      PROSODY_ENABLE_RECORDING_METADATA: "0"
+    ports:
+      - "${MEET_PORT}:${MEET_PORT}/udp"
+    expose:
+      - "8000"
+      - "5280"
+    volumes:
+      - ${VOLUMES_DIR:+${VOLUMES_DIR}/}meet_config:/config
+      - ${VOLUMES_DIR:+${VOLUMES_DIR}/}meet_models:/models
+      - ./config/meet/custom-config.js:/config/custom-config.js:ro
+      - ./config/meet/custom-interface_config.js:/config/custom-interface_config.js:ro
+      - ./config/meet/custom-meet.conf:/config/nginx/custom-meet.conf:ro
+      - ./config/meet/custom-jicofo.conf:/config/custom-jicofo.conf:ro
+    networks:
+      default:
+        aliases:
+          - meet-web
+
+networks:
+  default:
+    name: ${NETWORK_NAME}
+    external: true
+
+volumes:
+  meet_keys:
+  meet_config:
+  meet_recordings:
+  meet_transcripts:
+  meet_tracks:
+  meet_models:

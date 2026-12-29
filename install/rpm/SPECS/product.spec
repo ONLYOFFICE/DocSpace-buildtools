@@ -34,6 +34,8 @@ Source5:        https://codeload.github.com/ONLYOFFICE/ASC.Web.Campaigns/tar.gz/
 Source6:        https://codeload.github.com/ONLYOFFICE/%{legacy_product}-plugins/tar.gz/master#/plugins.tar.gz
 Source7:        https://codeload.github.com/ONLYOFFICE/document-formats/tar.gz/master#/document-formats.tar.gz
 Source8:        https://codeload.github.com/ONLYOFFICE/%{legacy_product}-mcp/tar.gz/main#/mcp.tar.gz
+Source9:        chat.tar.gz
+Source10:       meet.tar.gz
 
 BuildRequires:  (nodejs(engine) >= %{node_version}.0 with /usr/bin/node)
 BuildRequires:  yarn
@@ -94,6 +96,8 @@ tar -xf %{SOURCE3} --transform='s,^[^/]\+,server,'           -C %{_builddir} &
 tar -xf %{SOURCE4} --transform='s,^[^/]\+,DocStore,'         -C %{_builddir} &
 tar -xf %{SOURCE5} --transform='s,^[^/]\+,campaigns,'        -C %{_builddir} &
 tar -xf %{SOURCE6} --transform='s,^[^/]\+,plugins,'          -C %{_builddir} &
+tar -xf %{SOURCE9} --transform='s,^[^/]\+,chat,'             -C %{_builddir} &
+tar -xf %{SOURCE10} --transform='s,^[^/]\+,meet,'            -C %{_builddir} &
 wait
 tar -xf %{SOURCE7} --wildcards --strip-components=1 -C %{_builddir}/buildtools/config/document-formats '*/onlyoffice-docs-formats.json'
 tar -xf %{SOURCE8} --transform='s,^[^/]\+,mcp,'              -C %{_builddir}
@@ -146,11 +150,37 @@ if [ "$1" -eq 0 ]; then
     systemctl daemon-reload >/dev/null 2>&1 || true
 fi
 
+%preun chat
+
+if [ "$1" -eq 0 ]; then
+    systemctl disable --now %{product}-chat.service >/dev/null 2>&1 || true
+fi
+
+%preun meet
+
+if [ "$1" -eq 0 ]; then
+    systemctl disable --now %{product}-meet-{gate,signal,focus,bridge}.service >/dev/null 2>&1 || true
+fi
+
 %postun
 
 if [ "$1" -eq 0 ]; then
     systemctl reset-failed >/dev/null 2>&1 || true
     rm -rf %{buildpath}
+fi
+
+%postun chat
+
+if [ "$1" -eq 0 ]; then
+    # Its routes are gone only after a reload
+    systemctl reload openresty >/dev/null 2>&1 || true
+fi
+
+%postun meet
+
+if [ "$1" -eq 0 ]; then
+    # Its routes are gone only after a reload
+    systemctl reload openresty >/dev/null 2>&1 || true
 fi
 
 %include changelog.spec
