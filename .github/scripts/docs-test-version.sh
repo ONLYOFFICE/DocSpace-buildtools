@@ -11,10 +11,11 @@ trap 'rm -f "${ANSWER}"' EXIT
 
 # <file> <pattern>: whether the file is there and has such a line; S3 answers 403 for a missing file, any other error stops the script
 repo_has() {
-  local CODE
+  local CODE MATCHES
   CODE=$(curl -sSL --retry 3 --retry-all-errors --max-time 120 -o "${ANSWER}" -w '%{http_code}' "${REPO_URL}/$1") || CODE="000"
   case "${CODE}" in
-    200) zgrep -q "$2" "${ANSWER}" ;;
+    # Not zgrep -q: it stops at the first match, and gzip then fails where SIGPIPE is ignored, as on the GitHub runners
+    200) MATCHES=$(zgrep -c "$2" "${ANSWER}") && [ "${MATCHES}" -gt 0 ] ;;
     403 | 404) return 1 ;;
     *) echo "::error::The Docs test repositories do not answer: $1" >&2; exit 1 ;;
   esac

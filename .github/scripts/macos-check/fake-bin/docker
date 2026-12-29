@@ -38,6 +38,10 @@ case "$1" in
             *.Id*) echo "abc123def456789" ;;
         esac
         ;;
+    exec)
+        # the installer waits for the warm-up of the portal
+        case "$*" in *"/ready") echo 200 ;; esac
+        ;;
     network)
         case "$2" in
             ls) [ -f "$STATE/network" ] && printf 'NETWORK ID   NAME\nabc123       onlyoffice\n' ;;

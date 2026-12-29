@@ -116,6 +116,17 @@ branch_docker_tag() {
   echo "$TAG"
 }
 
+# Swap on never-written blocks freezes runners with a device-mapper root (actions/runner-images#15576); 0 = the installer must get -ms false
+prepare_written_swap() {
+  local SWAPFILE="/written_swapfile"
+  [[ "$(findmnt -no SOURCE /)" == /dev/mapper/* ]] || return 1
+  ! swapon --show=NAME --noheadings | grep -qx "$SWAPFILE" || return 0
+  echo "The root disk is a device-mapper volume, writing a 6 GB swap file block by block..."
+  { sudo dd if=/dev/zero of="$SWAPFILE" bs=1M count=6144 oflag=direct status=none && sudo chmod 600 "$SWAPFILE" \
+    && sudo mkswap "$SWAPFILE" >/dev/null && sudo swapon "$SWAPFILE"; } \
+    || { sudo rm -f "$SWAPFILE"; echo "::warning::The swap file was not created, the installation runs without swap."; }
+}
+
 run_installer() {
   local PATCHED_SCRIPT; PATCHED_SCRIPT=$(mktemp --suffix=.sh)
   cp "${GITHUB_WORKSPACE}/install/OneClickInstall/install-Docker.sh" "$PATCHED_SCRIPT"
@@ -131,6 +142,7 @@ run_installer() {
     [ -n "$DOCKER_TAG" ] && echo "4testing image tag of ${GITHUB_REF_NAME}: ${DOCKER_TAG}"
   fi
   [ -n "${DOCKER_TAG:-}" ] && INSTALL_ARGS+=(-dsv "$DOCKER_TAG")
+  if prepare_written_swap; then INSTALL_ARGS+=(-ms false); fi
 
   # The outbound-proxy of GitHub holds 127.0.0.2:443 on some runners (actions/runner-images#15496), so HTTPS gets another port there; a port published by Docker does not count
   local PORT_OWNER; PORT_OWNER=$(sudo ss -Hltnp 'sport = :443' | grep -v docker-proxy | tr -s ' ' | paste -sd';' || true)
@@ -370,6 +382,7 @@ install_previous() {
   local OLD_SCRIPT; OLD_SCRIPT=$(mktemp --suffix=.sh)
   local ARGS=(-skiphc true -noni true)
   [ -n "${PREVIOUS_VERSION:-}" ] && ARGS+=(-dsv "$PREVIOUS_VERSION")
+  if prepare_written_swap; then ARGS+=(-ms false); fi
   # The installer pulls as root, where the login of the job does not apply; -un/-p would also put the token on its command line
   if [ -n "${DOCKERHUB_USERNAME_PAT:-}" ] && [ -n "${DOCKERHUB_TOKEN_PAT:-}" ]; then
     printf '%s' "$DOCKERHUB_TOKEN_PAT" | sudo docker login --username "$DOCKERHUB_USERNAME_PAT" --password-stdin >/dev/null \
@@ -393,7 +406,20 @@ install_previous() {
   echo "Installed release: ${IMAGE}"
 }
 
+# One line every 15 s, so that the log of a slow or failed update shows whether the memory ran out
+sample_resources() {
+  while true; do
+    echo "[resources] $(date -u +%T) load $(cut -d ' ' -f 1-3 /proc/loadavg)," \
+      "$(free -m | awk '/^Mem:/ { printf "%d of %d MB available", $7, $2 } /^Swap:/ { printf ", swap %d of %d MB used", $3, $2 }')," \
+      "top: $(timeout 10 docker stats --no-stream --format '{{.MemUsage}} {{.Name}}' 2>/dev/null | sed 's| / [^ ]*||' | sort -rh | head -n 5 | paste -sd ',')"
+    sleep 15 >/dev/null 2>&1  # the sleep orphaned by the kill must not keep the step output open
+  done
+}
+
 update_install() {
+  sample_resources &
+  SAMPLER_PID=$!
+  trap 'kill "$SAMPLER_PID" 2>/dev/null || true' EXIT
   run_installer "-u true" "${1:-}"
 }
 

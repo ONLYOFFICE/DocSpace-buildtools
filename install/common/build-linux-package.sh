@@ -32,7 +32,8 @@ OPENRESTY_MIN_VERSION="${OPENRESTY_MIN_VERSION:-1.31.9.1}"
 DOCUMENT_FORMATS_REF=$(git rev-parse HEAD:config/document-formats)
 
 PRODUCT_VERSION=$(grep -oP '\d+\.\d+\.\d+' <<< "${BRANCH_BUILDTOOLS//\//} ${BRANCH_CLIENT//\//} ${BRANCH_SERVER//\//}" | head -n1) || true
-PRODUCT_VERSION=${PRODUCT_VERSION:-4.0.0}
+# Branches without a version take the highest one of the changelog, so their packages update that release and stay older than the next one
+PRODUCT_VERSION=${PRODUCT_VERSION:-$(grep -oP '^\S+ \(\K\d+\.\d+\.\d+' install/deb/debian/changelog | sort -V | tail -n1)}
 
 case "$PACKAGE_TYPE" in
   deb) SOURCE_DIR="install/deb/debian/source" ;;
@@ -65,14 +66,13 @@ for PID in "${PIDS[@]}"; do wait "$PID" || DOWNLOAD_STATUS=1; done
 if [[ "$PACKAGE_TYPE" == "deb" ]]; then
   cd install/deb/
 
-  if ! grep -qF "${PRODUCT_VERSION}" debian/changelog; then
-    TMP=$(mktemp)
-    { printf '{{package_name}} ({{package_header_tag_version}}) unstable; urgency=medium\n\n'
-      printf '  * Upstream has been updated to version %s.\n\n' "${PRODUCT_VERSION}"
-      printf ' -- Ascensio System SIA <support@onlyoffice.com>  %s\n\n' "$(date -R)"
-      cat debian/changelog
-    } > "${TMP}" && mv "${TMP}" debian/changelog
-  fi
+  # Always add an entry: the packages take their version from the first one, and debian/control requires the version with the build number
+  TMP=$(mktemp)
+  { printf '{{package_name}} ({{package_header_tag_version}}) unstable; urgency=medium\n\n'
+    printf '  * Upstream has been updated to version %s.\n\n' "${PRODUCT_VERSION}"
+    printf ' -- Ascensio System SIA <support@onlyoffice.com>  %s\n\n' "$(date -R)"
+    cat debian/changelog
+  } > "${TMP}" && mv "${TMP}" debian/changelog
 
   rename -f -v "s/product([^\/]*)$/${PACKAGE_SYSNAME}-${PRODUCT,,}\$1/g" debian/*
   find debian/ -type f -exec sed -i -e "s/{{package_name}}/${PACKAGE_SYSNAME}-${PRODUCT,,}/g" -e "s/{{package_sysname}}/${PACKAGE_SYSNAME}/g" -e "s/{{product}}/${PRODUCT,,}/g" -e "s/{{product_name}}/${PACKAGE_SYSNAME^^} ${PRODUCT}/g" -e "s/{{legacy_product}}/${LEGACY_PRODUCT}/g" -e "s/{{package_header_tag_version}}/${PRODUCT_VERSION}.${RUN_NUMBER}/g" -e "s/{{node_version}}/${NODE_VERSION}/g" -e "s/{{node_min_version}}/${NODE_MIN_VERSION}/g" -e "s/{{dotnet_version}}/${DOTNET_VERSION}/g" -e "s/{{opensearch_version}}/${OPENSEARCH_VERSION}/g" -e "s/{{openresty_min_version}}/${OPENRESTY_MIN_VERSION}/g" {} +
@@ -107,5 +107,6 @@ elif [[ "$PACKAGE_TYPE" == "rpm" ]]; then
            -D "node_version ${NODE_VERSION}" \
            -D "node_min_version ${NODE_MIN_VERSION}" \
            -D "openresty_min_version ${OPENRESTY_MIN_VERSION}" \
+           -D "glibc_min_version $(sed -n 's/^GLIBC_VERSION=//p' ../../common/meet-chat-build.sh)" \
            -D "dotnet_version ${DOTNET_VERSION}" -ba product.spec
 fi

@@ -18,6 +18,7 @@ on:
       - "install/OneClickInstall/common/docker.sh"
       - "install/OneClickInstall/common/lib.sh"
       - "install/OneClickInstall/common/logging.sh"
+      - "install/OneClickInstall/common/ready.sh"
       - "install/OneClickInstall/common/swap.sh"
       - "install/docker/**"
   workflow_dispatch:
@@ -157,7 +158,7 @@ jobs:
 
       - name: Configure AWS Credentials
         if: success() && github.event.inputs.offline == 'true' && matrix.mode.name == 'standalone'
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID_OCI }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY_OCI }}
@@ -188,6 +189,8 @@ jobs:
 
   Update-OCI-Docker:
     runs-on: ${{ matrix.runner }}
+    # a frozen machine cannot stop its own step, only the timeout of the job ends it; a normal job takes up to 28 minutes
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -228,6 +231,7 @@ jobs:
         run: bash .github/scripts/docker-utils.sh smoke-test -m "bootstrap or seed"
 
       - name: Update to the tested version
+        timeout-minutes: 20
         env:
           DOCKERHUB_USERNAME_PAT: ${{ secrets.DOCKERHUB_USERNAME_PAT }}
           DOCKERHUB_TOKEN_PAT: ${{ secrets.DOCKERHUB_TOKEN_PAT }}
@@ -247,7 +251,7 @@ jobs:
         run: bash .github/scripts/docker-utils.sh smoke-test -m "bootstrap or verify"
 
       - name: Smoke test of the updated portal
-        timeout-minutes: 45
+        timeout-minutes: 15
         env:
           LICENSE: ${{ secrets.LICENSE_ENTERPRISE }}
           SMOKE_SUMMARY_TITLE: Updated portal

@@ -39,7 +39,7 @@
 set -e
 
 # The entry scripts of earlier releases do not load all the shared helpers
-declare -F limit_rabbitmq_to_loopback >/dev/null || { echo "Error: a new version of the installer was released, download it again and start it" >&2; exit 1; }
+declare -F wait_for_ready >/dev/null || { echo "Error: a new version of the installer was released, download it again and start it" >&2; exit 1; }
 
 # The root password that this installer set, readable only by root; it outlives the packages, so a reinstallation can connect again
 MYSQL_ROOT_PASS_FILE="/etc/${package_sysname}/${product}/.private/mysql-root-password"
@@ -221,6 +221,8 @@ repair_openssh_after_openssl_upgrade
 
 # An unapplied Docs update must not end as success
 [ -z "${CONFIG_DIR_HOLDERS}" ] || die "${DOCS_PACKAGE} not updated: /etc/${package_sysname} is held by ${CONFIG_DIR_HOLDERS}; update it and run the installer again."
+
+wait_for_ready 5007
 
 echo ""
 echo "$RES_INSTALL_SUCCESS"

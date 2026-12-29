@@ -208,13 +208,16 @@ pause_xtrace
 load_part install-Docker-args.sh "$@"
 resume_xtrace
 load_part common/swap.sh
+load_part common/ready.sh
 # Docs lifecycle: fresh installs, adoption of an existing container and later updates
 load_part install-Docker-docs.sh
 
+# Files has a container of its own only in microservices, the other modes run it in ASC.Monolith
 select_deployment_mode () {
   case "${DEPLOYMENT_MODE}" in
     standalone)
       CONTAINER_NAME="${PACKAGE_SYSNAME}-${PRODUCT}"
+      FILES_CONTAINER="${CONTAINER_NAME}" FILES_PORT=5051
       IMAGE_NAME="${PACKAGE_SYSNAME}/${STATUS}${PRODUCT}"
       SERVICES=("${PRODUCT}")
       COMPOSE_FILES=(-f "${BASE_DIR}/docker-compose.yml")
@@ -222,6 +225,7 @@ select_deployment_mode () {
       ;;
     stack)
       CONTAINER_NAME="${PACKAGE_SYSNAME}-dotnet-services"
+      FILES_CONTAINER="${CONTAINER_NAME}" FILES_PORT=5051
       IMAGE_NAME="${PACKAGE_SYSNAME}/${STATUS}${PRODUCT}-dotnet"
       SERVICES=("${PRODUCT}-stack" proxy)
       COMPOSE_FILES=()
@@ -232,6 +236,7 @@ select_deployment_mode () {
       ;;
     *)
       CONTAINER_NAME="${PACKAGE_SYSNAME}-api"
+      FILES_CONTAINER="${PACKAGE_SYSNAME}-files" FILES_PORT=5050
       IMAGE_NAME="${PACKAGE_SYSNAME}/${STATUS}${PRODUCT}-api"
       SERVICES=(migration-runner identity notify "${PRODUCT}" healthchecks proxy)
       COMPOSE_FILES=()
@@ -692,6 +697,7 @@ set_apps_params() {
 	fi
 
 	PREVIOUS_ELK_VERSION=$(get_env_parameter "ELK_VERSION")
+	PREVIOUS_MCP_IMAGE=$(get_mcp_image_id)
 	ELK_SCHEME=${ELK_SCHEME:-$(get_env_parameter "ELK_SCHEME" "${CONTAINER_NAME}")}
 	# (DS v3.2.0) Legacy ELK_SHEME typo fallback.
 	ELK_SCHEME=${ELK_SCHEME:-$(get_env_parameter "ELK_SHEME" "${CONTAINER_NAME}")}
@@ -1432,6 +1438,20 @@ remove_per_service_event_bus_queues () {
 	delete_event_bus_queues "${QUEUES[@]}"
 }
 
+# The image ID of the MCP container, empty without a container
+get_mcp_image_id () {
+	docker inspect --type container --format '{{.Image}}' "${PACKAGE_SYSNAME}-mcp" 2>/dev/null
+}
+
+# The MCP image keeps the tag "latest", so the clean-up by the old Apps tag misses it: it goes by its ID once the container runs a newer one
+remove_previous_mcp_image () {
+	local CURRENT_MCP_IMAGE
+	CURRENT_MCP_IMAGE=$(get_mcp_image_id)
+	[ -n "${PREVIOUS_MCP_IMAGE}" ] && [ -n "${CURRENT_MCP_IMAGE}" ] && [ "${PREVIOUS_MCP_IMAGE}" != "${CURRENT_MCP_IMAGE}" ] || return 0
+	# Without -f Docker keeps an image that another container uses
+	docker rmi "${PREVIOUS_MCP_IMAGE}" >/dev/null 2>&1 || true
+}
+
 install_product () {
 	if [ "$INSTALL_PRODUCT" == "true" ]; then
 		if [ "${UPDATE}" = "true" ]; then
@@ -1471,6 +1491,10 @@ install_product () {
 
 		chown_app_volumes || exit 1
 
+		# The MCP image always has the tag "latest", and "up" does not download a tag that is already on the host
+		[ "${OFFLINE_INSTALLATION}" != "false" ] || compose_with_document_server_mounts "${COMPOSE_FILES[@]}" pull "${PACKAGE_SYSNAME}-mcp" || \
+			warn "could not download the current MCP image, an older one is used if this host has it."
+
 		if [ "${DEPLOYMENT_MODE}" = "stack" ]; then
 			${DOCKER_COMPOSE} -f "${BASE_DIR}/apps-stack.yml" up -d || START_FAILED="true"
 			${DOCKER_COMPOSE} -f "${BASE_DIR}/proxy.yml" up -d || START_FAILED="true"
@@ -1486,6 +1510,7 @@ install_product () {
 
 			compose_with_document_server_mounts "${COMPOSE_FILES[@]}" up -d || START_FAILED="true"
 		fi
+		remove_previous_mcp_image
 
 		chown_app_volumes || exit 1
 
@@ -1950,6 +1975,8 @@ start_installation () {
 	if [ "${START_FAILED}" = "true" ]; then
 		die "some services of ${PRODUCT_NAME} failed to download or start, see the messages above"
 	fi
+
+	[ "${INSTALL_PRODUCT}" != "true" ] || wait_for_ready "${FILES_PORT}" docker exec "${FILES_CONTAINER}"
 
 	echo ""
 	echo "Thank you for installing ${PRODUCT_NAME}."

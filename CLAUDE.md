@@ -112,7 +112,7 @@ install/
     dashboards.yml          — Monitoring dashboards
     proxy.yml / proxy-ssl.yml — Standalone Nginx reverse proxy (HTTP / Let's Encrypt SSL)
   OneClickInstall/          — Installer scripts (Debian, RedHat, Docker, universal); install-Docker.sh loads its parts
-                              with load_part: common/lib.sh, docker.sh and swap.sh, install-Docker-args.sh and install-Docker-docs.sh (adopting an
+                              with load_part: common/lib.sh, docker.sh, swap.sh and ready.sh, install-Docker-args.sh and install-Docker-docs.sh (adopting an
                               existing Docs container, rollback, HTTPS handoff). The last two are also downloaded by a saved install-Docker.sh of 4.0,
                               so only an adoption, which 4.0 cannot do, calls functions of common/
     common/                 — Shared helpers: logging.sh (loaded by apps-install.sh; OneClick*.log with masked secrets,
@@ -120,8 +120,9 @@ install/
                               docker.sh (host checks, Docker Desktop, registry login),
                               deb-repos.sh (MySQL, Node.js, Redis), swap.sh: the same in OneClickInstall-Docs and OneClickInstall-Workspace
                               (the last two only in the latter), change all the copies; check-ports.sh, mysql.sh (login of the product),
-                              rabbitmq.sh (loopback only) and preserve-docs.sh are only here. The DEB and RPM entry scripts load a part inside
-                              the function load_part, so a variable for other parts must not use declare, which keeps it there
+                              rabbitmq.sh (loopback only), preserve-docs.sh and ready.sh (every installer ends with a wait for the warm-up of
+                              Files) are only here. The DEB and RPM entry scripts load a part inside the function load_part, so a variable
+                              for other parts must not use declare, which keeps it there
   common/                   — Shared packaging: build-services.py/sh, build-linux-package.sh, changelog.sh,
                               packages-build.sh, plugins-build.sh, offline-self-extracting.sh, systemd/, meet-chat-{sources,build}.sh (the meet/chat
                               packages), product-configuration, product-ssl-setup (installed as apps-configuration / apps-ssl-setup),
