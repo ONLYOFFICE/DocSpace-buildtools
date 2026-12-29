@@ -57,10 +57,12 @@ if ($Action -eq 'Build') {
                 $Index++
             }
         }
+        # dotnet store fails on content files of a package (MSB3024); the manifest leaves them out, so they stay in the service folders.
+        $NoContent = '<ItemDefinitionGroup><PackageReference><ExcludeAssets>contentFiles</ExcludeAssets></PackageReference></ItemDefinitionGroup>'
         $ManifestArgs = @()
         foreach ($Index in ($Manifests.Keys | Sort-Object)) {
             $Path = Join-Path $WorkDir "store-manifest-$Index.csproj"
-            $Text = "<Project Sdk=`"Microsoft.NET.Sdk`">`n  <PropertyGroup><TargetFramework>$Framework</TargetFramework></PropertyGroup>`n  <ItemGroup>`n" + ($Manifests[$Index] -join "`n") + "`n  </ItemGroup>`n</Project>`n"
+            $Text = "<Project Sdk=`"Microsoft.NET.Sdk`">`n  <PropertyGroup><TargetFramework>$Framework</TargetFramework></PropertyGroup>`n  $NoContent`n  <ItemGroup>`n" + ($Manifests[$Index] -join "`n") + "`n  </ItemGroup>`n</Project>`n"
             [IO.File]::WriteAllText($Path, $Text)
             $ManifestArgs += @('-m', $Path)
         }
