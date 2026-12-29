@@ -189,6 +189,8 @@ jobs:
 
   Update-OCI-Docker:
     runs-on: ${{ matrix.runner }}
+    # a frozen machine cannot stop its own step, only the timeout of the job ends it; a normal job takes up to 28 minutes
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -229,6 +231,7 @@ jobs:
         run: bash .github/scripts/docker-utils.sh smoke-test -m "bootstrap or seed"
 
       - name: Update to the tested version
+        timeout-minutes: 20
         env:
           DOCKERHUB_USERNAME_PAT: ${{ secrets.DOCKERHUB_USERNAME_PAT }}
           DOCKERHUB_TOKEN_PAT: ${{ secrets.DOCKERHUB_TOKEN_PAT }}
@@ -248,7 +251,7 @@ jobs:
         run: bash .github/scripts/docker-utils.sh smoke-test -m "bootstrap or verify"
 
       - name: Smoke test of the updated portal
-        timeout-minutes: 45
+        timeout-minutes: 15
         env:
           LICENSE: ${{ secrets.LICENSE_ENTERPRISE }}
           SMOKE_SUMMARY_TITLE: Updated portal
