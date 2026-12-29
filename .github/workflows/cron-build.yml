@@ -51,6 +51,7 @@ jobs:
             done
             for BRANCH in ${BRANCHES}; do
               git ls-tree --format="%(objectname) refs/heads/${BRANCH}" "origin/${BRANCH}" config install/docker/build install/docker/config/nginx \
+                install/docker/meet.yml install/docker/config/meet install/docker/config/chat install/common/meet-chat \
                 install/common/plugins-build.sh install/common/dotnet-store.py tools/debuginfo.py tools/requirements.txt debuginfo.py requirements.txt
             done
           } > sources.txt
