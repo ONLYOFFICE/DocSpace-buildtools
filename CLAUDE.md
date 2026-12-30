@@ -119,7 +119,8 @@ install/
                               kept only on failure), lib.sh, deb.sh, rpm.sh, docs-db.sh (Docs database, values saved in local.json),
                               docker.sh (host checks, Docker Desktop, registry login),
                               deb-repos.sh (MySQL, Node.js, Redis), swap.sh: the same in OneClickInstall-Docs and OneClickInstall-Workspace
-                              (the last two only in the latter), change all the copies; check-ports.sh, mysql.sh (login of the product),
+                              (the last two only in the latter), change all the copies; check-ports.sh, mysql.sh (login of the product,
+                              the root password saved in /etc/onlyoffice/apps/.private/mysql-root-password, which outlives the packages),
                               rabbitmq.sh (loopback only), preserve-docs.sh and ready.sh (every installer ends with a wait for the warm-up of
                               Files) are only here. The DEB and RPM entry scripts load a part inside the function load_part, so a variable
                               for other parts must not use declare, which keeps it there

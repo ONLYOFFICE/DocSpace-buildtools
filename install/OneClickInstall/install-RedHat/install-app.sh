@@ -41,9 +41,6 @@ set -e
 # The entry scripts of earlier releases do not load all the shared helpers
 declare -F wait_for_ready >/dev/null || { echo "Error: a new version of the installer was released, download it again and start it" >&2; exit 1; }
 
-# The root password that this installer set, readable only by root; it outlives the packages, so a reinstallation can connect again
-MYSQL_ROOT_PASS_FILE="/etc/${package_sysname}/${product}/.private/mysql-root-password"
-
 # Prints the packages other than Docs that still record /etc/onlyoffice with an owner other than root:root
 config_dir_holders() {
     local CONFIG_DIR="/etc/${package_sysname}" OWNERS OWNER HOLDERS=""
@@ -93,23 +90,7 @@ set_mysql_root_password() {
         <<< "ALTER USER '${MYSQL_SERVER_USER}'@'localhost' IDENTIFIED WITH caching_sha2_password BY '${MYSQL_ROOT_PASS}'" \
         || die "MySQL refused the new root password. Check ~/.my.cnf for an old password, and if you set MYSQL_ROOT_PASS, check it against the password policy of MySQL.
 Then set the root password by hand with the temporary one from /var/log/mysqld.log, pass it in MYSQL_ROOT_PASS and run the installer again."
-    install -d -m 700 -o root -g root "$(dirname "${MYSQL_ROOT_PASS_FILE}")"
-    ( umask 077; printf '%s\n' "${MYSQL_ROOT_PASS}" > "${MYSQL_ROOT_PASS_FILE}" )
-    echo "The MySQL root password is saved in ${MYSQL_ROOT_PASS_FILE}"
-}
-
-# Finds the root password of a MySQL that was installed before this run: the given one, the saved one, none, or the one that earlier installers made from the temporary password
-find_mysql_root_password() {
-    local SAVED_PASSWORD LOGGED_PASSWORD PASSWORD
-    SAVED_PASSWORD=$(head -n 1 "${MYSQL_ROOT_PASS_FILE}" 2>/dev/null) || true
-    LOGGED_PASSWORD=$(logged_mysql_password | sed 's/[;=]/%/g')
-    for PASSWORD in ${MYSQL_ROOT_PASS:+"${MYSQL_ROOT_PASS}"} ${SAVED_PASSWORD:+"${SAVED_PASSWORD}"} "" ${LOGGED_PASSWORD:+"${LOGGED_PASSWORD}"}; do
-        if mysql_login_works "${PASSWORD}"; then
-            MYSQL_ROOT_PASS="${PASSWORD}"
-            return 0
-        fi
-    done
-    die_mysql_login MYSQL_ROOT_PASS
+    save_mysql_password "${MYSQL_ROOT_PASS}"
 }
 
 # Disables the default sites of nginx, which take port 80 from OpenResty
@@ -193,7 +174,8 @@ if [ "${MYSQL_FIRST_TIME_INSTALL}" = "true" ]; then
     set_mysql_root_password
 elif [ "$PRODUCT_INSTALLED" = "false" ]; then
     wait_for_mysql
-    find_mysql_root_password
+    # Earlier installers made the root password from the temporary one
+    find_mysql_password MYSQL_ROOT_PASS "$(logged_mysql_password | sed 's/[;=]/%/g')"
 fi
 
 [ "$DOCUMENT_SERVER_INSTALLED" != "false" ] || install_docs

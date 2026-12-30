@@ -107,10 +107,9 @@ if [ "$UPDATE" = "true" ] && [ "$DOCUMENT_SERVER_INSTALLED" = "true" ] && [ "${P
     update_docs
 fi
 
-# The root password of a MySQL installed before this run was not set here
 if [ "${MYSQL_FIRST_TIME_INSTALL}" != "true" ] && [ "$PRODUCT_INSTALLED" = "false" ]; then
     wait_for_mysql
-    mysql_login_works "${MYSQL_SERVER_PASS}" || die_mysql_login MYSQL_SERVER_PASS
+    find_mysql_password MYSQL_SERVER_PASS "${DEBCONF_MYSQL_PASS}"
 fi
 
 [ "$DOCUMENT_SERVER_INSTALLED" != "false" ] || install_docs
