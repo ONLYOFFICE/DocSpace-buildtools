@@ -152,6 +152,8 @@ prepare_docs_install() {
 		# Package installation can succeed before Apps configuration fails.
 		touch "${DS_CONF_FILE}.apps.install-pending"
 		if [ ! -f "${DS_BACKUP_FILE}" ]; then
+			# The uninstaller of version 4.0.2 does not return this folder of Docs
+			create_docs_data_dir
 			stat -Lc '%u %g %a' "/var/www/${package_sysname}/Data" > "${DS_CONF_FILE}.apps.data-access.bak.tmp"
 			mv -f -- "${DS_CONF_FILE}.apps.data-access.bak.tmp" "${DS_CONF_FILE}.apps.data-access.bak"
 			# A failed run has installed servers for Apps too, so after it only those that Docs runs on are listed, or all when that cannot be told
@@ -642,6 +644,12 @@ restore_docs_configuration() (
     exit 0
 )
 
+# Creates the data folder of Docs if it is missing, as the removal of the Apps packages deletes it when it is empty
+create_docs_data_dir() {
+    local DATA_DIR="/var/www/${package_sysname}/Data"
+    [ -d "${DATA_DIR}" ] || { mkdir -p -- "${DATA_DIR}" && chmod 755 "${DATA_DIR}" && chown ds:ds "${DATA_DIR}"; }
+}
+
 restore_docs_data_access() {
     local BACKUP="$1.apps.data-group.bak" DATA_GROUP DATA_UID DATA_GID DATA_MODE
     local DATA_DIR="/var/www/${package_sysname}/Data"
@@ -651,10 +659,8 @@ restore_docs_data_access() {
         mkdir -p -- "${DATA_DIR}" || return 1
         chown "${DATA_UID}:${DATA_GID}" "${DATA_DIR}" || return 1
         chmod "${DATA_MODE}" "${DATA_DIR}" || return 1
-    elif [ ! -d "${DATA_DIR}" ]; then
-        mkdir -p -- "${DATA_DIR}" || return 1
-        chmod 755 "${DATA_DIR}" || return 1
-        chown ds:ds "${DATA_DIR}" || return 1
+    else
+        create_docs_data_dir || return 1
     fi
     if [ -f "${BACKUP}" ]; then
         while IFS= read -r DATA_GROUP; do
