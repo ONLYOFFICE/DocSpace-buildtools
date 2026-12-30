@@ -280,6 +280,11 @@ if [ -n "$PRODUCT_VERSION" ] && ! apt-cache madison "$package" | awk '{print $3}
     die "requested ${product_name} version ${PRODUCT_VERSION} not found in repository."
 fi
 
+# The packages below start OpenSearch before apps-configuration sets this timeout (install/common/product-configuration, keep in sync): when it is upgraded, or when a failed run left it half-configured; the package then also needs the directory in /run, which systemd deleted
+mkdir -p /etc/systemd/system/opensearch.service.d /run/opensearch
+printf '[Service]\nTimeoutStartSec=900\n' > /etc/systemd/system/opensearch.service.d/10-startup-timeout.conf
+systemctl daemon-reload
+
 package_installed debconf-utils || apt_install -yq debconf-utils
 command -v locale-gen &>/dev/null || apt_install -yq locales
 locale-gen en_US.UTF-8

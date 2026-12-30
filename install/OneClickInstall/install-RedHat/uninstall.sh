@@ -110,6 +110,7 @@ if [ "${KEEP_DOCS}" = true ]; then
 fi
 [ "${REMOVE_RESULT}" -eq 0 ] || exit "${REMOVE_RESULT}"
 remove_rabbitmq_loopback_settings
+package_installed opensearch || rm -f -- /etc/systemd/system/opensearch.service.d/10-startup-timeout.conf
 # An OpenResty that stays would go on serving the removed configuration, and its ports would stop the next installation, which enables it again
 ! package_installed openresty || { systemctl disable --now openresty >/dev/null 2>&1 && echo "OpenResty stays installed, but is stopped and disabled"; } || warn "failed to stop OpenResty, it still holds the ports of ${product_name}"
 # MySQL leaves its databases and the log with their temporary root password behind, and a new installation cannot use them without their root password
