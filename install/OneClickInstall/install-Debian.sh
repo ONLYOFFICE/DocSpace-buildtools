@@ -179,6 +179,12 @@ load_part install-Debian/tools.sh
 pause_apt_timers
 wait_for_dpkg_lock
 
+# apt starts OpenResty, which fails on a removed Apps proxy config without its includes; apps-configuration restores this copy
+OPENRESTY_DIR="/usr/local/openresty/nginx/conf"
+if ! package_installed openresty && [ ! -e "${OPENRESTY_DIR}/includes/letsencrypt.conf" ] && [ -f "${OPENRESTY_DIR}/conf.d/${package_sysname}-proxy.conf" ]; then
+    mv -fv -- "${OPENRESTY_DIR}/conf.d/${package_sysname}-proxy.conf"{,.save}
+fi
+
 apt_get -y update --allow-releaseinfo-change
 install_missing_packages sudo dirmngr debian-archive-keyring
 

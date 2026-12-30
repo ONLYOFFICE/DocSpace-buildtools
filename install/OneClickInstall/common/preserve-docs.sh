@@ -64,8 +64,8 @@ db_connection_checksum() {
 
 # Goes on with an Apps package that a failed run left unconfigured. The next apt-get install of any package configures such a DEB, an RPM is configured only by the installer. Both need the database connection that the failed run saved; without one install_product runs again
 resume_product_install() {
-	local PACKAGE_STATUS PACKAGE_VERSION DOCS_NAME CONNECTION_SAVED="false"
-	RESUME_PRODUCT_INSTALL="false"
+	local PACKAGE_STATUS PACKAGE_VERSION CONFIGURED_VERSION="" DOCS_NAME CONNECTION_SAVED="false"
+	RESUME_PRODUCT_INSTALL="false" FIRST_INSTALL="false"
 	! saved_db_connections | grep . >/dev/null || CONNECTION_SAVED="true"
 	if is_rpm_host; then
 		PACKAGE_VERSION=$(rpm -q --qf '%{VERSION}.%{RELEASE}' "${package}" 2>/dev/null) || return 0
@@ -77,10 +77,21 @@ resume_product_install() {
 			CONNECTION_SAVED="false"
 		fi
 	else
-		read -r PACKAGE_STATUS PACKAGE_VERSION < <(dpkg-query -W -f='${db:Status-Status} ${Version}\n' "${package}" 2>/dev/null) || return 0
+		read -r PACKAGE_STATUS PACKAGE_VERSION CONFIGURED_VERSION < <(dpkg-query -W -f='${db:Status-Status} ${Version} ${Config-Version}\n' "${package}" 2>/dev/null) || return 0
 		[[ "${PACKAGE_STATUS}" =~ ^(unpacked|half-configured|config-files)$ ]] || return 0
 		# config-files: a complete installation was removed
 		[ "${PACKAGE_STATUS}:${CONNECTION_SAVED}" != "config-files:true" ] || return 0
+	fi
+	# With a saved connection this may be a failed update: then dpkg knows the version configured before, or the removed package of the former name
+	if [ "${CONNECTION_SAVED}" = "false" ] || ! { is_rpm_host || [ -n "${CONFIGURED_VERSION}" ] \
+		|| dpkg-query -W -f='${db:Status-Status}\n' "${legacy_product}" 2>/dev/null | grep -qx config-files; }; then
+		FIRST_INSTALL="true"
+		# An own Docs has this address, in debconf too, and no backup of a user's configuration. Earlier releases leave no mark, an update of Docs makes it stale
+		if [ ! -f "${DS_CONF_FILE}.apps.bak" ] && [ ! -f "${DS_CONF_FILE}.ssl.bak" ] && DOCS_NAME=$(installed_docs_package) \
+			&& [ "$(docs_listen_address "${DS_CONF_FILE}")" = "127.0.0.1:${DS_PORT:-8083}" ] \
+			&& { is_rpm_host || [ "$(docs_debconf_address)" = "127.0.0.1:${DS_PORT:-8083}" ]; }; then
+			mark_own_docs "${DOCS_NAME}"
+		fi
 	fi
 	if [ "${CONNECTION_SAVED}" = "true" ]; then
 		PRODUCT_INSTALLED="true"
@@ -94,11 +105,6 @@ resume_product_install() {
 	else
 		# config-files: a run that removed the DEB here failed before install_product. The RPM stays, as its removal deletes the files of the other packages
 		is_rpm_host || apt_get remove -yq "${package}"
-		# An own Docs listens on this address and has no backup of a user's configuration. Earlier releases leave no mark, an update of Docs makes it stale
-		if [ ! -f "${DS_CONF_FILE}.apps.bak" ] && [ ! -f "${DS_CONF_FILE}.ssl.bak" ] && DOCS_NAME=$(installed_docs_package) \
-			&& [ "$(docs_listen_address "${DS_CONF_FILE}")" = "127.0.0.1:${DS_PORT:-8083}" ]; then
-			mark_own_docs "${DOCS_NAME}"
-		fi
 		# They hold ports that check_ports needs free
 		systemctl stop openresty "${product}-*.service" >/dev/null 2>&1 || true
 	fi
@@ -116,15 +122,17 @@ prepare_docs_install() {
 		package_installed "${PACKAGE_NAME}" || continue
 		echo "${PACKAGE_NAME} $RES_APP_INSTALLED"
 		# An RPM is installed without its configuration too, resume_product_install decided about it
-		{ [ "${RESUME_PRODUCT_INSTALL}" = true ] && [ "${PACKAGE_NAME}" = "${package}" ]; } || PRODUCT_INSTALLED="true"
+		{ [ "${RESUME_PRODUCT_INSTALL}" = true ] && [ "${PACKAGE_NAME}" = "${package}" ]; } || PRODUCT_INSTALLED="true" FIRST_INSTALL="false"
 	done
+	# resume_product_install sets it too, for a failed first installation that counts as installed
+	[ "${PRODUCT_INSTALLED}" = true ] || FIRST_INSTALL="true"
 
 	if DS_INSTALLED_PKG_NAME=$(installed_docs_package); then
 		echo "${DS_INSTALLED_PKG_NAME} $RES_APP_INSTALLED"
 		DOCUMENT_SERVER_INSTALLED="true"
 	fi
 
-	RESUME_DOCS_INSTALL=false
+	RESUME_DOCS_INSTALL=false OLD_RELEASE_CHANGED_DOCS=false
 	if [ "${DOCUMENT_SERVER_INSTALLED}" = true ] && [ -f "${DS_CONF_FILE}.apps.install-pending" ]; then
 		RESUME_DOCS_INSTALL=true
 		# A resumed Apps is configured in this run anyway
@@ -139,23 +147,39 @@ prepare_docs_install() {
 
 	# Save the state before the first Apps installation, including --update on a host with Docs only. The installer marks a Docs that it installed itself.
 	if [ "${DOCUMENT_SERVER_INSTALLED}" = true ] \
-		&& { { [ "${PRODUCT_INSTALLED}" = false ] && ! own_docs_installed; } || [ "${RESUME_DOCS_INSTALL}" = true ]; }; then
+		&& { { [ "${FIRST_INSTALL}" = true ] && ! own_docs_installed; } || [ "${RESUME_DOCS_INSTALL}" = true ]; }; then
 		DS_BACKUP_FILE="${DS_CONF_FILE}.apps.bak"
+		# Package installation can succeed before Apps configuration fails.
+		touch "${DS_CONF_FILE}.apps.install-pending"
 		if [ ! -f "${DS_BACKUP_FILE}" ]; then
+			# The uninstaller of version 4.0.2 does not return this folder of Docs
+			create_docs_data_dir
 			stat -Lc '%u %g %a' "/var/www/${package_sysname}/Data" > "${DS_CONF_FILE}.apps.data-access.bak.tmp"
 			mv -f -- "${DS_CONF_FILE}.apps.data-access.bak.tmp" "${DS_CONF_FILE}.apps.data-access.bak"
+			# A failed run has installed servers for Apps too, so after it only those that Docs runs on are listed, or all when that cannot be told
+			DOCS_SERVERS=""
+			[ "${RESUME_PRODUCT_INSTALL}" = false ] || DOCS_SERVERS=$(docs_runtime_packages 2>/dev/null) || DOCS_SERVERS=""
 			for PACKAGE_NAME in mysql-server mysql-community-server percona-server-server redis-server redis valkey rabbitmq-server; do
-				if package_installed "${PACKAGE_NAME}"; then
+				if package_installed "${PACKAGE_NAME}" && { [ -z "${DOCS_SERVERS}" ] || grep -qxF "${PACKAGE_NAME}" <<< "${DOCS_SERVERS}"; }; then
 					printf '%s\n' "${PACKAGE_NAME}"
 				fi
 			done > "${DS_CONF_FILE}.apps.dependencies.bak.tmp"
 			mv -f -- "${DS_CONF_FILE}.apps.dependencies.bak.tmp" "${DS_CONF_FILE}.apps.dependencies.bak"
-			DS_ORIGINAL_CONF="${DS_CONF_FILE}"
-			# Version 4.0.2 moves a user's HTTPS Docs to HTTP on 127.0.0.1 and keeps its original configuration only in this backup
+			cp -pL -- "${DS_CONF_FILE}" "${DS_BACKUP_FILE}.tmp"
+			# Version 4.0.2 changes a user's Docs without this snapshot. Docs gets its configuration back below, so that Apps takes its certificate over
 			if [ -f "${DS_CONF_FILE}.ssl.bak" ] && [[ "$(docs_listen_address "${DS_CONF_FILE}")" == 127.0.0.1:* ]]; then
-				DS_ORIGINAL_CONF="${DS_CONF_FILE}.ssl.bak"
+				cp -pL -- "${DS_CONF_FILE}.ssl.bak" "${DS_BACKUP_FILE}.tmp"
+				# A removed Apps may leave its proxy configuration, and since then the user may have put another proxy before Docs
+				if [ "${RESUME_PRODUCT_INSTALL}" = true ] || [ ! -e "/etc/openresty/conf.d/${package_sysname}-proxy.conf" ]; then
+					OLD_RELEASE_CHANGED_DOCS=true
+					# It may be the user's work too, when the uninstaller of version 4.0.2 removed the proxy configuration. The uninstallers keep this copy
+					cp -pL -- "${DS_CONF_FILE}" "${DS_CONF_FILE}.unused"
+					echo "Restoring the original configuration of ${DS_INSTALLED_PKG_NAME}, the current one is kept in ${DS_CONF_FILE}.unused"
+				fi
+			elif [ "${RESUME_PRODUCT_INSTALL}" = true ] && docs_moved_to_loopback; then
+				expose_docs "${DS_BACKUP_FILE}.tmp"
+				OLD_RELEASE_CHANGED_DOCS=true
 			fi
-			cp -pL -- "${DS_ORIGINAL_CONF}" "${DS_BACKUP_FILE}.tmp"
 			mv -f -- "${DS_BACKUP_FILE}.tmp" "${DS_BACKUP_FILE}"
 			# A failed configuration of Apps in earlier releases stops a user's Docs too, and this run does not configure it
 			systemctl list-unit-files 'ds-*.service' --state=enabled --no-legend | awk '{print $1}' | xargs -r systemctl start \
@@ -163,11 +187,20 @@ prepare_docs_install() {
 		fi
 		DOCS_RECONFIGURED=false
 		trap finish_docs_install EXIT
-		# Package installation can succeed before Apps configuration fails.
-		touch "${DS_CONF_FILE}.apps.install-pending"
-		if [ "${RESUME_DOCS_INSTALL}" = true ]; then
+		if [ "${RESUME_DOCS_INSTALL}" = true ] || [ "${OLD_RELEASE_CHANGED_DOCS}" = true ]; then
 			systemctl stop "${product}-*.service" "${legacy_product}-*.service" >/dev/null 2>&1 || true
-			restore_docs_configuration "${DS_CONF_FILE}" "${DS_INSTALLED_PKG_NAME}" || exit 1
+			RESUME_DOCS_INSTALL=true
+			if ! restore_docs_configuration "${DS_CONF_FILE}" "${DS_INSTALLED_PKG_NAME}"; then
+				# With a certificate that can be used the failure has another cause, so the backup stays for the next run
+				{ [ "${OLD_RELEASE_CHANGED_DOCS}" = true ] && ! docs_certificate_valid "${DS_BACKUP_FILE}"; } || exit 1
+				# An old backup may name a certificate that is gone, then the configuration that works now is the one to return to
+				cp -pL -- "${DS_BACKUP_FILE}" "${DS_CONF_FILE}.unused"
+				cp -pL -- "${DS_CONF_FILE}" "${DS_BACKUP_FILE}.tmp"
+				expose_docs "${DS_BACKUP_FILE}.tmp"
+				mv -f -- "${DS_BACKUP_FILE}.tmp" "${DS_BACKUP_FILE}"
+				RESUME_DOCS_INSTALL=false
+				warn "the original configuration of ${DS_INSTALLED_PKG_NAME} cannot be used, so it stays on plain HTTP as the previous run left it. The original one is kept in ${DS_CONF_FILE}.unused"
+			fi
 			restore_docs_data_access "${DS_CONF_FILE}" || exit 1
 		fi
 	fi
@@ -254,15 +287,23 @@ certificate_matches_key() {
 	[ -n "$PUBLIC_KEY" ] && [ "$PUBLIC_KEY" = "$(openssl pkey -pubout -passin pass: -in "$2" 2>/dev/null)" ]
 }
 
+# Checks that the certificate and the key in a Docs configuration can be used: docs_certificate_valid <config>
+docs_certificate_valid() {
+	certificate_matches_key "$(grep -oP '^\s*ssl_certificate\s+\K[^;]+' "$1" | head -1)" "$(grep -oP '^\s*ssl_certificate_key\s+\K[^;]+' "$1" | head -1)"
+}
+
 # Sets INHERIT_SSL_* to the certificate and the domain of a Docs that serves HTTPS, so that Apps takes over as the HTTPS front end
 find_docs_certificate() {
-	local CERT KEY DOMAIN INTERNAL_PORTAL="" PROXY_CONF="/etc/openresty/conf.d/${package_sysname}-proxy.conf"
+	local CERT KEY DOMAIN LEFTOVER INTERNAL_PORTAL="" PROXY_CONF="/etc/openresty/conf.d/${package_sysname}-proxy.conf"
 	grep -qE '^\s*listen\s+\S*:?443\b.*\bssl\b' "$DS_CONF_FILE" 2>/dev/null || return 0
+	# On DEB /etc/openresty is a link that is removed with the openresty package, the folder behind it stays
+	[ -e /etc/openresty ] || PROXY_CONF="/usr/local/openresty/nginx/conf/conf.d/${package_sysname}-proxy.conf"
 	# A removed Apps leaves its proxy configuration behind. With HTTPS on port 443, which Docs holds again, OpenResty could not start; without this conflict it goes on as it was.
 	if [ "${PRODUCT_INSTALLED}" != true ] && grep -qs ssl_certificate "${PROXY_CONF}"{,.save}; then
 		{ grep -qsE '^\s*listen\s+(\S*:)?443\b' "${PROXY_CONF}"{,.save} && grep -qE '^\s*listen\s+(\S*:)?443\b' "$DS_CONF_FILE"; } || return 0
-		rm -f -- "${PROXY_CONF}.save"
-		[ ! -f "${PROXY_CONF}" ] || mv -fv -- "${PROXY_CONF}" "${PROXY_CONF}.removed"
+		for LEFTOVER in "${PROXY_CONF}.save" "${PROXY_CONF}"; do
+			[ ! -f "${LEFTOVER}" ] || mv -fv -- "${LEFTOVER}" "${PROXY_CONF}.removed"
+		done
 	fi
 
 	CERT="$(grep -oP '^\s*ssl_certificate\s+\K[^;]+' "$DS_CONF_FILE" | head -1)"
@@ -293,7 +334,8 @@ drop_docs_certificate() {
 # Moves Docs to plain HTTP on a loopback port, because Apps serves HTTPS with its certificate now
 switch_docs_to_http() {
 	local NEW_PORT="${DS_PORT:-8083}" CONF_TEMPLATE="${DS_CONF_FILE}.tmpl" PORT_443_OWNER SECURE_LINK_SECRET CONFIG_ERROR=""
-	require_free_docs_port "$NEW_PORT"
+	# Docs may listen on this port itself: version 4.0.2 moves only its port 80 when it does not take the certificate over
+	grep -qE "^\s*listen\s+(\S*:)?${NEW_PORT}\b" "$DS_CONF_FILE" || require_free_docs_port "$NEW_PORT"
 	# Older ss may omit process names; active nginx is enough after cert/key validation.
 	PORT_443_OWNER="$(ss -H -lntp 2>/dev/null | grep -E ':443\s' | grep -oP 'users:\(\("\K[^"]+' | head -1)"
 	if { [ -n "$PORT_443_OWNER" ] && [ "$PORT_443_OWNER" != "nginx" ]; } || { [ -z "$PORT_443_OWNER" ] && ! systemctl is-active --quiet nginx 2>/dev/null; }; then
@@ -355,6 +397,28 @@ move_docs_off_required_port() {
 # Prints the IPv4 address with the port that a Docs configuration listens on: docs_listen_address <config>
 docs_listen_address() {
 	sed -nE 's/^[[:space:]]*listen[[:space:]]+([0-9.]+:[0-9]+)[[:space:];].*/\1/p' "$1" | head -1
+}
+
+# Prints the answer that debconf has to a question, or nothing: get_debconf_answer <question>
+get_debconf_answer() {
+    debconf-communicate 2>/dev/null <<< "GET $1" | awk '$1 == 0 { sub(/^0 ?/, ""); print }'
+}
+
+# Prints the address that the answers of the Docs DEB keep. Apps changes a user's address only in the file when it moves Docs to loopback
+docs_debconf_address() {
+	get_debconf_answer "${DS_COMMON_NAME:-onlyoffice}/listenaddress"
+}
+
+# Checks that a configuration of Apps moved Docs to loopback, which an RPM does not show
+docs_moved_to_loopback() {
+	local LISTEN_ADDRESS
+	LISTEN_ADDRESS=$(docs_listen_address "${DS_CONF_FILE}")
+	! is_rpm_host && [[ "${LISTEN_ADDRESS}" == 127.0.0.1:* ]] && [ "$(docs_debconf_address)" = "0.0.0.0:${LISTEN_ADDRESS##*:}" ]
+}
+
+# Makes a Docs configuration listen on all the addresses instead of the loopback ones: expose_docs <config>
+expose_docs() {
+	sed -i -E 's/(^[[:space:]]*listen[[:space:]]+)127\.0\.0\.1:/\10.0.0.0:/; s/(^[[:space:]]*listen[[:space:]]+)\[::1\]:/\1[::]:/' "$1"
 }
 
 # Keeps the new address in the answers of the Docs package, which its next update applies
@@ -494,7 +558,7 @@ restore_docs_configuration() (
         && ! grep -qE '^[[:space:]]*(ssl_certificate|listen[[:space:]].*[[:space:]]ssl)' "${DS_CONF_FILE}"; then
         # Fresh installations have no snapshot; expose the existing HTTP listener without changing its port.
         cp -pL -- "${DS_CONF_FILE}" "${WORK}/standalone.conf" || exit 1
-        sed -i -E 's/(^[[:space:]]*listen[[:space:]]+)127\.0\.0\.1:/\10.0.0.0:/; s/(^[[:space:]]*listen[[:space:]]+)\[::1\]:/\1[::]:/' "${WORK}/standalone.conf" || exit 1
+        expose_docs "${WORK}/standalone.conf" || exit 1
     else
         echo "Cannot keep Docs automatically: no original configuration was saved and the current configuration is not a standard HTTP setup." >&2
         exit 1
@@ -524,8 +588,9 @@ restore_docs_configuration() (
                 fi
             done
         elif grep -qE '/var/www/onlyoffice/(apps|docspace)' "${DS_RENEWAL_FILE}" 2>/dev/null; then
-            echo "No original renewal configuration for ${DS_CERT_NAME}. Restore it manually before removing Apps." >&2
-            exit 1
+            echo "No original renewal configuration for ${DS_CERT_NAME}. Restore it manually before removing Apps or if Apps stays uninstalled." >&2
+            # Version 4.0.2 saves no copy; an installation goes on, as Apps takes the renewal over again
+            [ "${RESUME_DOCS_INSTALL:-false}" = true ] || exit 1
         fi
     fi
 
@@ -582,6 +647,12 @@ restore_docs_configuration() (
     exit 0
 )
 
+# Creates the data folder of Docs if it is missing, as the removal of the Apps packages deletes it when it is empty
+create_docs_data_dir() {
+    local DATA_DIR="/var/www/${package_sysname}/Data"
+    [ -d "${DATA_DIR}" ] || { mkdir -p -- "${DATA_DIR}" && chmod 755 "${DATA_DIR}" && chown ds:ds "${DATA_DIR}"; }
+}
+
 restore_docs_data_access() {
     local BACKUP="$1.apps.data-group.bak" DATA_GROUP DATA_UID DATA_GID DATA_MODE
     local DATA_DIR="/var/www/${package_sysname}/Data"
@@ -591,10 +662,8 @@ restore_docs_data_access() {
         mkdir -p -- "${DATA_DIR}" || return 1
         chown "${DATA_UID}:${DATA_GID}" "${DATA_DIR}" || return 1
         chmod "${DATA_MODE}" "${DATA_DIR}" || return 1
-    elif [ ! -d "${DATA_DIR}" ]; then
-        mkdir -p -- "${DATA_DIR}" || return 1
-        chmod 755 "${DATA_DIR}" || return 1
-        chown ds:ds "${DATA_DIR}" || return 1
+    else
+        create_docs_data_dir || return 1
     fi
     if [ -f "${BACKUP}" ]; then
         while IFS= read -r DATA_GROUP; do

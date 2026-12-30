@@ -90,6 +90,12 @@ mysql_login_works() {
     MYSQL_PWD="$1" mysql --connect-expired-password -h "${MYSQL_PROBE_HOST}" -P "${MYSQL_SERVER_PORT}" -u "${MYSQL_SERVER_USER}" -e ";" >/dev/null 2>&1
 }
 
+# Checks a login with this very password, not with one from an option file: mysql_password_works <password> [option]...
+mysql_password_works() {
+    # --no-defaults still reads ~/.mylogin.cnf
+    MYSQL_TEST_LOGIN_FILE=/dev/null MYSQL_PWD="$1" mysql --no-defaults "${@:2}" -h "${MYSQL_PROBE_HOST}" -P "${MYSQL_SERVER_PORT}" -u "${MYSQL_SERVER_USER}" -e ";" >/dev/null 2>&1
+}
+
 # Sets <variable> to the first password that logs in (its value, the saved one, none, a candidate) and saves it, or exits: find_mysql_password <variable> [candidate]...
 find_mysql_password() {
     local VARIABLE="$1" PASSWORD
@@ -98,9 +104,9 @@ find_mysql_password() {
     for PASSWORD in ${!VARIABLE:+"${!VARIABLE}"} "$(saved_mysql_password)" "" "$@"; do
         if mysql_login_works "${PASSWORD}"; then
             printf -v "${VARIABLE}" '%s' "${PASSWORD}"
-            # Saved only if it is the root password of the local MySQL, not expired and not replaced by one from an option file; --no-defaults still reads ~/.mylogin.cnf
+            # Saved only if it is the root password of the local MySQL, not expired and not replaced by one from an option file
             if [ -n "${PASSWORD}" ] && [ "${MYSQL_SERVER_USER}@${MYSQL_PROBE_HOST}" = "root@127.0.0.1" ] \
-                && MYSQL_TEST_LOGIN_FILE=/dev/null MYSQL_PWD="${PASSWORD}" mysql --no-defaults -h "${MYSQL_PROBE_HOST}" -P "${MYSQL_SERVER_PORT}" -u root -e ";" >/dev/null 2>&1; then
+                && mysql_password_works "${PASSWORD}"; then
                 save_mysql_password "${PASSWORD}"
             fi
             return 0

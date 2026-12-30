@@ -234,15 +234,17 @@ jobs:
             PACKAGES_DIR="${BUILD_WORKSPACE}/install/rpm/SPECS/RPMS/noarch" REPO_URL="$REPO_URL_RPM"
           fi
           export CURL_AUTH_FILE REPO_URL PACKAGE_TYPE
-          find "$PACKAGES_DIR" -name "*.${PACKAGE_TYPE}" | xargs -P4 -I{} bash -c '
+          # One package at a time: with parallel uploads Nexus answers 504 at times and stores a package without adding it to the index
+          find "$PACKAGES_DIR" -name "*.${PACKAGE_TYPE}" | while read -r package; do
             # The DEB repository takes a form upload to its URL, the RPM repository a PUT of the file under its own name
             if [ "$PACKAGE_TYPE" = "deb" ]; then
-              UPLOAD_ARGS=(-H "Content-Type: multipart/form-data" --data-binary "@$1" "$REPO_URL")
+              UPLOAD_ARGS=(-H "Content-Type: multipart/form-data" --data-binary "@$package" "$REPO_URL")
             else
-              UPLOAD_ARGS=(--upload-file "$1" "$REPO_URL/$(basename "$1")")
+              UPLOAD_ARGS=(--upload-file "$package" "$REPO_URL/$(basename "$package")")
             fi
-            curl -sS --fail --retry 10 --retry-delay 10 --connect-timeout 60 --max-time 180 -K "$CURL_AUTH_FILE" "${UPLOAD_ARGS[@]}" \
-            && echo -e "\e[32m[Success] $(basename "$1")\e[0m" || echo "::warning:: [Uploading errors] $(basename "$1")"' _ {}
+            curl -sS --fail --retry 10 --retry-delay 10 --retry-max-time 300 --connect-timeout 60 --max-time 180 -K "$CURL_AUTH_FILE" "${UPLOAD_ARGS[@]}" \
+            && echo -e "\e[32m[Success] $(basename "$package")\e[0m" || echo "::warning:: [Uploading errors] $(basename "$package")"
+          done
           # A package missing from the repository index breaks every install of the build, so the step fails unless the index lists them all
           bash "${BUILD_WORKSPACE}/.github/scripts/check-${PACKAGE_TYPE}-repo-index.sh" "$PACKAGES_DIR"
 
