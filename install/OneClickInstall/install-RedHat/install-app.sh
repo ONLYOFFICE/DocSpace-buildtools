@@ -77,6 +77,13 @@ logged_mysql_password() {
     grep "temporary password" /var/log/mysqld.log 2>/dev/null | awk 'END {print $NF}'
 }
 
+# Checks that the root password of MySQL is still the temporary one, which allows nothing but its change
+mysql_password_is_temporary() {
+    local TEMPORARY_PASSWORD
+    TEMPORARY_PASSWORD=$(logged_mysql_password)
+    [ -n "${TEMPORARY_PASSWORD}" ] && mysql_password_works "${TEMPORARY_PASSWORD}" --connect-expired-password && ! mysql_password_works "${TEMPORARY_PASSWORD}"
+}
+
 # Replaces the temporary root password of a new MySQL, which stays readable in its log
 set_mysql_root_password() {
     local TEMPORARY_PASSWORD
@@ -89,12 +96,14 @@ set_mysql_root_password() {
 
     # The fixed prefix satisfies the default password policy; random_string has no ; and =, which break connection strings
     MYSQL_ROOT_PASS=${MYSQL_ROOT_PASS:-"Aa1_$(random_string 20)"}
+    # MySQL reads a backslash in SQL by its sql_mode, which a session with a temporary password can neither show nor change
+    [[ "${MYSQL_ROOT_PASS}" != *[\\\']* ]] || die "MYSQL_ROOT_PASS must not have a backslash or a single quote, as the installer sets it as the password of a new MySQL."
+    # Before the change: a run that stops in between would lose it
+    save_mysql_password "${MYSQL_ROOT_PASS}"
     # The passwords go through the environment and stdin, so they never appear in a command line
     MYSQL_PWD="${TEMPORARY_PASSWORD}" mysql --connect-expired-password -u "${MYSQL_SERVER_USER}" >/dev/null 2>&1 \
         <<< "ALTER USER '${MYSQL_SERVER_USER}'@'localhost' IDENTIFIED WITH caching_sha2_password BY '${MYSQL_ROOT_PASS}'" \
-        || die "MySQL refused the new root password. Check ~/.my.cnf for an old password, and if you set MYSQL_ROOT_PASS, check it against the password policy of MySQL.
-Then set the root password by hand with the temporary one from /var/log/mysqld.log, pass it in MYSQL_ROOT_PASS and run the installer again."
-    save_mysql_password "${MYSQL_ROOT_PASS}"
+        || { remove_saved_mysql_password; die "MySQL refused the new root password. Check ~/.my.cnf for an old password, and if you set MYSQL_ROOT_PASS, check it against the password policy of MySQL. Then run the installer again."; }
 }
 
 # Disables the default sites of nginx, which take port 80 from OpenResty
@@ -193,8 +202,13 @@ if [ "${MYSQL_FIRST_TIME_INSTALL}" = "true" ]; then
     set_mysql_root_password
 elif [ "$PRODUCT_INSTALLED" = "false" ]; then
     wait_for_mysql
-    # Earlier installers made the root password from the temporary one
-    find_mysql_password MYSQL_ROOT_PASS "$(logged_mysql_password | sed 's/[;=]/%/g')"
+    if mysql_password_is_temporary; then
+        # Nobody has set the root password yet, for example the run that installed this MySQL stopped before that
+        set_mysql_root_password
+    else
+        # Earlier installers made the root password from the temporary one
+        find_mysql_password MYSQL_ROOT_PASS "$(logged_mysql_password | sed 's/[;=]/%/g')"
+    fi
 fi
 
 [ "$DOCUMENT_SERVER_INSTALLED" != "false" ] || install_docs
