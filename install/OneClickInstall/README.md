@@ -85,7 +85,7 @@ sudo bash <script-name> package -h
 #### Registry & Images
 | Flag                    | Value placeholder                         | Default value             | Description                    |
 |-------------------------|-------------------------------------------|---------------------------|--------------------------------|
-| `--registry`            | `<URL>`                                   | -                         | Docker registry URL            |
+| `--registry`            | `<URL>`                                   | -                         | Docker registry URL; an update without the flag keeps it |
 | `--username`            | `<USER>`                                  | -                         | Registry login                 |
 | `--password`            | `<PASS>`                                  | -                         | Registry password              |
 | `--volumesdir`          | `<DIR>`                                   | `/var/lib/docker/volumes` | Host dir for Docker volumes    |
@@ -255,6 +255,11 @@ sudo bash apps-install.sh \
   --username USER \
   --password PASS
 ```
+An update without `--registry` keeps using this registry. Pass the flag once more in two cases:
+- the previous update was an offline one, which uses the Docker Hub image names;
+- the installation is older than 4.1.0 and its registry works over `http://`.
+
+To return to Docker Hub, clear `REGISTRY` in `/app/onlyoffice/.env` before the update.
 
 7. Set JWT header & secret
 ```bash

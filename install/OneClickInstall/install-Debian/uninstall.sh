@@ -98,6 +98,8 @@ if [ "$UNINSTALL_DEPENDENCIES" = true ]; then
     done
 fi
 
+load_part common/mysql.sh
+
 remove_apps_packages() {
     systemctl stop "${product}-*.service" "${legacy_product}-*.service" >/dev/null 2>&1 || true
     [ "${#PACKAGES_TO_UNINSTALL[@]}" -gt 0 ] || return 0
@@ -120,7 +122,10 @@ fi
 [ "${REMOVE_RESULT}" -eq 0 ] || exit "${REMOVE_RESULT}"
 remove_rabbitmq_loopback_settings
 # MySQL leaves its databases behind, and a new installation cannot use them without their root password
-[ "${DELETE_MYSQL_DATA}" != true ] || rm -rf /var/lib/mysql
+if [ "${DELETE_MYSQL_DATA}" = true ]; then
+    rm -rf /var/lib/mysql
+    remove_saved_mysql_password
+fi
 [ "${KEEP_DOCS}" = true ] || [ "${UNINSTALL_DEPENDENCIES}" != true ] || apt_get autoremove -y
 apt-get clean
 rm -f -- /etc/apt/preferences.d/00onlyoffice-docs-*.pref
@@ -133,5 +138,6 @@ rm -f -- "/etc/${package_sysname}/documentserver/nginx/ds.conf".{apps.bak,ssl.ba
 # Uninstall swap file if it exists
 remove_swap "/${product}_swapfile" "/${legacy_product}_swapfile"
 
+report_saved_mysql_password
 echo -e "Uninstallation of ${product_name}" \
          "$( [ "$UNINSTALL_DEPENDENCIES" = true ] && echo "and all dependencies" ) \e[32mcompleted.\e[0m"

@@ -168,9 +168,9 @@ check_file_format() {
 }
 
 db() { 
-  eval_env_parameters "PRODUCT|CONTAINER_PREFIX|NETWORK_NAME|MYSQL_HOST|MYSQL_CONTAINER_NAME|MYSQL_PORT|MYSQL_USER|MYSQL_PASSWORD|MYSQL_DATABASE"
+  eval_env_parameters "REGISTRY|PRODUCT|CONTAINER_PREFIX|MYSQL_VERSION|MYSQL_IMAGE|NETWORK_NAME|MYSQL_HOST|MYSQL_CONTAINER_NAME|MYSQL_PORT|MYSQL_USER|MYSQL_PASSWORD|MYSQL_DATABASE"
   # The password reaches the client through the environment, so it is not part of any command line
-  MYSQL_PWD="${MYSQL_PASSWORD}" docker run --rm -e MYSQL_PWD --network="${NETWORK_NAME}" mysql:"$(docker images --format '{{.Tag}}' mysql | head -n1 || echo latest)" \
+  MYSQL_PWD="${MYSQL_PASSWORD}" docker run --rm -e MYSQL_PWD --network="${NETWORK_NAME}" "${REGISTRY}${MYSQL_IMAGE}" \
       mysql -h"${MYSQL_HOST:-$MYSQL_CONTAINER_NAME}" -P"${MYSQL_PORT:-3306}" -u"${MYSQL_USER}" "${MYSQL_DATABASE}" "$@"
 }
 

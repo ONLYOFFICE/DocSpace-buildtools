@@ -39,7 +39,7 @@
 set -e
 
 # The entry scripts of earlier releases do not load all the shared helpers
-declare -F limit_rabbitmq_to_loopback >/dev/null || { echo "Error: a new version of the installer was released, download it again and start it" >&2; exit 1; }
+declare -F wait_for_ready >/dev/null || { echo "Error: a new version of the installer was released, download it again and start it" >&2; exit 1; }
 
 update_docs() {
     if package_installed "${DOCS_PACKAGE}"; then
@@ -107,10 +107,9 @@ if [ "$UPDATE" = "true" ] && [ "$DOCUMENT_SERVER_INSTALLED" = "true" ] && [ "${P
     update_docs
 fi
 
-# The root password of a MySQL installed before this run was not set here
 if [ "${MYSQL_FIRST_TIME_INSTALL}" != "true" ] && [ "$PRODUCT_INSTALLED" = "false" ]; then
     wait_for_mysql
-    mysql_login_works "${MYSQL_SERVER_PASS}" || die_mysql_login MYSQL_SERVER_PASS
+    find_mysql_password MYSQL_SERVER_PASS "${DEBCONF_MYSQL_PASS}"
 fi
 
 [ "$DOCUMENT_SERVER_INSTALLED" != "false" ] || install_docs
@@ -121,6 +120,8 @@ if [ "$PRODUCT_INSTALLED" = "false" ]; then
 else
     update_product
 fi
+
+wait_for_ready 5007
 
 echo ""
 echo "$RES_INSTALL_SUCCESS"

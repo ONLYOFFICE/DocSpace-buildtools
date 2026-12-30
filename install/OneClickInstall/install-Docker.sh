@@ -208,13 +208,16 @@ pause_xtrace
 load_part install-Docker-args.sh "$@"
 resume_xtrace
 load_part common/swap.sh
+load_part common/ready.sh
 # Docs lifecycle: fresh installs, adoption of an existing container and later updates
 load_part install-Docker-docs.sh
 
+# Files has a container of its own only in microservices, the other modes run it in ASC.Monolith
 select_deployment_mode () {
   case "${DEPLOYMENT_MODE}" in
     standalone)
       CONTAINER_NAME="${PACKAGE_SYSNAME}-${PRODUCT}"
+      FILES_CONTAINER="${CONTAINER_NAME}" FILES_PORT=5051
       IMAGE_NAME="${PACKAGE_SYSNAME}/${STATUS}${PRODUCT}"
       SERVICES=("${PRODUCT}")
       COMPOSE_FILES=(-f "${BASE_DIR}/docker-compose.yml")
@@ -222,6 +225,7 @@ select_deployment_mode () {
       ;;
     stack)
       CONTAINER_NAME="${PACKAGE_SYSNAME}-dotnet-services"
+      FILES_CONTAINER="${CONTAINER_NAME}" FILES_PORT=5051
       IMAGE_NAME="${PACKAGE_SYSNAME}/${STATUS}${PRODUCT}-dotnet"
       SERVICES=("${PRODUCT}-stack" proxy)
       COMPOSE_FILES=()
@@ -232,6 +236,7 @@ select_deployment_mode () {
       ;;
     *)
       CONTAINER_NAME="${PACKAGE_SYSNAME}-api"
+      FILES_CONTAINER="${PACKAGE_SYSNAME}-files" FILES_PORT=5050
       IMAGE_NAME="${PACKAGE_SYSNAME}/${STATUS}${PRODUCT}-dotnet"
       SERVICES=(migration-runner identity "${PRODUCT}" proxy)
       COMPOSE_FILES=()
@@ -559,13 +564,20 @@ get_env_parameter () {
 get_tag_from_registry () {
 	# Keep credentials and the registry token out of the xtrace log
 	pause_xtrace
-	local CREDENTIALS="" TOKEN="" AUTH_HEADER="" ARCH REGISTRY_TAGS_URL JQ_FILTER HUB_FALLBACK="false" CURL_FLAGS="-fsS"
+	local CREDENTIALS="" CREDENTIAL_HELPER REGISTRY_HOST TOKEN="" AUTH_HEADER="" ARCH REGISTRY_TAGS_URL JQ_FILTER HUB_FALLBACK="false" CURL_FLAGS="-fsS"
 
 	if [[ -n ${REGISTRY_URL} ]]; then
 		if [[ -n ${USERNAME} && -n ${PASSWORD} ]]; then
 			CREDENTIALS=$(printf '%s:%s' "$USERNAME" "$PASSWORD" | base64 | tr -d '\n')
 		elif [[ -f "$HOME/.docker/config.json" ]]; then
-			CREDENTIALS=$(jq -r --arg registry "${REGISTRY_URL}" '.auths | to_entries[] | select(.key | contains($registry)).value.auth // empty' "$HOME/.docker/config.json")
+			# docker login names the entry host[:port], without the scheme and the path
+			REGISTRY_HOST=$(sed -E 's~^https?://~~; s~/.*$~~' <<< "${REGISTRY_URL}")
+			CREDENTIALS=$(jq -r --arg registry "${REGISTRY_HOST}" '.auths[$registry].auth // empty' "$HOME/.docker/config.json")
+			CREDENTIAL_HELPER=$(jq -r --arg registry "${REGISTRY_HOST}" '.credHelpers[$registry] // .credsStore // empty' "$HOME/.docker/config.json")
+			# Docker Desktop keeps the login in a credential store, which prints plain text instead of JSON when it has none
+			if [[ -z ${CREDENTIALS} && -n ${CREDENTIAL_HELPER} ]]; then
+				CREDENTIALS=$("docker-credential-${CREDENTIAL_HELPER}" get <<< "${REGISTRY_HOST}" 2>/dev/null | jq -r '"\(.Username):\(.Secret)" | @base64' 2>/dev/null)
+			fi
 		fi
 		# Values written into a curl config must not carry quotes or line breaks
 		[[ ${CREDENTIALS} =~ ^[A-Za-z0-9+/=]*$ ]] || CREDENTIALS=""
@@ -678,8 +690,6 @@ set_mysql_params () {
 }
 
 set_apps_params() {
-	REGISTRY=${REGISTRY:-$(get_env_parameter "REGISTRY")}
-
 	ENV_EXTENSION=${ENV_EXTENSION:-$(get_env_parameter "ENV_EXTENSION" "${CONTAINER_NAME}")}
 	VOLUMES_DIR=${VOLUMES_DIR:-$(get_env_parameter "VOLUMES_DIR")}
 	APP_CORE_BASE_DOMAIN=${APP_CORE_BASE_DOMAIN:-$(get_env_parameter "APP_CORE_BASE_DOMAIN" "${CONTAINER_NAME}")}
@@ -932,9 +942,19 @@ chown_from_container () {
 		sh "${OWNER}" "${EXTRA_DIRS}"
 }
 
-# Prefer the already pulled app image so offline installs need no extra download
+get_app_image () {
+	echo "$(get_env_parameter "REGISTRY")${IMAGE_NAME}:${DOCKER_TAG}"
+}
+
+# Prefer the already pulled app image so offline installs need no extra download; with a registry Docker Hub may be out of reach, so it is always the app image
 get_helper_image () {
-	docker image inspect "${IMAGE_NAME}:${DOCKER_TAG}" >/dev/null 2>&1 && echo "${IMAGE_NAME}:${DOCKER_TAG}" || echo "alpine"
+	local APP_IMAGE
+	APP_IMAGE="$(get_app_image)"
+	if [ -n "$(get_env_parameter "REGISTRY")" ] || docker image inspect "${APP_IMAGE}" >/dev/null 2>&1; then
+		echo "${APP_IMAGE}"
+	else
+		echo "alpine"
+	fi
 }
 
 chown_app_volumes () {
@@ -992,7 +1012,7 @@ setup_custom_config () {
 	if [ ! -f "${CONFIG_OVERRIDE}" ]; then
 		if [ "${INSTALLATION_TYPE}" = "community" ]; then
 			echo '{}' > "${CONFIG_OVERRIDE}"
-		elif ! docker run --rm --entrypoint cat "$(get_env_parameter "REGISTRY")${IMAGE_NAME}:${DOCKER_TAG}" "/app/onlyoffice/config/appsettings.${INSTALLATION_TYPE}.json" > "${CONFIG_OVERRIDE}" 2>/dev/null; then
+		elif ! docker run --rm --entrypoint cat "$(get_app_image)" "/app/onlyoffice/config/appsettings.${INSTALLATION_TYPE}.json" > "${CONFIG_OVERRIDE}" 2>/dev/null; then
 			rm -f "${CONFIG_OVERRIDE}"; die "failed to seed ${CONFIG_OVERRIDE} from the image."
 		fi
 	fi
@@ -1316,7 +1336,7 @@ install_meet_chat () {
 decide_standalone_meet_chat () {
 	local FOUND
 	[[ "${INSTALL_PRODUCT} ${INSTALL_MEET} ${INSTALL_CHAT}" = true*true* ]] || return 0
-	FOUND="$(docker run --rm --user 0 --entrypoint sh "$(get_env_parameter "REGISTRY")${IMAGE_NAME}:${DOCKER_TAG}" -c '[ ! -d /app/onlyoffice/template/meet ] || echo both')" || exit 1
+	FOUND="$(docker run --rm --user 0 --entrypoint sh "$(get_app_image)" -c '[ ! -d /app/onlyoffice/template/meet ] || echo both')" || exit 1
 	if [ "${FOUND}" != "both" ]; then
 		echo "Note: this version of ${PRODUCT_NAME} has no meetings and chat."
 		INSTALL_MEET="false" INSTALL_CHAT="false"
@@ -1479,6 +1499,11 @@ remove_retired_event_bus_queues () {
 	delete_event_bus_queues "${QUEUES[@]}"
 }
 
+# The image tag of a container (after the last colon, as a registry may have a port), empty without a container or a tag
+get_container_tag () {
+	docker inspect --type container --format '{{.Config.Image}}' "$1" 2>/dev/null | sed -n 's/.*:\([^:/]*\)$/\1/p'
+}
+
 # The image ID of the MCP container, empty without a container
 get_mcp_image_id () {
 	docker inspect --type container --format '{{.Image}}' "${PACKAGE_SYSNAME}-mcp" 2>/dev/null
@@ -1502,7 +1527,7 @@ install_product () {
 				[ -n "$(docker ps -a -q -f "name=^${PACKAGE_SYSNAME}-api$")" ]; then
 				ACTUAL_CONTAINER="${PACKAGE_SYSNAME}-api"
 			fi
-			LOCAL_CONTAINER_TAG="$(docker inspect --format='{{index .Config.Image}}' "${ACTUAL_CONTAINER}" 2>/dev/null | awk -F':' '{print $2}';)"
+			LOCAL_CONTAINER_TAG="$(get_container_tag "${ACTUAL_CONTAINER}")"
 			echo "Updating images from tag ${LOCAL_CONTAINER_TAG} to ${DOCKER_TAG}..."
 
 			if [ "$LOCAL_CONTAINER_TAG" != "$DOCKER_TAG" ]; then
@@ -1563,10 +1588,10 @@ install_product () {
 
 		if [[ -n "${PREVIOUS_ELK_VERSION}" && "$(get_env_parameter "ELK_VERSION")" != "${PREVIOUS_ELK_VERSION}" ]]; then
 			docker ps -q -f name=${PACKAGE_SYSNAME}-elasticsearch | xargs -r docker stop
-			MYSQL_TAG=$(docker images --format "{{.Tag}}" mysql | head -n1)
+			MYSQL_CLIENT_IMAGE="$(get_env_parameter "REGISTRY")$(get_env_parameter "MYSQL_IMAGE" | sed "s/\${MYSQL_VERSION}/$(get_env_parameter "MYSQL_VERSION")/")"
 			MYSQL_CONTAINER_NAME=$(get_env_parameter "MYSQL_CONTAINER_NAME" | sed "s/\${CONTAINER_PREFIX}/${PACKAGE_SYSNAME}-/g")
 			# The docker client copies MYSQL_PWD from its own environment, so the password stays off the command line
-			MYSQL_PWD="${MYSQL_PASSWORD}" docker run --rm --network="$(get_env_parameter "NETWORK_NAME")" -e MYSQL_PWD mysql:${MYSQL_TAG:-latest} mysql -h "${MYSQL_HOST:-${MYSQL_CONTAINER_NAME}}" -P "${MYSQL_PORT:-3306}" -u "${MYSQL_USER}" "${MYSQL_DATABASE}" -e "TRUNCATE webstudio_index;"
+			MYSQL_PWD="${MYSQL_PASSWORD}" docker run --rm --network="$(get_env_parameter "NETWORK_NAME")" -e MYSQL_PWD "${MYSQL_CLIENT_IMAGE}" mysql -h "${MYSQL_HOST:-${MYSQL_CONTAINER_NAME}}" -P "${MYSQL_PORT:-3306}" -u "${MYSQL_USER}" "${MYSQL_DATABASE}" -e "TRUNCATE webstudio_index;"
 		fi
 
 		if [ ! -z "${CERTIFICATE_PATH}" ] && [[ ! -z "${APP_DOMAIN_PORTAL}" ]]; then
@@ -1718,7 +1743,7 @@ standalone_compose_profiles () {
 install_standalone () {
 	local PROFILES
 	if [ "$INSTALL_PRODUCT" == "true" ] && [ "${UPDATE}" = "true" ]; then
-		LOCAL_CONTAINER_TAG="$(docker inspect --format='{{index .Config.Image}}' "${CONTAINER_NAME}" 2>/dev/null | awk -F':' '{print $2}';)"
+		LOCAL_CONTAINER_TAG="$(get_container_tag "${CONTAINER_NAME}")"
 		echo "Updating images from tag ${LOCAL_CONTAINER_TAG} to ${DOCKER_TAG}..."
 
 		if [ "$LOCAL_CONTAINER_TAG" != "$DOCKER_TAG" ]; then
@@ -1791,6 +1816,16 @@ offline_check_docker_image() {
 	done
 }
 
+# Without --registry an update stays on the registry of the installation; the offline archive has the images under their Docker Hub names
+restore_registry_url () {
+	local REGISTRY REGISTRY_SCHEME
+	REGISTRY="$(get_env_parameter "REGISTRY")"
+	[ -z "${REGISTRY_URL}" ] && [ -n "${REGISTRY}" ] && [ "${OFFLINE_INSTALLATION}" = "false" ] || return 0
+	REGISTRY_SCHEME="$(get_env_parameter "REGISTRY_SCHEME")"
+	REGISTRY_URL="${REGISTRY_SCHEME:-https}://${REGISTRY%/}"
+	echo "Using the registry of the installation: ${REGISTRY_URL} (to return to Docker Hub, clear REGISTRY in ${BASE_DIR}/.env)"
+}
+
 check_registry_connection() {
 	get_tag_from_registry ${IMAGE_NAME}
 	[ -z "${TAGS_RESP[*]}" ] && { echo -e "Unable to download tags from ${REGISTRY_URL:-https://hub.docker.com}.\nTry specifying another docker registry URL using -reg"; exit 1; }
@@ -1832,6 +1867,8 @@ dependency_installation() {
 
 check_docker_image () {
 	reconfigure REGISTRY "${REGISTRY_URL:+$(sed -E 's~^https?://~~; s~/*$~~' <<< "$REGISTRY_URL")/}"
+	# The next update needs it to ask the registry for tags; curl takes a URL without a scheme as http
+	reconfigure REGISTRY_SCHEME "${REGISTRY_URL:+$([[ ${REGISTRY_URL} == https://* ]] && echo https || echo http)}"
 	reconfigure STATUS "${STATUS}"
 	reconfigure INSTALLATION_TYPE "${INSTALLATION_TYPE}"
 	reconfigure CONFIG_OVERRIDE "${CONFIG_OVERRIDE}"
@@ -1947,6 +1984,7 @@ start_installation () {
 		make_swap "${SWAPFILE}"
 	fi
 
+	restore_registry_url
 	docker_login "${REGISTRY_URL}"
 
 	[ "${OFFLINE_INSTALLATION}" = "false" ] && check_registry_connection
@@ -2029,6 +2067,8 @@ start_installation () {
 	if [ "${START_FAILED}" = "true" ]; then
 		die "some services of ${PRODUCT_NAME} failed to download or start, see the messages above"
 	fi
+
+	[ "${INSTALL_PRODUCT}" != "true" ] || wait_for_ready "${FILES_PORT}" docker exec "${FILES_CONTAINER}"
 
 	echo ""
 	echo "Thank you for installing ${PRODUCT_NAME}."

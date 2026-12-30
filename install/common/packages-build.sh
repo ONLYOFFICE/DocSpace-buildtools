@@ -24,7 +24,8 @@ echo "::notice::Frontend build completed in $((FRONTEND_END_TIMER - FRONTEND_STA
 echo "== Backend build =="; BACKEND_START_TIMER=$(date +%s)
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 MSBUILDDISABLENODEREUSE=1
 cd ${SERVER_PATH}
-PUBLISH_ARGS='-c Release --self-contained false -p:DebugType=None -p:DebugSymbols=false -p:UseAppHost=false'
+# Do not add --self-contained false (the default): MSBuild drops it for referenced libraries, so each one builds twice in parallel in the same folder
+PUBLISH_ARGS='-c Release -p:DebugType=None -p:DebugSymbols=false -p:UseAppHost=false'
 dotnet publish common/Tools/ASC.Migration.Runner/ASC.Migration.Runner.csproj $PUBLISH_ARGS -o ${PUBLISH_DIR}/services/ASC.Migration.Runner/service/
 dotnet publish ASC.Web.slnx $PUBLISH_ARGS -p:PublishProfile=ReleaseProfile
 # The node services keep only production dependencies: the lockfile is checked first, then dev dependencies are dropped
