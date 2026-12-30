@@ -1263,3 +1263,6 @@ if $PACKAGE_MANAGER opensearch >/dev/null 2>&1; then
 	echo "$ELASTIC_VERSION" > $APP_DIR/.private/opensearch-version
 	chmod -R 600 $APP_DIR/.private
 fi
+
+# OneClickInstall leaves this mark while the configuration of the RPM packages is not finished
+rm -f -- "$APP_DIR/.unconfigured"

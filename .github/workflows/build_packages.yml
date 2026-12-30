@@ -243,10 +243,8 @@ jobs:
             fi
             curl -sS --fail --retry 10 --retry-delay 10 --connect-timeout 60 --max-time 180 -K "$CURL_AUTH_FILE" "${UPLOAD_ARGS[@]}" \
             && echo -e "\e[32m[Success] $(basename "$1")\e[0m" || echo "::warning:: [Uploading errors] $(basename "$1")"' _ {}
-          # A package missing from the DEB index breaks every install of the build, so the step fails unless the index lists them all
-          if [ "$PACKAGE_TYPE" = "deb" ]; then
-            bash "${BUILD_WORKSPACE}/.github/scripts/check-deb-repo-index.sh" "$PACKAGES_DIR"
-          fi
+          # A package missing from the repository index breaks every install of the build, so the step fails unless the index lists them all
+          bash "${BUILD_WORKSPACE}/.github/scripts/check-${PACKAGE_TYPE}-repo-index.sh" "$PACKAGES_DIR"
 
       - name: Checking the DEB package for errors
         # Runs after a failed upload check too, as long as the packages were built and the upload ran
@@ -262,7 +260,8 @@ jobs:
           fi
 
       - name: Checking the RPM package for errors
-        if: matrix.packageType == 'rpm'
+        # Runs after a failed upload check too, as long as the packages were built and the upload ran
+        if: ${{ !cancelled() && matrix.packageType == 'rpm' && steps.upload.conclusion != 'skipped' }}
         run: |
           for rpm_package in ${BUILD_WORKSPACE}/install/rpm/SPECS/RPMS/noarch/*.rpm; do
             rpmlint --ignore-unused-rpmlintrc --rpmlintrc ${BUILD_WORKSPACE}/install/rpm/SPECS/SOURCES/${PRODUCT,,}.rpmlintrc $rpm_package | tee -a RPM_LINT
