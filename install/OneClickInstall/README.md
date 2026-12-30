@@ -459,10 +459,11 @@ The dump and the previous configuration are saved in `/app/onlyoffice.backup/<da
 ```bash
 sudo -i
 BACKUP=/app/onlyoffice.backup/<date>
+PROXY=proxy.yml   # proxy-ssl.yml when the portal uses HTTPS
 cd /app/onlyoffice
 
 # 1. Remove the new containers
-docker compose -f migration-runner.yml -f identity.yml -f apps.yml -f proxy.yml down
+docker compose -f migration-runner.yml -f identity.yml -f apps.yml -f "$PROXY" down
 
 # 2. Delete the queues of the new hosts: the old version does not read them
 for q in api files socket identity worker files_worker backup_worker; do
@@ -477,7 +478,7 @@ gunzip -t "$BACKUP/mysql.sql.gz" && \
 
 # 4. Restore the configuration and start the old version
 cp -a "$BACKUP/." /app/onlyoffice/
-docker compose -f migration-runner.yml -f identity.yml -f notify.yml -f apps.yml -f healthchecks.yml -f proxy.yml up -d
+docker compose -f migration-runner.yml -f identity.yml -f notify.yml -f apps.yml -f healthchecks.yml -f "$PROXY" up -d
 ```
 
 ## 📚 Additional Resources

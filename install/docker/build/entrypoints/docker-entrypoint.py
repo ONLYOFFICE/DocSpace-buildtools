@@ -402,6 +402,8 @@ jsonData = openJsonFile(filePath)
 updateJsonData(jsonData, "$.ConnectionStrings.default.connectionString", "Server="+ MYSQL_CONNECTION_HOST +";Port="+ MYSQL_PORT +";Database="+ MYSQL_DATABASE +";User ID="+ MYSQL_USER_CS +";Password="+ MYSQL_PASSWORD_CS +";Pooling=true;Character Set=utf8;AutoEnlist=false;SSL Mode="+ MYSQL_SSL_MODE +";ConnectionReset=false;AllowPublicKeyRetrieval=true",)
 updateJsonData(jsonData,"$.core.base-domain", APP_CORE_BASE_DOMAIN)
 updateJsonData(jsonData,"$.core.machinekey", APP_CORE_MACHINEKEY)
+# The whole ASC.Monolith reads this file after appsettings.json, and the default here only logs the messages
+updateJsonData(jsonData,"$.core.notify.postman", "services")
 writeJsonFile(filePath, jsonData)
 
 filePath = "/app/onlyoffice/config/appsettings.services.json"

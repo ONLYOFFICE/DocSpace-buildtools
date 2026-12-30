@@ -424,7 +424,7 @@ update_install() {
 }
 
 verify_update() {
-  local OLD_TAG NEW_TAG LEFTOVERS QUEUES
+  local OLD_TAG NEW_TAG LEFTOVERS QUEUES ROLE
   OLD_TAG=$(cat "${STATE_DIR}/previous-image-tag")
   NEW_TAG=$(env_value DOCKER_TAG)
   echo "Previous release tag: ${OLD_TAG}, installed tag: ${NEW_TAG}"
@@ -444,6 +444,11 @@ verify_update() {
     echo "Event bus queues (name messages consumers):"; echo "$QUEUES"
     LEFTOVERS=$(awk '$1 ~ /^asc_event_bus_(ai_service|backup|files_service|notify|studio_notify|telegram|webstudio)_queue(_dlx)?$/' <<< "$QUEUES")
     [ -z "$LEFTOVERS" ] || { echo "::error::Event bus queues of the previous release are left:"; echo "$LEFTOVERS"; return 1; }
+    # a role that did not subscribe loses its events silently
+    for ROLE in worker files_worker backup_worker; do
+      awk -v queue="asc_event_bus_${ROLE}_queue" '$1 == queue && $3 > 0 { found = 1 } END { exit !found }' <<< "$QUEUES" || \
+        { echo "::error::asc_event_bus_${ROLE}_queue has no consumer."; return 1; }
+    done
   fi
   {
     echo "<details><summary><code>$(summary_title "Update") — ${OLD_TAG} → ${NEW_TAG}</code></summary>"

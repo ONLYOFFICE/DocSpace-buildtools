@@ -1444,19 +1444,33 @@ delete_event_bus_queues () {
 
 # The services that had containers of their own before 4.1 and now run in the hosts of apps.yml; no compose file names these containers any more
 remove_retired_containers () {
-	local SERVICE
+	local SERVICE CONTAINERS=()
 	for SERVICE in studio people-server notify studio-notify telegram clear-events backup ai ai-worker healthchecks; do
-		docker ps -aq --filter "name=^${PACKAGE_SYSNAME}-${SERVICE}$" | xargs -r docker rm -f
+		CONTAINERS+=($(docker ps -aq --filter "name=^${PACKAGE_SYSNAME}-${SERVICE}$"))
 	done
+	[ "${#CONTAINERS[@]}" -gt 0 ] || return 0
+	docker stop "${CONTAINERS[@]}"
+	docker rm -f "${CONTAINERS[@]}"
+}
+
+# Ends the services of microservices before 4.1. Before MySQL and RabbitMQ are touched: a changed rabbitmq.yml recreates its container, which
+# may come up without the queues. By the containers and not by the tag, which stays the same in an update of "latest".
+retire_previous_services () {
+	[ "${UPDATE}" = "true" ] && [ "${INSTALL_PRODUCT}" = "true" ] || return 0
+	[ -n "$(docker ps -aq -f "name=^${PACKAGE_SYSNAME}-notify$")" ] || return 0
+	drain_event_bus_queues
+	remove_retired_containers
+	# These names stay in apps.yml, so "up" replaces the containers; until then they must not publish events nobody handles
+	docker ps -q -f "name=^${PACKAGE_SYSNAME}-(api|files|files-worker|backup-worker)$" | xargs -r docker stop
 }
 
 # Lets the running services handle the events they already have, because their queues are deleted once the new hosts are up.
-# The router stops first, so that the users add no new ones. What is left after two minutes is named by delete_event_bus_queues.
+# The outer proxy stops first, so that the users add no new ones; the services and Docs still reach each other through the router. What is left after two minutes is named by delete_event_bus_queues.
 drain_event_bus_queues () {
 	local RABBIT_CONTAINER="${PACKAGE_SYSNAME}-rabbitmq" VHOST QUEUES PENDING="" EMPTY=0 DEADLINE=$((SECONDS + 120))
 	[ -z "${RABBIT_HOST}" ] && [ -n "$(docker ps -q -f "name=^${RABBIT_CONTAINER}$")" ] || return 0
 	VHOST=$(get_env_parameter "RABBIT_VIRTUAL_HOST")
-	docker ps -q --filter "name=^${PACKAGE_SYSNAME}-router$" | xargs -r docker stop >/dev/null
+	docker ps -q --filter "name=^${PACKAGE_SYSNAME}-proxy$" | xargs -r docker stop >/dev/null
 	echo -n "Waiting for the services to handle their events..."
 	while [ "${SECONDS}" -lt "${DEADLINE}" ]; do
 		if QUEUES=$(docker exec "${RABBIT_CONTAINER}" rabbitmqctl list_queues -p "${VHOST:-/}" --quiet --no-table-headers name messages consumers 2>/dev/null); then
@@ -1531,9 +1545,6 @@ install_product () {
 			echo "Updating images from tag ${LOCAL_CONTAINER_TAG} to ${DOCKER_TAG}..."
 
 			if [ "$LOCAL_CONTAINER_TAG" != "$DOCKER_TAG" ]; then
-				# Microservices before 4.1
-				if [ -n "$(docker ps -q -f "name=^${PACKAGE_SYSNAME}-notify$")" ]; then drain_event_bus_queues; fi
-
 				# (DS v3.7.0) Remove legacy service containers after renaming
 				# (DS v4.1.0) socket: Socket.IO moved into ASC.Web.Studio; java-services: Identity of the stack moved into ASC.Monolith;
 				# identity-authorization: identity-api serves its endpoints too, and the old container would keep port 8080
@@ -1884,8 +1895,8 @@ check_docker_image () {
 	DOCKER_TAG="${DOCKER_TAG:-$(get_available_version ${IMAGE_NAME})}"
 	# An image before 4.1 ignores the role of its container, so each of the seven hosts of microservices would run every service
 	if [ "${INSTALL_PRODUCT}" != "false" ] && [[ ! "${DEPLOYMENT_MODE}" =~ ^(standalone|stack)$ ]] && \
-		[[ "${DOCKER_TAG}" =~ ^[0-9]+\.[0-9]+ ]] && ! version_at_least "${DOCKER_TAG}" 4.1.0; then
-		die "this installer runs microservices of version 4.1.0 or newer, not ${DOCKER_TAG}; use the installer of that version: --gitbranch v$(cut -d. -f1-3 <<< "${DOCKER_TAG}")-server"
+		[[ "${DOCKER_TAG}" =~ ^[0-9]+\.[0-9]+ ]] && ! version_at_least "${DOCKER_TAG}" 4.1; then
+		die "this installer runs microservices of version 4.1 or newer, not ${DOCKER_TAG}; run the apps-install.sh of that version"
 	fi
 	reconfigure DOCKER_TAG "${DOCKER_TAG}"
 	if [ "${OFFLINE_INSTALLATION}" != "false" ]; then
@@ -2035,6 +2046,8 @@ start_installation () {
 	if [ "${DEPLOYMENT_MODE}" = "standalone" ]; then
 		install_standalone
 	else
+		retire_previous_services
+
 		install_elasticsearch || START_FAILED="true"
 
 		install_fluent_bit || { INSTALL_FLUENT_BIT="false"; warn "failed to download or start Fluent Bit and OpenSearch Dashboards, the logs are not collected"; }

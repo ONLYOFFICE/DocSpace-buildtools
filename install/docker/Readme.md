@@ -180,10 +180,13 @@ The roles exchange events through RabbitMQ and share Redis, so both are required
 does this itself. The services of ten former containers now run in the hosts above,
 and `onlyoffice-identity-api` serves what `onlyoffice-identity-authorization` did.
 No compose file names the old containers any more, so `up` leaves them running next
-to the new ones. Before `up`:
+to the new ones. The old and the new services must not run at the same time: they
+read different queues, so both would handle every event. Before any `up`, also
+that of `rabbitmq.yml`, whose recreated container may come up without its queues:
 
-1. Stop the router, `docker stop onlyoffice-router`, and wait until the queues are
-   empty (the second column is 0):
+1. Stop the outer proxy, `docker stop onlyoffice-proxy`, and wait until the queues
+   are empty (the second column is 0). Leave out the ones that end in `_dlx`: they
+   keep the failed events, and nothing reads them.
 
    ```bash
    docker exec onlyoffice-rabbitmq rabbitmqctl list_queues name messages
@@ -192,10 +195,20 @@ to the new ones. Before `up`:
 2. Remove the old containers:
 
    ```bash
-   docker rm -f onlyoffice-{studio,people-server,notify,studio-notify,telegram,clear-events,backup,ai,ai-worker,healthchecks,identity-authorization}
+   OLD=$(echo onlyoffice-{studio,people-server,notify,studio-notify,telegram,clear-events,backup,ai,ai-worker,healthchecks,identity-authorization,api,files,files-worker,backup-worker})
+   docker stop $OLD
+   docker rm $OLD
    ```
 
-After `up`, delete the old queues: nothing reads them, but they keep collecting events.
+3. Start the new `db.yml`, `rabbitmq.yml` and `redis.yml`, then migrate the database
+   and check that the log ends without an error:
+
+   ```bash
+   docker compose -f migration-runner.yml up -d
+   docker logs -f onlyoffice-migration-runner
+   ```
+
+After `up` of the rest, delete the old queues: nothing reads them, but they keep collecting events.
 
 ```bash
 for q in ai_service backup files_service notify studio_notify telegram webstudio; do

@@ -155,7 +155,7 @@ while [ "$1" != "" ]; do
             help_opt "--deployment-mode"     "<mode>"         "Deployment topology (default: standalone)"
             help_note "  standalone     single all-in-one container"
             help_note "  stack          services grouped by runtime"
-            help_note "  microservices  one container per service"
+            help_note "  microservices  a container per group of services"
             help_note "Switch an existing install: --update true --deployment-mode <mode>"
             help_opt "--installapps"         "<true|false>"   "Install/update ${PRODUCT_NAME} (default: true)"
             help_opt "--appsversion"         "<version>"      "${PRODUCT_NAME} version tag (e.g., 4.0.0)"
@@ -258,6 +258,21 @@ case "${DEPLOYMENT_MODE}" in
     standalone | stack | microservices ) ;;
     * ) echo "Error: Invalid --deployment-mode '${DEPLOYMENT_MODE}'. Valid values: standalone, stack, microservices." >&2; exit 1 ;;
 esac
+
+# A saved installer of 4.0 takes this file and the compose files from the server, but starts microservices with notify.yml and healthchecks.yml,
+# which are gone: it would migrate the database, fail to replace the containers and still report success. It has no load_part.
+if ! declare -F load_part >/dev/null && [ "${UNINSTALL}" != "true" ] && [ "${INSTALL_PRODUCT}" != "false" ]; then
+    TARGET_MODE="${DEPLOYMENT_MODE}"
+    if [ "${DEPLOYMENT_MODE_SET}" != "true" ] && command -v docker >/dev/null 2>&1 && \
+        [ -n "$(docker ps -aq -f "name=^${PACKAGE_SYSNAME}-api$")" ] && \
+        [ -z "$(docker ps -aq -f "name=^${PACKAGE_SYSNAME}-(${PRODUCT}|dotnet-services)$")" ]; then
+        TARGET_MODE="microservices"
+    fi
+    if [ "${TARGET_MODE}" = "microservices" ]; then
+        echo "Error: this copy of the installer is too old for the current version, nothing was changed. Download the new one and run it again: ${DOWNLOAD_URL_PREFIX}/apps-install.sh" >&2
+        exit 1
+    fi
+fi
 
 validate_bool() {
     [ -z "$2" ] && return 0
