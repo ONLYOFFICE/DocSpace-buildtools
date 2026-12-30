@@ -35,13 +35,35 @@ add-repo-deb() {
   gpg --batch --yes --dearmor -o /usr/share/keyrings/onlyoffice.gpg
 }
 
-# The 4testing repositories hold the builds of every branch; with a pinned version only builds of that version are installed
+# The 4testing repositories hold the builds of every branch; a pinned version (4.1.0) leaves only its builds, with a build number (4.1.0.897) only that build
+is-build-pinned() {
+  [[ "${PIN_VERSION}" =~ ^[0-9]+(\.[0-9]+){3}$ ]]
+}
+
 pin-apps-deb() {
-  printf 'Package: onlyoffice-apps*\nPin: version %s.*\nPin-Priority: 1001\n' "${PIN_VERSION}" > /etc/apt/preferences.d/onlyoffice-apps-4testing
+  local PACKAGE_VERSION="${PIN_VERSION}.*"
+  if is-build-pinned; then PACKAGE_VERSION="${PIN_VERSION}"; fi
+  printf 'Package: onlyoffice-apps*\nPin: version %s\nPin-Priority: 1001\n' "${PACKAGE_VERSION}" > /etc/apt/preferences.d/onlyoffice-apps-4testing
 }
 
 pin-apps-rpm() {
-  echo "includepkgs=onlyoffice-apps*-${PIN_VERSION}-* docspace*" >> /etc/yum.repos.d/onlyoffice4testing.repo
+  local PACKAGE_VERSION="${PIN_VERSION}-*"
+  # The build number is the release of the RPM package
+  if is-build-pinned; then PACKAGE_VERSION="${PIN_VERSION%.*}-${PIN_VERSION##*.}"; fi
+  # The priority wins over a higher version in the release repository, like the 1001 of apt
+  printf 'includepkgs=onlyoffice-apps*-%s docspace*\npriority=1\n' "${PACKAGE_VERSION}" >> /etc/yum.repos.d/onlyoffice4testing.repo
+}
+
+# Without the pinned build in the 4testing repository another version is installed and the test passes for the wrong packages
+check-pinned-build() {
+  local INSTALLED_VERSION
+  if [[ "$ID" == "ubuntu" || "$ID" == "debian" ]]; then
+    INSTALLED_VERSION=$(dpkg-query -W -f='${Version}' onlyoffice-apps)
+  else
+    INSTALLED_VERSION=$(rpm -q --qf '%{VERSION}.%{RELEASE}' onlyoffice-apps)
+  fi
+  [ "${INSTALLED_VERSION}" = "${PIN_VERSION}" ] || { echo "::error::Installed Apps ${INSTALLED_VERSION} instead of the build ${PIN_VERSION}"; exit 1; }
+  echo "${COLOR_GREEN}[OK] INSTALL: Apps build ${INSTALLED_VERSION}${COLOR_RESET}"
 }
 
 add-repo-rpm() {
@@ -187,6 +209,7 @@ install_apps() {
   INSTALL_START_TIME=$(date +%s)
   [[ "${DOWNLOAD_SCRIPTS}" == 'true' ]] && curl -fsSLO https://download.onlyoffice.com/apps/apps-install.sh || sed 's/set -e/set -xe/' -i *.sh
   bash apps-install.sh package ${ARGUMENTS} -log false || { echo "Exit code non-zero. Exit with 1."; exit 1; }
+  if [[ "${TEST_REPO_ENABLE}" == 'true' ]] && is-build-pinned; then check-pinned-build; fi
   echo "::notice::Installation on "${ID:-unknown} ${VERSION_ID:-}" took $((($(date +%s) - INSTALL_START_TIME) / 60))m"
 }
 

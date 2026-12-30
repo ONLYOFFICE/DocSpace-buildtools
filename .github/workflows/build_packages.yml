@@ -101,6 +101,9 @@ jobs:
     name: Build Packages
     needs: prepare
     runs-on: ubuntu-26.04
+    # The DEB and RPM jobs give the same version
+    outputs:
+      version: ${{ steps.build.outputs.version }}
     strategy:
       # A failed DEB upload check must not cancel the RPM job in the middle of its own upload
       fail-fast: false
@@ -172,6 +175,7 @@ jobs:
           fi
 
       - name: Build package
+        id: build
         working-directory: ${{ env.BUILD_WORKSPACE }}
         run: bash install/common/build-linux-package.sh ${{ matrix.packageType }}
 
@@ -276,6 +280,7 @@ jobs:
       - name: Trigger CI-OCI-Install Workflow
         env:
           GH_TOKEN: ${{ secrets.TOKEN }}
+          APPS_VERSION: ${{ needs.build.outputs.version }}
         run: |
           deb_build="${{ github.event.inputs.deb_build }}" rpm_build="${{ github.event.inputs.rpm_build }}"
           [[ "${{ needs.prepare.outputs.build_all }}" == "true" ]] && deb_build="true" && rpm_build="true"
@@ -284,4 +289,5 @@ jobs:
             -f ref="${GITHUB_REF_NAME}" \
             -f inputs[deb_build]="${deb_build}" \
             -f inputs[rpm_build]="${rpm_build}" \
+            -f inputs[apps_version]="${APPS_VERSION}" \
             -f inputs[testing]="true"
