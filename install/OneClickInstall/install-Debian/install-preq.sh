@@ -123,11 +123,6 @@ add_dotnet_repo() {
     rm -rf "${REPO_DIR}"
 }
 
-# Prints the answer that debconf has to a question, or nothing: get_debconf_answer <question>
-get_debconf_answer() {
-    debconf-communicate 2>/dev/null <<< "GET $1" | awk '$1 == 0 { sub(/^0 ?/, ""); print }'
-}
-
 # Sets the root password of a MySQL that install_dependencies installs
 set_new_mysql_password() {
     MYSQL_SERVER_PASS=${MYSQL_SERVER_PASS:-"$(saved_mysql_password)"}
@@ -294,6 +289,8 @@ export OPENSEARCH_JAVA_HOME="${OPENSEARCH_JAVA_HOME:-/usr/share/opensearch/jdk}"
 export OPENSEARCH_INITIAL_ADMIN_PASSWORD="Aa1!$(random_string 16)"
 
 add_opensearch_repos
+# The first apt-get install configures an Apps that a failed run left; the one in the NodeSource script would be stopped in the middle by its time limit
+[ "${RESUME_PRODUCT_INSTALL}" = false ] || nodesource_repo_added "${NODE_VERSION}" || apt_install -o DPkg::options::="--force-confnew" -yq --fix-broken
 # Also when Docs is preserved: an installed older nodejs has to be upgraded to the version Apps requires
 add_nodesource_repo "${NODE_VERSION}"
 add_dotnet_repo
