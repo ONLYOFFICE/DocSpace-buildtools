@@ -10,7 +10,10 @@ case "$1" in
 			. /usr/share/debconf/confmodule
 			db_purge
 		fi
-		rm -rf /etc/{{package_sysname}}/{{product}}
+		# The MySQL root password that the installer saved stays: MySQL and its databases outlive this package
+		if [ -d /etc/{{package_sysname}}/{{product}} ]; then
+			find /etc/{{package_sysname}}/{{product}} \( -type d -empty -o ! -type d ! -path "*/.private/mysql-root-password" \) -delete
+		fi
 		rm -rf /var/www/{{package_sysname}}/{{product}}
 		rm -rf /etc/{{package_sysname}}/{{legacy_product}}
 		rm -rf /var/www/{{legacy_product}}

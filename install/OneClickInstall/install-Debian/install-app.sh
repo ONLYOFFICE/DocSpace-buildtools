@@ -65,6 +65,8 @@ install_docs() {
     fi
 
     apt_get install -yq "${DOCS_PACKAGE}"
+    mkdir -p "${OWN_DOCS_FILE%/*}"
+    touch "${OWN_DOCS_FILE}"
     disable_nginx_default_sites openresty
 }
 
@@ -107,10 +109,9 @@ if [ "$UPDATE" = "true" ] && [ "$DOCUMENT_SERVER_INSTALLED" = "true" ] && [ "${P
     update_docs
 fi
 
-# The root password of a MySQL installed before this run was not set here
 if [ "${MYSQL_FIRST_TIME_INSTALL}" != "true" ] && [ "$PRODUCT_INSTALLED" = "false" ]; then
     wait_for_mysql
-    mysql_login_works "${MYSQL_SERVER_PASS}" || die_mysql_login MYSQL_SERVER_PASS
+    find_mysql_password MYSQL_SERVER_PASS "${DEBCONF_MYSQL_PASS}"
 fi
 
 [ "$DOCUMENT_SERVER_INSTALLED" != "false" ] || install_docs
@@ -118,9 +119,11 @@ fi
 
 if [ "$PRODUCT_INSTALLED" = "false" ]; then
     install_product
-else
+elif [ "$UPDATE" = "true" ]; then
     update_product
 fi
+# Only the run after a failed one needs the mark: a Docs found after a later removal of Apps may be another one
+rm -f -- "${OWN_DOCS_FILE}"
 
 wait_for_ready 5007
 

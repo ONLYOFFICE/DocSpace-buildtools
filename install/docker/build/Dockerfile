@@ -260,6 +260,10 @@ WORKDIR ${SRC_PATH}/client
 ENV PNPM_HOME=/tmp/pnpm
 # The Next.js build of @docspace/sdk needs more than 4 GB of heap, as client's packages/sdk/Dockerfile allows; keep in sync with install/common/packages-build.sh
 ENV NODE_OPTIONS="--max-old-space-size=8192"
+# Nx does not take a BuildKit RUN for Docker (no /.dockerenv, cgroup is "0::/") and CI is not set, so it would start its daemon.
+# The daemon outlives the nx commands and watches the sources: since Nx 24 it restarts itself once the rm -rf below deletes
+# pnpm-lock.yaml and writes .nx/workspace-data again, racing that rm ("rm: cannot remove '.../client/.nx': Directory not empty")
+ENV NX_DAEMON=false
 # pnpm version comes from client/package.json "packageManager"; do not `corepack prepare pnpm@latest --activate`, it pins nothing.
 RUN (command -v corepack >/dev/null || npm install -g corepack) && \
     corepack enable && \

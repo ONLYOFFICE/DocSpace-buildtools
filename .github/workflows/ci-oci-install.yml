@@ -58,6 +58,10 @@ on:
         type: boolean
         description: "Use 4testing Docs packages"
         default: true
+      apps_version:
+        type: string
+        description: "One 4testing Apps build, e.g. 4.1.0.897 (empty: the version in the branch name)"
+        default: ""
 
 permissions:
   contents: read
@@ -79,10 +83,17 @@ jobs:
           # Only a push needs the history, to find the changed files
           fetch-depth: ${{ github.event_name == 'push' && '0' || '1' }}
 
-      # The 4testing repositories hold the builds of every branch, so release and hotfix branches install only builds of their own version
-      - name: Get the Apps version of the branch
+      # The 4testing repositories hold the builds of every branch: a package build passes its own version, else release and hotfix branches keep to theirs
+      - name: Get the Apps version
         id: get-apps-version
-        run: echo "version=$(grep -oP '^(release|hotfix)/v\K[0-9]+\.[0-9]+\.[0-9]+' <<< "${GITHUB_REF_NAME}" || true)" >> "$GITHUB_OUTPUT"
+        env:
+          APPS_VERSION: ${{ github.event.inputs.apps_version }}
+          TESTING: ${{ github.event.inputs.testing }}
+        run: |
+          [ -z "$APPS_VERSION" ] || [ "$TESTING" = "true" ] || { echo "::error::apps_version needs the 4testing packages: turn on testing"; exit 1; }
+          [[ "$APPS_VERSION" =~ ^([0-9]+(\.[0-9]+){3})?$ ]] || { echo "::error::apps_version must be one build, e.g. 4.1.0.897: ${APPS_VERSION}"; exit 1; }
+          [ -n "$APPS_VERSION" ] || APPS_VERSION=$(grep -oP '^(release|hotfix)/v\K[0-9]+\.[0-9]+\.[0-9]+' <<< "${GITHUB_REF_NAME}" || true)
+          echo "version=${APPS_VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Get latest Docs test repo version
         id: get-docs-version
@@ -429,8 +440,8 @@ jobs:
         if: matrix.guest == ''
         run: |
           set -eux
-          # Selenium needs docker, so keep it and the packages
-          sudo CLEAN_DOCKER=0 bash .github/scripts/free-disk-space-linux.sh || true
+          # Apps are installed on the runner itself, so delete all the preinstalled tools (node first of all), not only what the disk needs; Selenium needs docker
+          sudo CLEAN_DOCKER=0 TARGET_FREE_GB=999 bash .github/scripts/free-disk-space-linux.sh || true
 
           # A clean host like in the VM tests: drop the database and web servers preinstalled in the runner image
           sudo systemctl stop mysql postgresql nginx apache2 2>/dev/null || true

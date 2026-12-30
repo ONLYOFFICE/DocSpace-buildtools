@@ -99,9 +99,9 @@ check_ports() {
 	fi
 }
 
-# Moves Docs off the ports that Apps needs and checks that they are free; an update of an installed Apps skips it, as Apps itself listens on them
+# Moves Docs off the ports that Apps needs and checks that they are free; an installed Apps skips it, as it listens on them itself
 claim_required_ports() {
-	[ "${UPDATE}" != "true" ] || [ "${PRODUCT_INSTALLED}" = "false" ] || [ "${RESUME_DOCS_INSTALL}" = "true" ] || return 0
+	[ "${PRODUCT_INSTALLED}" = "false" ] || [ "${RESUME_DOCS_INSTALL}" = "true" ] || return 0
 	get_required_ports
 	prepare_docs_nginx
 	check_ports

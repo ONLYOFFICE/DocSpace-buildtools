@@ -123,16 +123,25 @@ add_dotnet_repo() {
     rm -rf "${REPO_DIR}"
 }
 
+# Prints the answer that debconf has to a question, or nothing: get_debconf_answer <question>
+get_debconf_answer() {
+    debconf-communicate 2>/dev/null <<< "GET $1" | awk '$1 == 0 { sub(/^0 ?/, ""); print }'
+}
+
 # Sets the root password of a MySQL that install_dependencies installs
 set_new_mysql_password() {
+    MYSQL_SERVER_PASS=${MYSQL_SERVER_PASS:-"$(saved_mysql_password)"}
     if [ ! -d /var/lib/mysql/mysql ]; then
         MYSQL_FIRST_TIME_INSTALL="true"
-    elif [ -z "${MYSQL_SERVER_PASS}" ]; then
-        # MySQL keeps the databases of a removed installation and does not apply a new root password to them, so their own root password is needed
-        die "/var/lib/mysql holds the databases of an earlier MySQL installation, a new root password would not apply to them.
-Pass their root password in the MYSQL_SERVER_PASS environment variable, or move /var/lib/mysql away and run the installer again."
+        MYSQL_SERVER_PASS=${MYSQL_SERVER_PASS:-"$(random_string 12)"}
+        # Before the installation of MySQL: if a later step fails, the next run needs it
+        save_mysql_password "${MYSQL_SERVER_PASS}"
+        return 0
     fi
-    MYSQL_SERVER_PASS=${MYSQL_SERVER_PASS:-"$(random_string 12)"}
+    # MySQL keeps the databases of a removed installation and does not apply a new root password to them, so their own root password is needed; install-app.sh checks it
+    MYSQL_SERVER_PASS=${MYSQL_SERVER_PASS:-"${DEBCONF_MYSQL_PASS}"}
+    [ -n "${MYSQL_SERVER_PASS}" ] || die "/var/lib/mysql holds the databases of an earlier MySQL installation, a new root password would not apply to them.
+Pass their root password in the MYSQL_SERVER_PASS environment variable, or move /var/lib/mysql away and run the installer again."
 }
 
 add_percona_repo() {
@@ -160,6 +169,8 @@ setup_percona() {
 
 setup_mysql() {
     MYSQL_PACKAGES=(mysql-server mysql-client)
+    # Earlier installers left the root password only in debconf; it is read before preseed_mysql_root_password replaces it
+    DEBCONF_MYSQL_PASS=$(get_debconf_answer mysql-server/root_password)
     if dependency_installed 'mysql-server*' >/dev/null || package_installed mysql-community-server; then
         # A host that keeps Docs keeps its MySQL repository too
         [ "${PRESERVE_DOCS}" = true ] || upgrade_mysql_repo
@@ -268,6 +279,11 @@ apt_get -y update
 if [ -n "$PRODUCT_VERSION" ] && ! apt-cache madison "$package" | awk '{print $3}' | grep -Eq "^${PRODUCT_VERSION}([.-]|$)"; then
     die "requested ${product_name} version ${PRODUCT_VERSION} not found in repository."
 fi
+
+# The packages below start OpenSearch before apps-configuration sets this timeout (install/common/product-configuration, keep in sync): when it is upgraded, or when a failed run left it half-configured; the package then also needs the directory in /run, which systemd deleted
+mkdir -p /etc/systemd/system/opensearch.service.d /run/opensearch
+printf '[Service]\nTimeoutStartSec=900\n' > /etc/systemd/system/opensearch.service.d/10-startup-timeout.conf
+systemctl daemon-reload
 
 package_installed debconf-utils || apt_install -yq debconf-utils
 command -v locale-gen &>/dev/null || apt_install -yq locales

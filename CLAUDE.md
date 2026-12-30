@@ -119,7 +119,8 @@ install/
                               kept only on failure), lib.sh, deb.sh, rpm.sh, docs-db.sh (Docs database, values saved in local.json),
                               docker.sh (host checks, Docker Desktop, registry login),
                               deb-repos.sh (MySQL, Node.js, Redis), swap.sh: the same in OneClickInstall-Docs and OneClickInstall-Workspace
-                              (the last two only in the latter), change all the copies; check-ports.sh, mysql.sh (login of the product),
+                              (the last two only in the latter), change all the copies; check-ports.sh, mysql.sh (login of the product,
+                              the root password saved in /etc/onlyoffice/apps/.private/mysql-root-password, which outlives the packages),
                               rabbitmq.sh (loopback only), preserve-docs.sh and ready.sh (every installer ends with a wait for the warm-up of
                               Files) are only here. The DEB and RPM entry scripts load a part inside the function load_part, so a variable
                               for other parts must not use declare, which keeps it there
@@ -198,7 +199,7 @@ docker compose --env-file .env -f apps.yml -f build/dev/apps.overcome.yml up -d
 
 `tests/smoke/smoke_test.py` runs against a live portal (`SERVER_URL`); `.github/scripts/docker-utils.sh smoke-test [PYTEST_ARGS]` wraps it for CI.
 Tests run in file order and share state. Markers select phases: `bootstrap` (settings, wizard, auth), `seed` (creates data, writes `SMOKE_STATE_FILE`), `verify` (checks the data after a restart or update).
-Examples: `-m "bootstrap or seed"` before an update, `-m "bootstrap or verify"` after it. `DEPLOYMENT_MODE` (set by docker-utils.sh) gates mode-specific tests.
+Examples: `-m "bootstrap or seed"` before an update, `-m "bootstrap or verify"` after it. `DEPLOYMENT_MODE` (set by docker-utils.sh) gates mode-specific tests; `test_oauth_clients` also runs on Windows without it.
 `test_create_document` repeats the first document creation once, with a `::warning::`, when it times out (HTTP 504 or no answer): services may still warm up on a slow machine right after an install.
 `SMOKE_SUMMARY_FILE` receives a result line written by `tests/smoke/conftest.py`. The job summary is published only when the job failed or a section is open (failed tests, audit findings, unhealthy containers).
 `test_dashboards` runs wherever `DASHBOARDS_USERNAME`/`DASHBOARDS_PASSWORD` are set (`docker-utils.sh` in stack/microservices, `tests/vagrant/smoke-test.sh` and the ARM job via `post-install.sh dashboards-credentials`, `smoke.ps1` from the registry): it checks the basic auth, the `onlyoffice-fluent-bit` index with a date `@timestamp`, logs of the last 15 minutes and a temporary index pattern.

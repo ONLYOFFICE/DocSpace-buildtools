@@ -825,7 +825,8 @@ def test_coediting():
         first.quit()
         second.quit()
 
-@docker_only
+# The Windows CI runs this file on the server itself, without DEPLOYMENT_MODE
+@pytest.mark.skipif(not DEPLOYMENT_MODE and os.name != 'nt', reason='runs on Docker deployments and Windows only')
 def test_oauth_clients():
     """The identity service must list scopes, register a client, serve its public info and delete it."""
     step('Getting the identity signature')

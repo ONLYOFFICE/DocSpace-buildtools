@@ -656,6 +656,10 @@ setup_elasticsearch() {
 
 	if [ $1 == "LOCAL_ELASTIC_SERVER" ]; then
 		change_elasticsearch_config
+		# 15 minutes to start instead of the 75 seconds of the unit: on a slow host systemd stops OpenSearch before it is ready (keep in sync with OneClickInstall/install-Debian/install-preq.sh)
+		mkdir -p /etc/systemd/system/opensearch.service.d
+		printf '[Service]\nTimeoutStartSec=900\n' > /etc/systemd/system/opensearch.service.d/10-startup-timeout.conf
+		systemctl daemon-reload
 		systemctl enable opensearch >/dev/null 2>&1
 		systemctl restart opensearch
 	fi
