@@ -43,11 +43,17 @@ declare -F limit_rabbitmq_to_loopback >/dev/null || { echo "Error: a new version
 
 print_title "UNINSTALL ${product_name}"
 
+# A Docs that stays after a failed installation of Apps belongs to the user from now on
+forget_own_docs() {
+    rm -f -- "/etc/${package_sysname}/documentserver/nginx/ds.conf.apps.own"
+}
+
 # Removed Apps packages may still have configuration files to purge.
 mapfile -t PACKAGES_TO_UNINSTALL < <(dpkg -l | awk '{print $2}' | grep -E "^(${package}|${legacy_product})(-|:|$)" || true)
 if [ "${#PACKAGES_TO_UNINSTALL[@]}" -eq 0 ] \
     && [ ! -f "/etc/${package_sysname}/documentserver/nginx/ds.conf.apps.bak" ] \
     && [ ! -f "/etc/${package_sysname}/documentserver/nginx/ds.conf.ssl.bak" ]; then
+    forget_own_docs
     echo "No Apps packages to uninstall."
     return 0
 fi
@@ -97,6 +103,9 @@ if [ "$UNINSTALL_DEPENDENCIES" = true ]; then
         [ "${DEPENDENCY_STATUS:-not-installed}" = not-installed ] || PACKAGES_TO_UNINSTALL+=("${DEPENDENCY}")
     done
 fi
+
+# After the last question, as an interrupted uninstallation changes nothing
+forget_own_docs
 
 load_part common/mysql.sh
 

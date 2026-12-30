@@ -59,7 +59,11 @@ update_docs() {
         ${package_manager} -y remove "${DS_INSTALLED_PKG_NAME}" --setopt=clean_requirements_on_remove=false
         DOCUMENT_SERVER_INSTALLED="false"
         RECONFIGURE_PRODUCT="true"
-    elif [ "${PRODUCT_INSTALLED}" = "true" ] && [ -n "$(config_dir_holders)" ]; then
+    elif [ "${PRODUCT_INSTALLED}" = "false" ]; then
+        # The run after a failed one: --nobest as in install_docs, and the update changes the installation time that the mark holds
+        ${package_manager} -y update "${DOCS_PACKAGE}" --nobest
+        mark_own_docs "${DOCS_PACKAGE}"
+    elif [ -n "$(config_dir_holders)" ]; then
         # Docs 10.0.3+ declares /etc/onlyoffice as root:root, which conflicts with the owner an older Apps or DocSpace package recorded, so Docs is updated after the Apps packages replace it
         DOCS_UPDATE_DEFERRED="true"
         RECONFIGURE_PRODUCT="true"
@@ -118,6 +122,7 @@ install_docs() {
     [ "$INSTALLATION_TYPE" = "community" ] || setup_docs_db "${DS_DB_HOST:-localhost}"
     # RHEL 8 cannot always install the newest dependencies
     ${package_manager} -y install "${DOCS_PACKAGE}" --nobest
+    mark_own_docs "${DOCS_PACKAGE}"
     disable_nginx_default_server
     configure_docs "${DOCS_PACKAGE}"
 }
@@ -129,24 +134,34 @@ install_package() {
     ${package_manager} install -y "${PRODUCT_RPM_OPTIONS[@]}" "${package}${PACKAGE_VERSION:+-${PACKAGE_VERSION}}"
 }
 
+# Configures Apps and removes the unconfigured mark, which the configuration script of an earlier package leaves in place: configure_product [parameter]...
+configure_product() {
+    "${product}-configuration" "$@"
+    rm -f -- "${UNCONFIGURED_FILE}"
+}
+
 install_product() {
     install_package
+    db_connection_checksum > "${UNCONFIGURED_FILE}"
     # The password goes through the environment, which keeps it off the command line
-    DB_PWD="${MYSQL_ROOT_PASS}" "${product}-configuration" -mysqlh "${MYSQL_SERVER_HOST}" -mysqlport "${MYSQL_SERVER_PORT}" -mysqld "${MYSQL_SERVER_DB_NAME}" -mysqlu "${MYSQL_SERVER_USER}"
+    DB_PWD="${MYSQL_ROOT_PASS}" configure_product -mysqlh "${MYSQL_SERVER_HOST}" -mysqlport "${MYSQL_SERVER_PORT}" -mysqld "${MYSQL_SERVER_DB_NAME}" -mysqlu "${MYSQL_SERVER_USER}"
 }
 
 update_product() {
     local UPDATE_CODE=0
     if ! package_installed "${package}"; then # (DS v4.0.0) take over an installation made before the rename to ONLYOFFICE Apps
         install_package
+        : > "${UNCONFIGURED_FILE}"
     else
         ${package_manager} check-update "${package}" || UPDATE_CODE=$?
         # Exit code 100 means that an update is pending
         [ "${UPDATE_CODE}" -eq 100 ] || [ "${RECONFIGURE_PRODUCT}" = "true" ] || return 0
+        # Before the update, as its scripts stop the services of Apps
+        : > "${UNCONFIGURED_FILE}"
         ${package_manager} update -y "${PRODUCT_RPM_OPTIONS[@]}" "${package}"
     fi
     # With a deferred Docs update the configuration runs once, after Docs, since the Docs package resets the owner of the shared Data directory
-    [ "${DOCS_UPDATE_DEFERRED}" = "true" ] || "${product}-configuration"
+    [ "${DOCS_UPDATE_DEFERRED}" = "true" ] || configure_product
 }
 
 print_title "INSTALL APP"
@@ -166,7 +181,11 @@ fi
 
 DOCS_PACKAGE=$(docs_package_name "$INSTALLATION_TYPE")
 DOCS_UPDATE_DEFERRED="false"
-if [ "$UPDATE" = "true" ] && [ "$DOCUMENT_SERVER_INSTALLED" = "true" ] && [ "${PRESERVE_DOCS}" = false ]; then
+if [ "$PRODUCT_INSTALLED" = "false" ] && [ "$DOCUMENT_SERVER_INSTALLED" = "true" ] && [ "${PRESERVE_DOCS}" = false ]; then
+    update_docs
+    # The failed run may have stopped before it configured this Docs, so install_docs goes through all its steps again
+    DOCUMENT_SERVER_INSTALLED="false"
+elif [ "$UPDATE" = "true" ] && [ "$DOCUMENT_SERVER_INSTALLED" = "true" ] && [ "${PRESERVE_DOCS}" = false ]; then
     update_docs
 fi
 
@@ -187,8 +206,10 @@ PRODUCT_RPM_OPTIONS=("${DOCS_RPM_OPTIONS[@]}" --best)
 [ "$DIST" != "centos" ] || PRODUCT_RPM_OPTIONS+=(--enablerepo=crb)
 if [ "$PRODUCT_INSTALLED" = "false" ]; then
     install_product
-else
+elif [ "$UPDATE" = "true" ]; then
     update_product
+else
+    configure_product
 fi
 
 CONFIG_DIR_HOLDERS=""
@@ -196,8 +217,10 @@ if [ "${DOCS_UPDATE_DEFERRED}" = "true" ]; then
     # The Apps step may not have replaced the package that holds the directory, so the update is skipped rather than failing halfway
     CONFIG_DIR_HOLDERS=$(config_dir_holders)
     [ -n "${CONFIG_DIR_HOLDERS}" ] || ${package_manager} -y update "${DOCS_PACKAGE}"
-    "${product}-configuration"
+    configure_product
 fi
+# Only the run after a failed one needs the mark: a Docs found after a later removal of Apps may be another one
+rm -f -- "${OWN_DOCS_FILE}"
 
 repair_openssh_after_openssl_upgrade
 

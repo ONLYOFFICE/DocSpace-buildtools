@@ -43,10 +43,16 @@ declare -F limit_rabbitmq_to_loopback >/dev/null || { echo "Error: a new version
 
 print_title "UNINSTALL ${product_name}"
 
+# A Docs that stays after a failed installation of Apps belongs to the user from now on
+forget_own_docs() {
+    rm -f -- "/etc/${package_sysname}/documentserver/nginx/ds.conf.apps.own"
+}
+
 mapfile -t PACKAGES_TO_UNINSTALL < <(rpm -qa --qf '%{NAME}\n' | grep -E "^(${package}|${legacy_product})(-|$)" || true)
 if [ "${#PACKAGES_TO_UNINSTALL[@]}" -eq 0 ] \
     && [ ! -f "/etc/${package_sysname}/documentserver/nginx/ds.conf.apps.bak" ] \
     && [ ! -f "/etc/${package_sysname}/documentserver/nginx/ds.conf.ssl.bak" ]; then
+    forget_own_docs
     echo "No Apps packages to uninstall."
     return 0
 fi
@@ -88,6 +94,9 @@ if [ "$UNINSTALL_DEPENDENCIES" = true ]; then
     PACKAGES_TO_UNINSTALL+=("${DEPENDENCIES[@]}")
 fi
 
+# After the last question, as an interrupted uninstallation changes nothing
+forget_own_docs
+
 load_part common/mysql.sh
 
 remove_apps_packages() {
@@ -122,7 +131,7 @@ fi
 yum clean all
 
 rm -f -- "/etc/cron.weekly/${product}-renew-letsencrypt" "/etc/cron.weekly/${legacy_product}-renew-letsencrypt" \
-    /etc/letsencrypt/renewal-hooks/deploy/onlyoffice-apps-openresty
+    /etc/letsencrypt/renewal-hooks/deploy/onlyoffice-apps-openresty "/etc/${package_sysname}/${product}/.unconfigured"
 rm -f -- "/etc/${package_sysname}/documentserver/nginx/ds.conf".{apps.bak,ssl.bak,apps.install-pending} \
     "/etc/${package_sysname}/documentserver/nginx/ds.conf".apps.*.bak
 

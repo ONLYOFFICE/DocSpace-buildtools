@@ -36,29 +36,69 @@
  #
 
 
-# Marks a Docs that the DEB installer of Apps installed itself, until Apps is installed too
-OWN_DOCS_FILE="/etc/${package_sysname}/${product}/.docs-installed"
+# Marks a Docs that the installer of Apps installed itself, until Apps is installed too; on RPM hosts it holds the installation time of the package
+OWN_DOCS_FILE="/etc/${package_sysname}/documentserver/nginx/ds.conf.apps.own"
+# Marks an Apps RPM whose configuration is not finished, as RPM keeps no such state; an installation writes db_connection_checksum into it, an update leaves it empty
+UNCONFIGURED_FILE="/etc/${package_sysname}/${product}/.unconfigured"
 
-# The next apt-get install of any package configures an Apps DEB that a failed run left unconfigured. That needs a saved database connection; without one the DEB is removed, and install_product installs it again
+# Marks the given Docs package as installed by the installer of Apps
+mark_own_docs() {
+	{ ! is_rpm_host || rpm -q --qf '%{INSTALLTIME}' "$1"; } > "${OWN_DOCS_FILE}"
+}
+
+# Checks that the installed Docs is the one that a failed run of this installer installed. A removed RPM leaves the mark behind, so there a Docs that was installed or updated later is the user's
+own_docs_installed() {
+	[ -f "${OWN_DOCS_FILE}" ] || return 1
+	! is_rpm_host || [ "$(rpm -q --qf '%{INSTALLTIME}' "${DS_INSTALLED_PKG_NAME}")" = "$(cat "${OWN_DOCS_FILE}")" ]
+}
+
+# Prints the database connections saved in the settings of Apps, which a change of the edition copies, or nothing. They hold a password, so they go only through pipes: bash -x prints variables
+saved_db_connections() {
+	{ grep -hsE '"connectionString"[[:space:]]*:[[:space:]]*"[^"]' "/etc/${package_sysname}/${product}"/appsettings.{community,developer,enterprise}.json || true; } | sort -u
+}
+
+# Prints the checksum of the saved database connections, by which a later run sees whether a failed installation changed them
+db_connection_checksum() {
+	saved_db_connections | sha256sum
+}
+
+# Goes on with an Apps package that a failed run left unconfigured. The next apt-get install of any package configures such a DEB, an RPM is configured only by the installer. Both need the database connection that the failed run saved; without one install_product runs again
 resume_product_install() {
-	local PACKAGE_STATUS PACKAGE_VERSION
+	local PACKAGE_STATUS PACKAGE_VERSION DOCS_NAME CONNECTION_SAVED="false"
 	RESUME_PRODUCT_INSTALL="false"
-	! is_rpm_host || return 0
-	read -r PACKAGE_STATUS PACKAGE_VERSION < <(dpkg-query -W -f='${db:Status-Status} ${Version}\n' "${package}" 2>/dev/null) || return 0
-	[[ "${PACKAGE_STATUS}" =~ ^(unpacked|half-configured|config-files)$ ]] || return 0
-	if grep -qsE '"connectionString": *"[^"]' "/etc/${package_sysname}/${product}"/appsettings.{community,developer,enterprise}.json; then
+	! saved_db_connections | grep . >/dev/null || CONNECTION_SAVED="true"
+	if is_rpm_host; then
+		PACKAGE_VERSION=$(rpm -q --qf '%{VERSION}.%{RELEASE}' "${package}" 2>/dev/null) || return 0
+		if [ ! -f "${UNCONFIGURED_FILE}" ]; then
+			# The installers of earlier releases leave no mark
+			[ "${CONNECTION_SAVED}" = "false" ] || return 0
+		elif [ "$(db_connection_checksum)" = "$(cat "${UNCONFIGURED_FILE}")" ]; then
+			# The settings outlive a removed RPM, so a connection that the failed installation did not change may be out of date
+			CONNECTION_SAVED="false"
+		fi
+	else
+		read -r PACKAGE_STATUS PACKAGE_VERSION < <(dpkg-query -W -f='${db:Status-Status} ${Version}\n' "${package}" 2>/dev/null) || return 0
+		[[ "${PACKAGE_STATUS}" =~ ^(unpacked|half-configured|config-files)$ ]] || return 0
 		# config-files: a complete installation was removed
-		[ "${PACKAGE_STATUS}" != "config-files" ] || return 0
+		[ "${PACKAGE_STATUS}:${CONNECTION_SAVED}" != "config-files:true" ] || return 0
+	fi
+	if [ "${CONNECTION_SAVED}" = "true" ]; then
 		PRODUCT_INSTALLED="true"
-		# apps-install.sh adds --update true to a repeated command, but an update goes past the requested version
-		if [ -n "${PRODUCT_VERSION}" ]; then
+		! is_rpm_host || RECONFIGURE_PRODUCT="true"
+		# apps-install.sh adds --update true to a repeated command, but an update goes past the requested version. An empty mark is left by an update, which takes no version
+		if [ -n "${PRODUCT_VERSION}" ] && { [ ! -e "${UNCONFIGURED_FILE}" ] || [ -s "${UNCONFIGURED_FILE}" ]; }; then
 			UPDATE="false"
-			[[ "${PACKAGE_VERSION}" == "${PRODUCT_VERSION}" || "${PACKAGE_VERSION}" == "${PRODUCT_VERSION}"[.-]* ]] \
+			[[ "${PACKAGE_VERSION//-/.}." == "${PRODUCT_VERSION//-/.}."* ]] \
 				|| warn "this run finishes the installation of ${package} ${PACKAGE_VERSION}, version ${PRODUCT_VERSION} is not installed. Another run with --update true updates to the latest version."
 		fi
 	else
-		# config-files: a run that removed the DEB here failed before install_product
-		apt_get remove -yq "${package}"
+		# config-files: a run that removed the DEB here failed before install_product. The RPM stays, as its removal deletes the files of the other packages
+		is_rpm_host || apt_get remove -yq "${package}"
+		# An own Docs listens on this address and has no backup of a user's configuration. Earlier releases leave no mark, an update of Docs makes it stale
+		if [ ! -f "${DS_CONF_FILE}.apps.bak" ] && [ ! -f "${DS_CONF_FILE}.ssl.bak" ] && DOCS_NAME=$(installed_docs_package) \
+			&& [ "$(docs_listen_address "${DS_CONF_FILE}")" = "127.0.0.1:${DS_PORT:-8083}" ]; then
+			mark_own_docs "${DOCS_NAME}"
+		fi
 		# They hold ports that check_ports needs free
 		systemctl stop openresty "${product}-*.service" >/dev/null 2>&1 || true
 	fi
@@ -69,12 +109,14 @@ resume_product_install() {
 prepare_docs_install() {
 	PRODUCT_INSTALLED="false"
 	DOCUMENT_SERVER_INSTALLED="false"
+	DS_CONF_FILE="/etc/${package_sysname}/documentserver/nginx/ds.conf"
 	resume_product_install
 
 	for PACKAGE_NAME in "${package}" "${legacy_product}"; do
 		package_installed "${PACKAGE_NAME}" || continue
 		echo "${PACKAGE_NAME} $RES_APP_INSTALLED"
-		PRODUCT_INSTALLED="true"
+		# An RPM is installed without its configuration too, resume_product_install decided about it
+		{ [ "${RESUME_PRODUCT_INSTALL}" = true ] && [ "${PACKAGE_NAME}" = "${package}" ]; } || PRODUCT_INSTALLED="true"
 	done
 
 	if DS_INSTALLED_PKG_NAME=$(installed_docs_package); then
@@ -82,7 +124,6 @@ prepare_docs_install() {
 		DOCUMENT_SERVER_INSTALLED="true"
 	fi
 
-	DS_CONF_FILE="/etc/${package_sysname}/documentserver/nginx/ds.conf"
 	RESUME_DOCS_INSTALL=false
 	if [ "${DOCUMENT_SERVER_INSTALLED}" = true ] && [ -f "${DS_CONF_FILE}.apps.install-pending" ]; then
 		RESUME_DOCS_INSTALL=true
@@ -96,9 +137,9 @@ prepare_docs_install() {
 		exit 0
 	fi
 
-	# Save the state before the first Apps installation, including --update on a host with Docs only. The DEB installer marks a Docs that it installed itself.
+	# Save the state before the first Apps installation, including --update on a host with Docs only. The installer marks a Docs that it installed itself.
 	if [ "${DOCUMENT_SERVER_INSTALLED}" = true ] \
-		&& { { [ "${PRODUCT_INSTALLED}" = false ] && [ ! -f "${OWN_DOCS_FILE}" ]; } || [ "${RESUME_DOCS_INSTALL}" = true ]; }; then
+		&& { { [ "${PRODUCT_INSTALLED}" = false ] && ! own_docs_installed; } || [ "${RESUME_DOCS_INSTALL}" = true ]; }; then
 		DS_BACKUP_FILE="${DS_CONF_FILE}.apps.bak"
 		if [ ! -f "${DS_BACKUP_FILE}" ]; then
 			stat -Lc '%u %g %a' "/var/www/${package_sysname}/Data" > "${DS_CONF_FILE}.apps.data-access.bak.tmp"
@@ -109,8 +150,16 @@ prepare_docs_install() {
 				fi
 			done > "${DS_CONF_FILE}.apps.dependencies.bak.tmp"
 			mv -f -- "${DS_CONF_FILE}.apps.dependencies.bak.tmp" "${DS_CONF_FILE}.apps.dependencies.bak"
-			cp -pL -- "${DS_CONF_FILE}" "${DS_BACKUP_FILE}.tmp"
+			DS_ORIGINAL_CONF="${DS_CONF_FILE}"
+			# Version 4.0.2 moves a user's HTTPS Docs to HTTP on 127.0.0.1 and keeps its original configuration only in this backup
+			if [ -f "${DS_CONF_FILE}.ssl.bak" ] && [[ "$(docs_listen_address "${DS_CONF_FILE}")" == 127.0.0.1:* ]]; then
+				DS_ORIGINAL_CONF="${DS_CONF_FILE}.ssl.bak"
+			fi
+			cp -pL -- "${DS_ORIGINAL_CONF}" "${DS_BACKUP_FILE}.tmp"
 			mv -f -- "${DS_BACKUP_FILE}.tmp" "${DS_BACKUP_FILE}"
+			# A failed configuration of Apps in earlier releases stops a user's Docs too, and this run does not configure it
+			systemctl list-unit-files 'ds-*.service' --state=enabled --no-legend | awk '{print $1}' | xargs -r systemctl start \
+				|| warn "failed to start the services of ${DS_INSTALLED_PKG_NAME}; check their status manually."
 		fi
 		DOCS_RECONFIGURED=false
 		trap finish_docs_install EXIT

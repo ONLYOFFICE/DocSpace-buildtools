@@ -65,8 +65,7 @@ install_docs() {
     fi
 
     apt_get install -yq "${DOCS_PACKAGE}"
-    mkdir -p "${OWN_DOCS_FILE%/*}"
-    touch "${OWN_DOCS_FILE}"
+    mark_own_docs "${DOCS_PACKAGE}"
     disable_nginx_default_sites openresty
 }
 
