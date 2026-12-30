@@ -294,13 +294,16 @@ docs_certificate_valid() {
 
 # Sets INHERIT_SSL_* to the certificate and the domain of a Docs that serves HTTPS, so that Apps takes over as the HTTPS front end
 find_docs_certificate() {
-	local CERT KEY DOMAIN INTERNAL_PORTAL="" PROXY_CONF="/etc/openresty/conf.d/${package_sysname}-proxy.conf"
+	local CERT KEY DOMAIN LEFTOVER INTERNAL_PORTAL="" PROXY_CONF="/etc/openresty/conf.d/${package_sysname}-proxy.conf"
 	grep -qE '^\s*listen\s+\S*:?443\b.*\bssl\b' "$DS_CONF_FILE" 2>/dev/null || return 0
+	# On DEB /etc/openresty is a link that is removed with the openresty package, the folder behind it stays
+	[ -e /etc/openresty ] || PROXY_CONF="/usr/local/openresty/nginx/conf/conf.d/${package_sysname}-proxy.conf"
 	# A removed Apps leaves its proxy configuration behind. With HTTPS on port 443, which Docs holds again, OpenResty could not start; without this conflict it goes on as it was.
 	if [ "${PRODUCT_INSTALLED}" != true ] && grep -qs ssl_certificate "${PROXY_CONF}"{,.save}; then
 		{ grep -qsE '^\s*listen\s+(\S*:)?443\b' "${PROXY_CONF}"{,.save} && grep -qE '^\s*listen\s+(\S*:)?443\b' "$DS_CONF_FILE"; } || return 0
-		rm -f -- "${PROXY_CONF}.save"
-		[ ! -f "${PROXY_CONF}" ] || mv -fv -- "${PROXY_CONF}" "${PROXY_CONF}.removed"
+		for LEFTOVER in "${PROXY_CONF}.save" "${PROXY_CONF}"; do
+			[ ! -f "${LEFTOVER}" ] || mv -fv -- "${LEFTOVER}" "${PROXY_CONF}.removed"
+		done
 	fi
 
 	CERT="$(grep -oP '^\s*ssl_certificate\s+\K[^;]+' "$DS_CONF_FILE" | head -1)"
