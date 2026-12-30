@@ -36,9 +36,40 @@
  #
 
 
+# Marks a Docs that the DEB installer of Apps installed itself, until Apps is installed too
+OWN_DOCS_FILE="/etc/${package_sysname}/${product}/.docs-installed"
+
+# The next apt-get install of any package configures an Apps DEB that a failed run left unconfigured. That needs a saved database connection; without one the DEB is removed, and install_product installs it again
+resume_product_install() {
+	local PACKAGE_STATUS PACKAGE_VERSION
+	RESUME_PRODUCT_INSTALL="false"
+	! is_rpm_host || return 0
+	read -r PACKAGE_STATUS PACKAGE_VERSION < <(dpkg-query -W -f='${db:Status-Status} ${Version}\n' "${package}" 2>/dev/null) || return 0
+	[[ "${PACKAGE_STATUS}" =~ ^(unpacked|half-configured|config-files)$ ]] || return 0
+	if grep -qsE '"connectionString": *"[^"]' "/etc/${package_sysname}/${product}"/appsettings.{community,developer,enterprise}.json; then
+		# config-files: a complete installation was removed
+		[ "${PACKAGE_STATUS}" != "config-files" ] || return 0
+		PRODUCT_INSTALLED="true"
+		# apps-install.sh adds --update true to a repeated command, but an update goes past the requested version
+		if [ -n "${PRODUCT_VERSION}" ]; then
+			UPDATE="false"
+			[[ "${PACKAGE_VERSION}" == "${PRODUCT_VERSION}" || "${PACKAGE_VERSION}" == "${PRODUCT_VERSION}"[.-]* ]] \
+				|| warn "this run finishes the installation of ${package} ${PACKAGE_VERSION}, version ${PRODUCT_VERSION} is not installed. Another run with --update true updates to the latest version."
+		fi
+	else
+		# config-files: a run that removed the DEB here failed before install_product
+		apt_get remove -yq "${package}"
+		# They hold ports that check_ports needs free
+		systemctl stop openresty "${product}-*.service" >/dev/null 2>&1 || true
+	fi
+	RESUME_PRODUCT_INSTALL="true"
+	echo "The previous run did not finish the configuration of ${package}, this one goes on with it."
+}
+
 prepare_docs_install() {
 	PRODUCT_INSTALLED="false"
 	DOCUMENT_SERVER_INSTALLED="false"
+	resume_product_install
 
 	for PACKAGE_NAME in "${package}" "${legacy_product}"; do
 		package_installed "${PACKAGE_NAME}" || continue
@@ -55,18 +86,19 @@ prepare_docs_install() {
 	RESUME_DOCS_INSTALL=false
 	if [ "${DOCUMENT_SERVER_INSTALLED}" = true ] && [ -f "${DS_CONF_FILE}.apps.install-pending" ]; then
 		RESUME_DOCS_INSTALL=true
-		UPDATE=true
+		# A resumed Apps is configured in this run anyway
+		[ "${RESUME_PRODUCT_INSTALL}" = true ] || UPDATE=true
 		RECONFIGURE_PRODUCT=true
 	fi
 
-	if [ "$PRODUCT_INSTALLED" = "true" ] && [ "$UPDATE" != "true" ]; then
+	if [ "$PRODUCT_INSTALLED" = "true" ] && [ "$UPDATE" != "true" ] && [ "$RESUME_PRODUCT_INSTALL" != "true" ]; then
 		echo "${product_name} is already installed. Use --update true to update."
 		exit 0
 	fi
 
-	# Save the state before the first Apps installation, including --update on a host with Docs only.
+	# Save the state before the first Apps installation, including --update on a host with Docs only. The DEB installer marks a Docs that it installed itself.
 	if [ "${DOCUMENT_SERVER_INSTALLED}" = true ] \
-		&& { [ "${PRODUCT_INSTALLED}" = false ] || [ "${RESUME_DOCS_INSTALL}" = true ]; }; then
+		&& { { [ "${PRODUCT_INSTALLED}" = false ] && [ ! -f "${OWN_DOCS_FILE}" ]; } || [ "${RESUME_DOCS_INSTALL}" = true ]; }; then
 		DS_BACKUP_FILE="${DS_CONF_FILE}.apps.bak"
 		if [ ! -f "${DS_BACKUP_FILE}" ]; then
 			stat -Lc '%u %g %a' "/var/www/${package_sysname}/Data" > "${DS_CONF_FILE}.apps.data-access.bak.tmp"

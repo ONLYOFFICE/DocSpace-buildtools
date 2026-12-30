@@ -65,6 +65,8 @@ install_docs() {
     fi
 
     apt_get install -yq "${DOCS_PACKAGE}"
+    mkdir -p "${OWN_DOCS_FILE%/*}"
+    touch "${OWN_DOCS_FILE}"
     disable_nginx_default_sites openresty
 }
 
@@ -117,9 +119,11 @@ fi
 
 if [ "$PRODUCT_INSTALLED" = "false" ]; then
     install_product
-else
+elif [ "$UPDATE" = "true" ]; then
     update_product
 fi
+# Only the run after a failed one needs the mark: a Docs found after a later removal of Apps may be another one
+rm -f -- "${OWN_DOCS_FILE}"
 
 wait_for_ready 5007
 
